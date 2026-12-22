@@ -43,10 +43,10 @@ const BOARD: RunItem[] = [
   }),
 ];  // prettier-ignore
 
-// The first can start (published, switched on, executable); the second was never published.
+// The first can start (published, switched on); the second was never published.
 const WORKFLOWS = [
-  { id: "w1", name: "AP offline triage", active_version_id: "v3", enabled: true, executable: true },
-  { id: "w2", name: "Bulk AP rename", active_version_id: null, enabled: true, executable: null },
+  { id: "w1", name: "AP offline triage", active_version_id: "v3", enabled: true },
+  { id: "w2", name: "Bulk AP rename", active_version_id: null, enabled: true },
 ];
 const START_FORM = { workflow_id: "w1", version_id: "v3", version_number: 3, published_at: local(9, 0, 0), published_by: null, csv: null, fields: [] };
 

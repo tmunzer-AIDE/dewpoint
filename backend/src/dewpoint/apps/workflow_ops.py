@@ -17,7 +17,7 @@ from dewpoint.core.config import Settings
 from dewpoint.core.connections import service as connections
 from dewpoint.core.http import TenantContext
 from dewpoint.core.models.workflows import Workflow, WorkflowVersion
-from dewpoint.core.plugins import lifecycle, registry
+from dewpoint.core.plugins import registry
 from dewpoint.core.runs import samples
 from dewpoint.core.workflows import service
 from dewpoint.engine import ENGINE_ABI
@@ -42,10 +42,6 @@ from dewpoint.engine.runtime.bounds import BoundError, pinned
 from dewpoint.engine.runtime.program import compile_program
 
 
-async def _lifecycle_locked() -> None:
-    """Hook that runs right after the lifecycle locks are held. A no-op; the race tests pause here."""
-
-
 def declares_csv(graph: Mapping[str, Any]) -> bool:
     """Whether a version's graph document declares a CSV (engine 2b spec §8.1)."""
     return bool((graph.get("settings") or {}).get("csv"))
@@ -67,7 +63,7 @@ async def validation_context(
     no registry row can hold is never looked up (#142): its picker names no node this server holds."""
     pickers = {ref for ref in picker_refs(graph) if registry.readable_ref(ref)}
     rows = await registry.load_node_types(s, {n.type for n in graph.nodes} | pickers)
-    catalog = Catalog(spec_from_manifest(r.manifest, r.state) for r in rows)
+    catalog = Catalog(spec_from_manifest(r.manifest) for r in rows)
     pins = await service.active_versions(s, tenant_id, referenced_workflows(graph))
     ctx = ValidationContext(
         catalog=catalog,
@@ -209,24 +205,6 @@ def _pin_errors(workflow_id: uuid.UUID, pins: Mapping[uuid.UUID, WorkflowVersion
     return out
 
 
-def _lifecycle_errors(current: Mapping[lifecycle.Entry, str], *, refuse_deprecated: bool) -> list[Diagnostic]:
-    out: list[Diagnostic] = []
-    for entry, state in sorted(current.items()):
-        if state in ("retired", "missing"):
-            out.append(
-                Diagnostic(code="lifecycle.retired", message=f"{entry} has been retired.", fix="Replace what uses it.")
-            )
-        elif state == "deprecated" and refuse_deprecated:
-            out.append(
-                Diagnostic(
-                    code="lifecycle.deprecated",
-                    message=f"{entry} is deprecated; new versions can't use it.",
-                    fix="Migrate to its newer version.",
-                )
-            )
-    return out
-
-
 def abi_reasons(version_id: uuid.UUID, stale: list[tuple[uuid.UUID, int]], current: int) -> list[str]:
     """Why `version_id` can't start runs on the current build, of engine ABI `current`: it, or a version it runs, was
     published for another. A version runs only on a build of its ABI (spec §7): an older one is published again with
@@ -364,14 +342,6 @@ async def publish(
     errors = await _pin_abi_errors(s, pins)
     if errors:
         return Published(None, errors, warnings)
-    closure_node_refs = sorted({*checked.result.node_refs, *(r for v in pins for r in v.closure_node_refs)})
-    closure_cel_profiles = sorted({CURRENT_CEL_PROFILE, *(p for v in pins for p in v.closure_cel_profiles)})
-    entries = lifecycle.entries_for(closure_node_refs, closure_cel_profiles)
-    await lifecycle.lock_shared(s, entries)
-    await _lifecycle_locked()
-    errors = _lifecycle_errors(await lifecycle.states(s, entries), refuse_deprecated=True)
-    if errors:
-        return Published(None, errors, warnings)
     errors = await _connection_errors(s, ctx.tenant_id, checked.result.connections)
     errors += await _picker_errors(s, ctx.tenant_id, checked.result.pickers)
     errors += await _closure_connection_errors(
@@ -446,14 +416,13 @@ _DECLASSIFY_SIMULATING = Diagnostic(
     message="Simulating a draft that declassifies sensitive data needs the workflow.declassify permission "
     "(tenant admins and owners).",
 )
-REPORTED = ("lifecycle.deprecated",)  # what the validator refuses for publish and a simulation only reports
 
 
 @dataclass(frozen=True)
 class Simulatable:
     """A draft as a simulation freezes it (B8; the simulation design §6.3, steps 4 and 5): `new` unless something
-    blocks it; what it reports without refusing (connections, pickers, deprecated types: a simulation opens no
-    connection and runs what's installed today); the validator's warnings."""
+    blocks it; what it reports without refusing (connections, pickers: a simulation opens no connection); the
+    validator's warnings."""
 
     new: service.NewVersion | None
     blocking: list[Diagnostic]
@@ -462,26 +431,17 @@ class Simulatable:
 
 
 async def simulatable(s: AsyncSession, ctx: TenantContext, wf: Workflow, checked: Checked) -> Simulatable:
-    """Blocking: any error but what's reported, `declassify.forbidden` (in a simulation's words), the sub-flows' cycle,
-    depth and engine ABI, retired types in the closure, `version.unbounded`. The current build is admission's."""
+    """Blocking: any validation error, `declassify.forbidden` (in a simulation's words), the sub-flows' cycle, depth
+    and engine ABI, `version.unbounded`. The current build is admission's."""
     warnings = [d for d in checked.diagnostics if d.severity == "warning"]
-    reported = [d for d in checked.diagnostics if d.severity == "error" and d.code in REPORTED]
-    errors = [d for d in checked.diagnostics if d.severity == "error" and d.code not in REPORTED]
+    reported: list[Diagnostic] = []
+    errors = [d for d in checked.diagnostics if d.severity == "error"]
     if checked.graph is None or checked.result is None or errors:
         return Simulatable(None, errors, reported, warnings)
     if checked.graph.settings.declassify and P.WORKFLOW_DECLASSIFY not in ROLE_PERMISSIONS[ctx.role]:
         return Simulatable(None, [_DECLASSIFY_SIMULATING], reported, warnings)
     pins = list(checked.pins.values())
     errors = _pin_errors(wf.id, checked.pins) or await _pin_abi_errors(s, pins)
-    if errors:
-        return Simulatable(None, errors, reported, warnings)
-    closure_node_refs = sorted({*checked.result.node_refs, *(r for v in pins for r in v.closure_node_refs)})
-    closure_cel_profiles = sorted({CURRENT_CEL_PROFILE, *(p for v in pins for p in v.closure_cel_profiles)})
-    entries = lifecycle.entries_for(closure_node_refs, closure_cel_profiles)
-    await lifecycle.lock_shared(s, entries)
-    lifecycled = _lifecycle_errors(await lifecycle.states(s, entries), refuse_deprecated=True)
-    errors = [d for d in lifecycled if d.code not in REPORTED]
-    reported += [d for d in lifecycled if d.code in REPORTED and d.code not in {r.code for r in reported}]
     if errors:
         return Simulatable(None, errors, reported, warnings)
     reported += await _connection_errors(s, ctx.tenant_id, checked.result.connections)
@@ -511,58 +471,37 @@ async def _pinned(s: AsyncSession, checked: Checked) -> tuple[int, int]:
     return await asyncio.to_thread(pinned, program)  # CPU-bound: keep the event loop serving others
 
 
-async def _check_runnable(s: AsyncSession, version: WorkflowVersion) -> list[Diagnostic]:
-    """Lock the version's closure (shared) and re-read its lifecycle states. Raises NotActivatableError when something
-    in it is retired or missing; returns warnings for deprecated entries. Used by every operation that makes a version
-    an active reference again: activate, and enabling a workflow."""
-    entries = lifecycle.entries_for(version.closure_node_refs, version.closure_cel_profiles)
-    await lifecycle.lock_shared(s, entries)
-    await _lifecycle_locked()
-    current = await lifecycle.states(s, entries)
-    errors = _lifecycle_errors(current, refuse_deprecated=False)
-    errors += await _closure_connection_errors(s, version.tenant_id, list(version.closure_version_ids))
+async def _check_runnable(s: AsyncSession, version: WorkflowVersion) -> None:
+    """Raises NotActivatableError when a connection the version's closure uses is gone. Used by every operation that
+    makes a version an active reference again: activate, and enabling a workflow."""
+    errors = await _closure_connection_errors(s, version.tenant_id, list(version.closure_version_ids))
     if errors:
         raise NotActivatableError(errors)
-    return [
-        Diagnostic(
-            code="lifecycle.deprecated",
-            severity="warning",
-            message=f"{entry} is deprecated.",
-            fix="Publish a new version that migrates it.",
-        )
-        for entry, state in sorted(current.items())
-        if state == "deprecated"
-    ]
 
 
-async def activate(s: AsyncSession, ctx: TenantContext, wf: Workflow, version: WorkflowVersion) -> list[Diagnostic]:
+async def activate(s: AsyncSession, ctx: TenantContext, wf: Workflow, version: WorkflowVersion) -> None:
     """Make an existing version active (rollback). Any executable version qualifies, superseded or not.
-    `wf` must be locked FOR UPDATE. Returns warnings; raises NotActivatableError if the version can't run."""
-    warnings = await _check_runnable(s, version)
+    `wf` must be locked FOR UPDATE. Raises NotActivatableError if the version can't run."""
+    await _check_runnable(s, version)
     await service.set_active(s, ctx, wf, version)
-    return warnings
 
 
-async def update(
-    s: AsyncSession, ctx: TenantContext, wf: Workflow, *, name: str | None, enabled: bool | None
-) -> list[Diagnostic]:
-    """Rename, enable or disable. Enabling makes the active version's closure an active reference again (spec §4.5),
-    so it takes the lifecycle locks and re-checks executability exactly like activate(). `wf` must be locked
-    FOR UPDATE. Returns warnings; raises NotActivatableError when the active version can't run."""
-    warnings: list[Diagnostic] = []
+async def update(s: AsyncSession, ctx: TenantContext, wf: Workflow, *, name: str | None, enabled: bool | None) -> None:
+    """Rename, enable or disable. Enabling makes the active version an active reference again, so it re-checks
+    executability exactly like activate(). `wf` must be locked FOR UPDATE. Raises NotActivatableError when the active
+    version can't run."""
     if enabled and wf.archived_at is not None:
         raise ArchivedError
     if enabled and not wf.enabled and wf.active_version_id is not None:
         version = await service.get_version(s, wf.id, wf.active_version_id)
         if version is not None:
-            warnings = await _check_runnable(s, version)
+            await _check_runnable(s, version)
     if enabled is not None and enabled != wf.enabled:  # its schedules pause or resume: the sync follows the generation
         await s.execute(
             text("update schedules set generation = generation + 1, updated_at = now() "
                  "where workflow_id = :w and deleted_at is null"), {"w": wf.id},
         )  # fmt: skip
     await service.update_workflow(s, ctx, wf, name=name, enabled=enabled)
-    return warnings
 
 
 async def archive(s: AsyncSession, ctx: TenantContext, wf: Workflow) -> None:

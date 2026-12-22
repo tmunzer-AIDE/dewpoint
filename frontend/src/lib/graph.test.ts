@@ -7,7 +7,7 @@ import {
 import type { GraphDoc, NodeType } from "./workflows";
 
 const type = (ref: string, ports: string[], extra: Partial<NodeType> = {}): NodeType => ({
-  ref, type: ref.split("@")[0]!, version: 1, kind: "control", state: "active", title: ref, description: "", icon: null,
+  ref, type: ref.split("@")[0]!, version: 1, kind: "control", title: ref, description: "", icon: null,
   ports, dynamic_ports: null, config_schema: {}, output_schema: {}, options: [], side_effect: "none", credentials: [],
   capabilities: [], retry: { max_attempts: 3, initial_interval_s: 1, backoff: 2, max_interval_s: 60, non_retryable: [] },
   timeout_s: 60, ...extra,

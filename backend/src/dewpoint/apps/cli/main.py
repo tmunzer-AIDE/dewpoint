@@ -7,14 +7,12 @@ import subprocess
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
-from typing import Any
 
-import httpx
 import structlog
 import typer
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.api.enums.v1 import ArchivalState
@@ -30,10 +28,7 @@ from dewpoint.apps.worker.health import WorkerUnhealthyError
 from dewpoint.apps.worker.main import run as run_worker
 from dewpoint.core import logs
 from dewpoint.core.audit import service as audit_log
-from dewpoint.core.audit.anchor import AnchorSink, FileAnchorSink, anchor_all, anchor_freshness, verify_anchors
-from dewpoint.core.audit.monitor import Roster, Scope, watch
-from dewpoint.core.audit.s3 import S3AnchorSink, bucket_problems, read_anchors
-from dewpoint.core.auth.sessions import SESSION_COOKIE
+from dewpoint.core.audit.anchor import FileAnchorSink, anchor_all, anchor_freshness, verify_anchors
 from dewpoint.core.auth.users import (
     EmailTakenError,
     PasswordPolicyError,
@@ -59,11 +54,9 @@ from dewpoint.core.platform.service import (
     check_namespace,
     record_namespace,
 )
-from dewpoint.core.plugins import lifecycle
-from dewpoint.core.plugins.lifecycle import Entry
 from dewpoint.core.plugins.registry import (
     ContractChangedError,
-    MissingNodeTypeError,
+    SyncReport,
     ensure_cel_profile,
     list_node_types,
     sync_plugins,
@@ -94,8 +87,6 @@ keys = typer.Typer(no_args_is_help=True)
 app.add_typer(keys, name="keys")
 plugins_cli = typer.Typer(no_args_is_help=True)
 app.add_typer(plugins_cli, name="plugins")
-lifecycle_cli = typer.Typer(no_args_is_help=True)
-app.add_typer(lifecycle_cli, name="lifecycle")
 dev_cli = typer.Typer(no_args_is_help=True)
 app.add_typer(dev_cli, name="dev")
 deployment_cli = typer.Typer(no_args_is_help=True)
@@ -212,43 +203,6 @@ def _signing_key() -> Ed25519PrivateKey:
     return Ed25519PrivateKey.from_private_bytes(base64.b64decode(raw))
 
 
-def _s3_client(settings: Settings) -> Any:
-    """An S3 client with this process's own credentials (AWS's variables or profile): the anchor writer's put-only
-    ones, the verifier's or the monitor's read-only ones (D6). A session of its own: boto3's default one keeps the
-    first credentials it resolves, which a later command in the same process would otherwise reuse (R2's third
-    attempt: the writer's, on a verify)."""
-    import boto3
-
-    session = boto3.session.Session()
-    return session.client("s3", endpoint_url=settings.audit_s3_endpoint_url, region_name=settings.audit_s3_region)
-
-
-def _kept(settings: Settings) -> timedelta:
-    """How long the bucket must lock each anchor: the audit retention plus the backup period (D6.9)."""
-    return timedelta(days=settings.audit_retention_days + settings.backup_retention_days)
-
-
-def _sink() -> AnchorSink:
-    settings = get_settings()
-    if settings.audit_s3_bucket:
-        return S3AnchorSink(_s3_client(settings), settings.audit_s3_bucket, settings.audit_s3_prefix, _signing_key(),
-                            settings.audit_signing_key_id)  # fmt: skip
-    return FileAnchorSink(_anchor_path(), _signing_key())
-
-
-def _public_keys(settings: Settings) -> dict[str, Ed25519PublicKey]:
-    """The keys anchors are verified with, by id: DEWPOINT_AUDIT_PUBLIC_KEYS, every id kept (rotation); else, in
-    development, the signing key's own. A verifier needs no private key."""
-    if not settings.audit_public_keys:
-        return {settings.audit_signing_key_id: _signing_key().public_key()}
-    try:
-        given = json.loads(settings.audit_public_keys)
-        return {str(kid): Ed25519PublicKey.from_public_bytes(base64.b64decode(raw)) for kid, raw in given.items()}
-    except (ValueError, TypeError, AttributeError):
-        typer.echo("ERROR: DEWPOINT_AUDIT_PUBLIC_KEYS isn't a JSON object of key ids to base64 Ed25519 public keys")
-        raise typer.Exit(2) from None
-
-
 def _anchor_path() -> Path:
     path = get_settings().audit_anchor_path
     if not path:
@@ -261,13 +215,13 @@ def _anchor_path() -> Path:
 def audit_anchor(
     every: int | None = typer.Option(None, "--every", min=1, help="Run again every this many seconds, until stopped"),
 ) -> None:
-    """Write current chain heads to the external anchor sink (DEWPOINT_AUDIT_S3_BUCKET's, else the file). Run as a
-    dewpoint_auditor login, off the database host, e.g. every 15 min. With --every, it runs again every that many
+    """Sign the current chain heads to the anchors' file (DEWPOINT_AUDIT_ANCHOR_PATH). Run as a
+    dewpoint_auditor login, e.g. every 15 min. With --every, it runs again every that many
     seconds (Compose's audit-anchor): SIGTERM or SIGINT stops it once the run in hand ends, exit 0 (apps/stopping.py);
     a run that fails ends it, exit 1 (2 for its settings), never retried."""
 
     async def once() -> int:  # each run's sink and engine its own, as each one-shot's
-        sink = _sink()
+        sink = FileAnchorSink(_anchor_path(), _signing_key())
         engine = make_engine(get_settings().database_url)
         try:
             async with make_sessionmaker(engine)() as s, s.begin():
@@ -288,48 +242,12 @@ def audit_anchor(
     stopping.leave(0)  # as the other long-running commands leave (apps/stopping.py)
 
 
-@audit.command("prune")
-def audit_prune() -> None:
-    """Delete audit entries older than DEWPOINT_AUDIT_RETENTION_DAYS (400 unless set, never under 30) through a
-    checkpoint, the last entry pruned, anchored to the external sink first (engine 2b spec §10.2). Run as a
-    dewpoint_auditor login. Refused outside a development deployment until an off-host anchor sink exists (#3)."""
-    from dewpoint.core.audit.prune import PruningDisabledError, prune
-
-    sink = _sink()
-
-    async def _run() -> dict[str, int]:
-        engine = make_engine(get_settings().database_url)
-        try:
-            async with make_sessionmaker(engine)() as s, s.begin():
-                return await prune(s, sink, older_than_days=get_settings().audit_retention_days)
-        finally:
-            await engine.dispose()
-
-    try:
-        pruned = asyncio.run(_run())
-    except PruningDisabledError:
-        typer.echo("ERROR: audit pruning is disabled outside a development deployment until an off-host anchor sink is "
-                   "configured (#3)")  # fmt: skip
-        raise typer.Exit(2) from None
-    typer.echo(f"pruned {sum(pruned.values())} entries in {len(pruned)} scope(s)")
-
-
 @audit.command("verify")
 def audit_verify() -> None:
-    """Recompute every chain and check it against the signed external anchors. Exit 1 on any problem,
-    including when no anchors exist, so a broken anchor job can't look healthy. With DEWPOINT_AUDIT_S3_BUCKET: every
-    version and delete marker in the bucket, each one's lock, and the bucket's default retention (D6), verified with
-    the public keys alone."""
-    settings = get_settings()
+    """Recompute every chain and check it against the signed anchors' file. Exit 1 on any problem, including when no
+    anchors exist, so a broken anchor job can't look healthy."""
 
     async def _run() -> list[str]:
-        if settings.audit_s3_bucket:
-            client, kept = _s3_client(settings), _kept(settings)
-            listing = read_anchors(client, settings.audit_s3_bucket, settings.audit_s3_prefix, kept=kept)
-            found = bucket_problems(client, settings.audit_s3_bucket, kept=kept) + listing.problems
-            keys = _public_keys(settings)
-            async with _auditing() as s:
-                return found + await verify_anchors(s, listing.entries, keys)
         key = _signing_key()
         sink = FileAnchorSink(_anchor_path(), key)
         async with _auditing() as s:
@@ -351,72 +269,6 @@ async def _auditing() -> AsyncIterator[AsyncSession]:
             yield s
     finally:
         await engine.dispose()
-
-
-_SCOPES = text(
-    "select scope, max(seq) from (select scope, seq from audit_log union all select scope, seq from audit_checkpoints)"
-    " kept group by scope"
-)
-_UNANCHORED = text("select min(created_at) from audit_log where scope = :s and seq > :after")
-
-
-@audit.command("monitor")
-def audit_monitor(
-    roster_file: str = typer.Option(..., "--roster", help="the expected scopes and cadences, off the database host"),
-    state_file: str = typer.Option(..., "--state", help="this monitor's high-water marks, off the database host"),
-    init: bool = typer.Option(False, "--init", help="set the marks up: no state yet is no alert, this once"),
-) -> None:
-    """D6's independent monitor (#3), run on a schedule off the database host with read-only credentials: `audit
-    verify` against the bucket, then a scope gone from the database, an anchor overdue past its cadence, or a
-    high-water mark lost or rolled back. Each alert is logged and printed; exit 1 on any, so a monitor that can't see
-    can't look healthy. Its alert destination is the operator's (the owner's ruling: chosen and tested before
-    readiness)."""
-    settings, roster, state = get_settings(), Path(roster_file), Path(state_file)
-    if not settings.audit_s3_bucket:
-        typer.echo("ERROR: the monitor reads the anchors' bucket: set DEWPOINT_AUDIT_S3_BUCKET")
-        raise typer.Exit(2)
-    try:
-        given = json.loads(roster.read_text())
-        cadences = {str(k): timedelta(minutes=int(v)) for k, v in given.get("scopes", {}).items()}
-        rostered = Roster(default=timedelta(minutes=int(given["default_cadence_minutes"])), scopes=cadences)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        typer.echo("ERROR: the roster isn't readable JSON with default_cadence_minutes and scopes")
-        raise typer.Exit(2) from None
-    try:
-        marks: dict[str, int] | None = {str(k): int(v) for k, v in json.loads(state.read_text()).items()}
-    except (OSError, ValueError, TypeError, AttributeError):
-        marks = None  # lost: alerted on, unless --init
-    client, kept = _s3_client(settings), _kept(settings)
-    listing = read_anchors(client, settings.audit_s3_bucket, settings.audit_s3_prefix, kept=kept)
-    found = bucket_problems(client, settings.audit_s3_bucket, kept=kept) + listing.problems
-    newest: dict[str, int] = {}
-    for entry in listing.entries:
-        newest[str(entry["scope"])] = max(newest.get(str(entry["scope"]), 0), int(entry["seq"]))
-    keys = _public_keys(settings)
-
-    async def _run() -> tuple[list[str], dict[str, Scope], datetime]:
-        async with _auditing() as s:
-            problems = await verify_anchors(s, listing.entries, keys)
-            now: datetime = (await s.execute(text("select statement_timestamp()"))).scalar_one()  # the entries' clock
-            database: dict[str, Scope] = {}
-            for scope, top in (await s.execute(_SCOPES)).all():
-                oldest = (await s.execute(_UNANCHORED, {"s": scope, "after": newest.get(scope, 0)})).scalar()
-                database[str(scope)] = Scope(newest=int(top), oldest_unanchored=oldest)
-            return problems, database, now
-
-    problems, database, now = asyncio.run(_run())
-    alerts, updated = watch(rostered, marks, database, newest, now, init=init)
-    alerts = [("audit_verify_failed", "", problem) for problem in found + problems] + alerts
-    if marks is not None or init:  # a lost state isn't made afresh: it stays alerted on until set up knowingly (--init)
-        written = state.with_name(state.name + ".new")
-        written.write_text(json.dumps(updated, sort_keys=True))
-        os.replace(written, state)
-    for event, scope, what in alerts:
-        log.error(event, scope=scope, what=what)
-        typer.echo(f"ALERT {event}{' ' + scope if scope else ''}: {what}")
-    if alerts:
-        raise typer.Exit(1)
-    typer.echo(f"audit monitor: healthy, {len(updated)} scope(s)")
 
 
 @audit.command("freshness")
@@ -785,29 +637,29 @@ def plugins_sync() -> None:
             typer.echo(f"ERROR: {problem}")
         raise typer.Exit(2) from None
 
-    async def _run(s: AsyncSession) -> tuple[int, int]:
+    async def _run(s: AsyncSession) -> SyncReport:
         async with s.begin():
             report = await sync_plugins(s, prepared)
             await ensure_cel_profile(s, CURRENT_CEL_PROFILE)
-            return len(report.added), len(report.unchanged)
+            return report
 
     try:
-        added, unchanged = asyncio.run(_in_session(_run))
+        report = asyncio.run(_in_session(_run))
     except ContractChangedError as e:
         typer.echo(f"ERROR: the contract of {', '.join(e.refs)} changed; publish a new node type version instead")
         raise typer.Exit(2) from None
-    except MissingNodeTypeError as e:
-        typer.echo(f"ERROR: this build lacks {', '.join(e.refs)}, which are not retired; retire them first")
-        raise typer.Exit(2) from None
-    typer.echo(f"added {added}, unchanged {unchanged}")
+    if report.missing:
+        typer.echo(f"WARNING: this build lacks {', '.join(report.missing)}, registered by an earlier build: a workflow "
+                   "version that uses one can't run on this build")  # fmt: skip
+    typer.echo(f"added {len(report.added)}, unchanged {len(report.unchanged)}")
 
 
 @plugins_cli.command("list")
 def plugins_list() -> None:
-    """Node type versions that can still be used (active or deprecated)."""
+    """The registered node type versions."""
 
     async def _run(s: AsyncSession) -> list[str]:
-        return [f"{row.ref} {row.state}" for row in await list_node_types(s)]
+        return [row.ref for row in await list_node_types(s)]
 
     for line in asyncio.run(_in_session(_run)):
         typer.echo(line)
@@ -820,75 +672,6 @@ def plugins_message_cases() -> None:
     from dewpoint.plugins.message_cases import document
 
     typer.echo(json.dumps(document(), indent=2, sort_keys=True, ensure_ascii=False))
-
-
-def _entry(node_type: str | None, cel_profile: str | None) -> Entry:
-    if bool(node_type) == bool(cel_profile):
-        typer.echo("pass exactly one of --node-type or --cel-profile")
-        raise typer.Exit(2)
-    return Entry("node", node_type) if node_type else Entry("cel", str(cel_profile))
-
-
-def _print_preview(preview: lifecycle.RetirePreview) -> None:
-    typer.echo(f"active references (enabled workflows): {len(preview.active_refs)}")
-    for ref in preview.active_refs:
-        typer.echo(f"  tenant {ref.tenant_id}  workflow {ref.workflow_name} ({ref.workflow_id})  v{ref.version_number}")
-    typer.echo(f"versions that can no longer run, be activated or be enabled: {len(preview.affected)}")
-    for v in preview.affected:
-        flags = ", ".join(flag for flag, on in (("active", v.active), ("enabled", v.enabled)) if on) or "superseded"
-        typer.echo(
-            f"  tenant {v.tenant_id}  workflow {v.workflow_name} ({v.workflow_id})  v{v.version_number}  [{flags}]"
-        )
-
-
-@lifecycle_cli.command("deprecate")
-def lifecycle_deprecate(
-    node_type: str | None = typer.Option(None, help="type@version"),
-    cel_profile: str | None = typer.Option(None),
-) -> None:
-    """Stop new versions from using a node type or CEL profile. Existing ones keep running."""
-    entry = _entry(node_type, cel_profile)
-
-    async def _run(s: AsyncSession) -> str:
-        async with s.begin():
-            return await lifecycle.deprecate(s, entry, actor_id=None)
-
-    try:
-        state = asyncio.run(_in_session(_run))
-    except lifecycle.UnknownEntryError:
-        typer.echo(f"unknown {entry}")
-        raise typer.Exit(2) from None
-    typer.echo(f"{entry}: {state}")
-
-
-@lifecycle_cli.command("retire")
-def lifecycle_retire(
-    node_type: str | None = typer.Option(None, help="type@version"),
-    cel_profile: str | None = typer.Option(None),
-    force: bool = typer.Option(False, help="Retire even though active workflows use it (they stop being startable)."),
-    confirm: bool = typer.Option(False, help="Apply a forced retirement after reviewing its preview."),
-) -> None:
-    """Retire a node type or CEL profile (spec §4.5). New builds may drop it afterwards."""
-    entry = _entry(node_type, cel_profile)
-
-    async def _run(s: AsyncSession) -> lifecycle.RetirePreview:
-        async with s.begin():
-            return await lifecycle.retire(s, entry, force=force, confirm=confirm)
-
-    try:
-        preview = asyncio.run(_in_session(_run))
-    except lifecycle.UnknownEntryError:
-        typer.echo(f"unknown {entry}")
-        raise typer.Exit(2) from None
-    except lifecycle.ReferencedError as e:
-        _print_preview(e.preview)
-        typer.echo("refusing: still used by active workflows. Migrate them, or use --force.")
-        raise typer.Exit(4) from None
-    _print_preview(preview)
-    if not preview.applied:
-        typer.echo("forced retirement NOT applied: review the list above, then re-run with --confirm")
-        raise typer.Exit(3)
-    typer.echo(f"{entry}: retired")
 
 
 @app.command("dispatcher")
@@ -1046,121 +829,6 @@ def platform_init_environment(
         typer.echo(f"ERROR: {e}")
         raise typer.Exit(2) from None
     typer.echo(f"this deployment uses the Temporal namespace `{ns}`")
-
-
-class CapacityApiError(Exception):
-    """The API refused a platform admin's command: its error code, never more."""
-
-
-def _api_client(base: str) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=base, timeout=30.0)
-
-
-async def capacity_via_api(
-    client: httpx.AsyncClient, *, email: str, password: str, code: str, change: dict[str, object], attestation: str
-) -> dict[str, object]:
-    """The ingress capacity changed through the platform admin's API (D11, the owner's ruling on the 2b-4b M3
-    checkpoint 3). What the capacity is then."""
-    return await _as_platform_admin(client, email=email, password=password, code=code, method="PATCH",
-                                    path="/api/v1/admin/platform/ingress-capacity",
-                                    body={**change, "attestation": attestation})  # fmt: skip
-
-
-async def _as_platform_admin(
-    client: httpx.AsyncClient, *, email: str, password: str, code: str, method: str, path: str,
-    body: dict[str, object],
-) -> dict[str, object]:  # fmt: skip
-    """One platform admin's call (D11): signed in with the password, then the authenticator's code (a second factor
-    proven now, so fresh), the call made on that session, which is then ended. Its answer."""
-    token: str | None = None
-    csrf = ""
-
-    async def call(method: str, path: str, body: dict[str, object] | None = None) -> httpx.Response:
-        nonlocal token
-        headers = {"X-Dewpoint-Client": "web", **({"X-CSRF-Token": csrf} if csrf else {}),
-                   **({"Cookie": f"{SESSION_COOKIE}={token}"} if token else {})}  # fmt: skip
-        answer = await client.request(method, path, json=body, headers=headers)
-        token = answer.cookies.get(SESSION_COOKIE) or token  # sent by hand: the client's own jar keeps none
-        client.cookies.clear()
-        if answer.status_code >= 400:
-            error = (
-                answer.json().get("error")
-                if answer.headers.get("content-type", "").startswith("application/json")
-                else None
-            )
-            raise CapacityApiError(str(error or answer.status_code))
-        return answer
-
-    csrf = (await call("POST", "/api/v1/auth/login", {"email": email, "password": password})).json()["csrf_token"]
-    csrf = (await call("POST", "/api/v1/auth/mfa/totp", {"code": code})).json()["csrf_token"]
-    try:
-        answered = await call(method, path, body)
-        result: dict[str, object] = answered.json()
-        return result
-    finally:
-        try:
-            await call("POST", "/api/v1/auth/logout")
-        except (CapacityApiError, httpx.HTTPError):
-            pass
-
-
-@platform_cli.command("set-ingress-capacity")
-def platform_set_ingress_capacity(
-    api: str = typer.Option(..., "--api", envvar="DEWPOINT_API_URL", help="the API's origin, as the web reaches it"),
-    email: str = typer.Option(..., "--email", help="the platform admin's email: you sign in as them"),
-    attestation: str = typer.Option(..., "--attestation", help="how and where the starts were measured, kept in the "
-                                    "audit with the change"),
-    starts: float | None = typer.Option(None, "--starts-per-s", help="sustained starts a second, measured on this "
-                                        "deployment's own Temporal (tests/probes/test_ingress_starts.py)"),
-    headroom: float | None = typer.Option(None, "--headroom", help="the share of them ingress may use: above 0, at "
-                                          "most 1"),
-    wait: int | None = typer.Option(None, "--queue-wait-s", help="the agreed wait, in seconds, a tenant's queued "
-                                    "webhook requests may stand for"),
-    unset: bool = typer.Option(False, "--unset", help="unset all three: the development-only rates and cap"),
-) -> None:  # fmt: skip
-    """Change this deployment's ingress capacity through the platform admin's API (D11): you sign in with your password
-    and your authenticator's code, and the API audits the change with your id and the attestation. A value left out
-    keeps what it was; `--unset` unsets all three, which a production deployment whose runs are on refuses. Until the
-    starts and the headroom are set, ingress keeps its development-only rates; until the wait is too, its
-    development-only cap."""
-    given: dict[str, object] = {
-        k: v for k, v in (("starts_per_s", starts), ("headroom", headroom), ("queue_wait_s", wait)) if v is not None
-    }
-    if unset == bool(given):
-        typer.echo("ERROR: give the ingress capacity's values to change, or --unset alone")
-        raise typer.Exit(2)
-    password = typer.prompt("Password", hide_input=True)
-    code = typer.prompt("Authenticator code")
-
-    async def _go() -> dict[str, object]:
-        async with _api_client(api) as client:
-            change: dict[str, object] = {"unset": True} if unset else given
-            return await capacity_via_api(client, email=email, password=password, code=code, change=change,
-                                          attestation=attestation)  # fmt: skip
-
-    try:
-        now = asyncio.run(_go())
-    except (CapacityApiError, httpx.HTTPError) as e:
-        typer.echo(f"ERROR: the API refused it: {e}" if isinstance(e, CapacityApiError) else "ERROR: the API is "
-                   f"unreachable ({type(e).__name__})")  # fmt: skip
-        raise typer.Exit(2) from None
-    if now["starts_per_s"] is None and now["headroom"] is None and now["queue_wait_s"] is None:
-        typer.echo("ingress capacity unset: the development-only rates and limit")
-        return
-    problems = now.get("problems")
-    missing = [str(name) for name in problems] if isinstance(problems, list) else []
-    if missing:  # the limit in force is the development-only one: never shown as agreed (the fresh review 5's M4)
-        if now["starts_per_s"] is None or now["headroom"] is None:
-            typer.echo(f"ingress capacity incomplete ({', '.join(missing)} unset): the development-only rates and "
-                       f"limit, {now['limit']} requests' outstanding work at most")  # fmt: skip
-        else:  # the rates derived already (the fresh review 6's M3)
-            typer.echo(f"ingress capacity incomplete ({', '.join(missing)} unset): event rates from "
-                       f"{now['starts_per_s']} starts a second measured, {now['headroom']} of them for ingress; the "
-                       f"development-only limit, {now['limit']} requests' outstanding work at most")  # fmt: skip
-        return
-    typer.echo(f"ingress capacity: {now['starts_per_s']} starts a second measured, {now['headroom']} of them for "
-               f"ingress, a {now['queue_wait_s']} s wait: the deployment's outstanding work at most {now['limit']} "
-               "requests")  # fmt: skip
 
 
 def _alembic_upgrade() -> int:

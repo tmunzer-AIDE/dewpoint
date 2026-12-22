@@ -16,11 +16,10 @@ from dewpoint.apps.inputs import RESERVED_INPUT
 from dewpoint.core.claims import service as claims
 from dewpoint.core.claims.cipher import ClaimCipher
 from dewpoint.core.db import tenant_scope
-from dewpoint.core.plugins import lifecycle
 from dewpoint.core.workflows import service
 from dewpoint.engine import ENGINE_ABI
 from tests.apps.test_admission import KEYS, OPEN_GRAPH, TOKEN, TOKEN_GRAPH, current
-from tests.apps.test_workflow_ops import ECHO, ECHO_GRAPH, actor, create, save, update
+from tests.apps.test_workflow_ops import actor, create, save, update
 from tests.support.graphs import G, nid, ref
 from tests.support.registry import sync_test_plugins
 
@@ -121,19 +120,12 @@ async def test_an_exact_retry_is_the_original_request_whatever_the_draft_became(
 
 
 @pytest.mark.usefixtures("built")
-async def test_what_cant_run_blocks_and_what_a_simulation_never_meets_is_reported(
-    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
-) -> None:
+async def test_what_cant_run_blocks(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings) -> None:
     ctx, wf = await drafted(owner_sessionmaker, api_sessionmaker, admin_sessionmaker,
                             G().node("z", "no.such@1").data())  # fmt: skip
     with pytest.raises(admission.DraftInvalidError) as invalid:
         await simulate(api_sessionmaker, ctx, wf, api_settings)
     assert [d.code for d in invalid.value.blocking] == ["node.unknown_type"]
-    echo = await create(api_sessionmaker, ctx, ECHO_GRAPH, name="echo")
-    async with admin_sessionmaker() as s, s.begin():
-        await lifecycle.deprecate(s, ECHO, actor_id=None)
-    r = (await simulate(api_sessionmaker, ctx, echo, api_settings, key="s2")).request
-    assert [c["code"] for c in r.admission_checks or []] == ["lifecycle.deprecated"]
 
 
 @pytest.mark.usefixtures("built")

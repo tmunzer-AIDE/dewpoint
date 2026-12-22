@@ -50,7 +50,7 @@ vi.mock("../editor/Canvas", async () => {
 
 const RUN: Run = FAILED_RUN;
 const NOW = Date.parse(local(10, 2, 19));
-const VERSION = { id: "v2", number: 2, graph: FAILED_GRAPH, active: true, blocked_by: [], cel_profile: "p", engine_abi: 9, executable: true,
+const VERSION = { id: "v2", number: 2, graph: FAILED_GRAPH, active: true, cel_profile: "p", engine_abi: 9,
   expressions: [], graph_hash: "h", node_refs: [], published_at: local(8, 0, 0), published_by: null, version_hash: "vh" };  // prettier-ignore
 
 let answers: Map<string, (url: URL) => Response>;

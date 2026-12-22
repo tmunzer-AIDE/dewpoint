@@ -144,7 +144,7 @@ def _process_stays(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 async def clean_db(owner_sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncIterator[None]:
     """Every table emptied after each test, but what migrating an empty database records: its revision, its tick
-    cutover (migration 0039), which a test changing restores, and its ingress budget's row (0050), counting nothing."""
+    cutover, which a test changing restores."""
     yield
     async with owner_sessionmaker() as s, s.begin():
         tables = (
@@ -152,14 +152,13 @@ async def clean_db(owner_sessionmaker: async_sessionmaker[AsyncSession]) -> Asyn
                 text(
                     "select string_agg(format('%I', tablename), ',') from pg_tables "
                     "where schemaname='public' and tablename not in ('alembic_version', 'tick_cutover', "
-                    "'schedule_inventory_cutover', 'ingress_budget')"
+                    "'schedule_inventory_cutover')"
                 )
             )
         ).scalar_one()
         if tables:
             await s.execute(text("SET LOCAL session_replication_role = replica"))  # bypass audit triggers
             await s.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
-            await s.execute(text("UPDATE ingress_budget SET outstanding = 0, active = 0"))
 
 
 @pytest.fixture(scope="session")

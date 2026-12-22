@@ -64,12 +64,3 @@ def test_a_picker_is_only_a_top_level_field() -> None:
     assert [c for c, _ in codes(result)] == ["picker.not_top_level"]
     defs = check({"$ref": "#/$defs/s"}, top={"$defs": {"s": {"type": "string", "x-dewpoint-picker": PICKER}}})
     assert [c for c, _ in codes(defs)] == ["picker.not_top_level"]
-
-
-def test_a_retired_node_cant_back_a_picker() -> None:
-    g = G().node("e", "testkit.echo@1")
-    site = {"type": "string", "x-dewpoint-picker": PICKER}
-    g.settings = {"input_schema": {"type": "object", "properties": {"site": site}}}
-    retired = catalog(PLUGIN, TESTKIT, states={"testkit.pick@1": "retired"})
-    result = validate(g.build(), ValidationContext(catalog=retired))
-    assert [c for c, _ in codes(result)] == ["picker.unknown_node"]

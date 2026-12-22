@@ -17,8 +17,7 @@ from dewpoint.apps.inputs import RESERVED_INPUT
 from dewpoint.core.claims import secret_index
 from dewpoint.core.claims import service as claims
 from dewpoint.core.claims.cipher import ClaimCipher
-from dewpoint.core.db import tenant_scope
-from dewpoint.core.plugins import lifecycle
+from dewpoint.core.db import IsolationError, tenant_scope
 from dewpoint.engine import ENGINE_ABI
 from tests.apps.test_workflow_ops import ECHO_GRAPH, actor, create, publish, save, update
 from tests.support.graphs import G
@@ -157,7 +156,6 @@ async def test_a_concurrent_admission_under_the_key_returns_the_winner_and_leave
     ("breaks", "reason"),
     [
         ("disabled", "workflow_disabled"),
-        ("retired", "node_type_retired"),
         ("no_build", "no_current_build"),
         ("stale_build", "no_current_build"),
         ("other_abi", "version_unusable"),
@@ -170,11 +168,7 @@ async def test_a_refused_interactive_request_is_raised_and_leaves_nothing(
     ctx, wf = ready
     request: dict[str, Any] = {}
     async with owner_sessionmaker() as s, s.begin():
-        if breaks == "retired":
-            await s.execute(
-                text("update node_type_versions set state = 'retired' where type = 'testkit.echo' and version = 1")
-            )
-        elif breaks == "no_build":
+        if breaks == "no_build":
             await s.execute(text("delete from current_build"))
     if breaks == "disabled":
         await update(api_sessionmaker, ctx, wf, enabled=False)
@@ -238,9 +232,9 @@ async def test_an_input_past_the_secret_index_bound_is_refused_and_its_claims_di
 
 
 async def test_admission_refuses_a_repeatable_read_transaction(ready, api_sessionmaker) -> None:
-    """Its locks serialize with retirement and workflow changes only at READ COMMITTED (engine-core §4.5)."""
+    """Its lock serializes with workflow changes only at READ COMMITTED."""
     ctx, wf = ready
-    with pytest.raises(lifecycle.IsolationError):
+    with pytest.raises(IsolationError):
         async with api_sessionmaker() as s, s.begin():
             await s.execute(text("set transaction isolation level repeatable read"))
             await admission.admit_request(

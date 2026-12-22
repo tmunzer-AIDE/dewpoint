@@ -43,14 +43,13 @@ pytestmark = [
     pytest.mark.skipif(not os.environ.get("DEWPOINT_PROBE"), reason="a probe, run by hand (DEWPOINT_PROBE)"),
     pytest.mark.usefixtures("development_deployment"),
 ]
-# (bindings an endpoint, events, the tenant's runs at once: None for the default, 5, the ingress capacity: None for
-# none set): 200 runs a case but the last; slots enough in the last two that only the dispatcher bounds the starts
+# (bindings an endpoint, events, the tenant's runs at once: None for the default, 5): 200 runs a case; slots enough
+# in the last that only the dispatcher bounds the starts
 CASES = (
-    (1, 200, None, None),
-    (20, 10, None, None),
-    (20, 10, 1_000, None),
-    (20, 5, 1_000, (8.0, 0.5, 30)),
-)  # the last limited: (starts, headroom, wait) give the deployment a limit of 120, 101 for ingress: 5 events of 20
+    (1, 200, None),
+    (20, 10, None),
+    (20, 10, 1_000),
+)
 DEADLINE_S = float(os.environ.get("DEWPOINT_PROBE_DEADLINE_S", "300"))
 FAST = {  # the endpoint's and the tenant's buckets never refuse: the backlog is recorded at once
     "request_per_s": 1e6, "request_burst": 10**7, "event_per_s": 1e6, "event_burst": 10**7, "byte_per_s": 1e9,
@@ -74,10 +73,10 @@ def _pct(values: list[float], p: float) -> float:
     return ordered[min(len(ordered) - 1, int(p * len(ordered)))]
 
 
-@pytest.mark.parametrize(("fan_out", "events", "limit", "capacity"), CASES)
+@pytest.mark.parametrize(("fan_out", "events", "limit"), CASES)
 async def test_a_backlog_of_events_becomes_runs_on_a_real_temporal(
     server, owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, worker_sessionmaker,
-    api_settings, fan_out: int, events: int, limit: int | None, capacity: tuple[float, float, int] | None,
+    api_settings, fan_out: int, events: int, limit: int | None,
 ) -> None:  # fmt: skip
     ready = await inbound(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings)
     await bind(owner_sessionmaker, ready)
@@ -87,9 +86,6 @@ async def test_a_backlog_of_events_becomes_runs_on_a_real_temporal(
         await bind(owner_sessionmaker, ready, workflow)
     await workers(owner_sessionmaker)
     async with owner_sessionmaker() as s, s.begin():
-        if capacity is not None:  # the owner's ruling on the M3 checkpoint 4: the deployment's limit
-            await s.execute(text("update platform_settings set ingress_starts_per_s = :s, ingress_headroom = :h, "
-                                 "ingress_queue_wait_s = :w"), dict(zip("shw", capacity, strict=True)))  # fmt: skip
         if limit is not None:
             await s.execute(text("insert into tenant_run_limits (tenant_id, max_concurrent) values (:t, :n)"),
                             {"t": ready.tenant_id, "n": limit})  # fmt: skip
@@ -157,7 +153,7 @@ async def test_a_backlog_of_events_becomes_runs_on_a_real_temporal(
         "statuses": {status: sum(1 for *_, x in rows if x == status) for status in {x for *_, x in rows}},
         "events_by_status": events_by, "requests_by_status": requests_by,
         "cycles": cycles, "elapsed_s": round(elapsed, 1), "starts_per_s": round(len(starts) / elapsed, 2),
-        "dispatched": dict(dispatched), "dispatch_s": round(dispatching, 1), "capacity": capacity,
+        "dispatched": dict(dispatched), "dispatch_s": round(dispatching, 1),
         "most_queued": most_queued,
         "dispatch_ms_per_start": round(1000 * dispatching / max(1, dispatched["started"]), 1),
         "to_start_s": {"p50": round(_pct(starts, 0.5), 1), "p95": round(_pct(starts, 0.95), 1),

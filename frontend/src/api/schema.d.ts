@@ -4,32 +4,6 @@
  */
 
 export interface paths {
-    "/api/v1/admin/platform/ingress-capacity": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Ingress Capacity
-         * @description The capacity, the deployment's limit it makes and what's outstanding, and its values still unset (production
-         *     readiness refuses then).
-         */
-        get: operations["ingress_capacity_api_v1_admin_platform_ingress_capacity_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /**
-         * Change Ingress Capacity
-         * @description The capacity changed, audited (`platform.ingress_capacity.set`) with the admin's id, the attestation, what it
-         *     was and what it is, and its values still unset.
-         */
-        patch: operations["change_ingress_capacity_api_v1_admin_platform_ingress_capacity_patch"];
-        trace?: never;
-    };
     "/api/v1/admin/users": {
         parameters: {
             query?: never;
@@ -424,7 +398,7 @@ export interface paths {
         };
         /**
          * Node Types
-         * @description The editor's palette: node types that new versions may use (active) or still carry (deprecated). A raw Response
+         * @description The editor's palette: the registered node types. A raw Response
          *     skips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's
          *     review of #60), off the event loop as the compression is: the catalog runs to megabytes.
          */
@@ -1644,8 +1618,6 @@ export interface components {
             active_version_id: string;
             /** Number */
             number: number;
-            /** Warnings */
-            warnings: components["schemas"]["DiagnosticOut"][];
         };
         /** AddIn */
         AddIn: {
@@ -1738,25 +1710,6 @@ export interface components {
              */
             cancel: "cancelled" | "requested";
             request: components["schemas"]["RequestOut"];
-        };
-        /**
-         * CapacityIn
-         * @description The values to change, each `null` to unset it, or `unset` for all three; and how the starts were measured.
-         */
-        CapacityIn: {
-            /** Attestation */
-            attestation: string;
-            /** Headroom */
-            headroom?: number | null;
-            /** Queue Wait S */
-            queue_wait_s?: number | null;
-            /** Starts Per S */
-            starts_per_s?: number | null;
-            /**
-             * Unset
-             * @default false
-             */
-            unset?: boolean;
         };
         /** CodeIn */
         CodeIn: {
@@ -2632,7 +2585,7 @@ export interface components {
         };
         /**
          * NodeTypeOut
-         * @description A node type the editor may place (active) or still draws (deprecated), and how a step of it runs (B5): what it
+         * @description A node type the editor may place, and how a step of it runs: what it
          *     may change, the connection types it takes, what it may reach, and its retry and timeout defaults.
          */
         NodeTypeOut: {
@@ -2671,11 +2624,6 @@ export interface components {
              * @enum {string}
              */
             side_effect: "none" | "idempotent" | "keyed" | "reconcilable" | "ambiguous";
-            /**
-             * State
-             * @enum {string}
-             */
-            state: "active" | "deprecated";
             /** Timeout S */
             timeout_s: number;
             /** Title */
@@ -4017,14 +3965,10 @@ export interface components {
         VersionDetailOut: {
             /** Active */
             active: boolean;
-            /** Blocked By */
-            blocked_by: string[];
             /** Cel Profile */
             cel_profile: string;
             /** Engine Abi */
             engine_abi: number;
-            /** Executable */
-            executable: boolean;
             /** Expressions */
             expressions: components["schemas"]["ExpressionOut"][];
             graph: components["schemas"]["Graph"];
@@ -4047,14 +3991,10 @@ export interface components {
         VersionOut: {
             /** Active */
             active: boolean;
-            /** Blocked By */
-            blocked_by: string[];
             /** Cel Profile */
             cel_profile: string;
             /** Engine Abi */
             engine_abi: number;
-            /** Executable */
-            executable: boolean;
             /** Graph Hash */
             graph_hash: string;
             /** Id */
@@ -4124,8 +4064,6 @@ export interface components {
             active_version_number: number | null;
             /** Archived At */
             archived_at: string | null;
-            /** Blocked By */
-            blocked_by: string[];
             /** Created At */
             created_at: string;
             draft: components["schemas"]["Graph"];
@@ -4135,8 +4073,6 @@ export interface components {
             draft_revision: number;
             /** Enabled */
             enabled: boolean;
-            /** Executable */
-            executable: boolean | null;
             /** Id */
             id: string;
             last_run: components["schemas"]["LastRunOut"] | null;
@@ -4144,7 +4080,7 @@ export interface components {
             /** Name */
             name: string;
             /** Needs Attention */
-            needs_attention: ("last_run_failed" | "not_executable" | "schedule_sync_failed")[];
+            needs_attention: ("last_run_failed" | "schedule_sync_failed")[];
             runs_24h: components["schemas"]["RunCountOut"];
             triggers: components["schemas"]["TriggersOut"];
             /** Unpublished Changes */
@@ -4191,8 +4127,6 @@ export interface components {
             active_version_number: number | null;
             /** Archived At */
             archived_at: string | null;
-            /** Blocked By */
-            blocked_by: string[];
             /** Created At */
             created_at: string;
             /** Draft Graph Hash */
@@ -4201,8 +4135,6 @@ export interface components {
             draft_revision: number;
             /** Enabled */
             enabled: boolean;
-            /** Executable */
-            executable: boolean | null;
             /** Id */
             id: string;
             last_run: components["schemas"]["LastRunOut"] | null;
@@ -4210,7 +4142,7 @@ export interface components {
             /** Name */
             name: string;
             /** Needs Attention */
-            needs_attention: ("last_run_failed" | "not_executable" | "schedule_sync_failed")[];
+            needs_attention: ("last_run_failed" | "schedule_sync_failed")[];
             runs_24h: components["schemas"]["RunCountOut"];
             triggers: components["schemas"]["TriggersOut"];
             /** Unpublished Changes */
@@ -4225,43 +4157,6 @@ export interface components {
             /** Name */
             name?: string | null;
         };
-        /** WorkflowUpdatedOut */
-        WorkflowUpdatedOut: {
-            /** Active Version Id */
-            active_version_id: string | null;
-            /** Active Version Number */
-            active_version_number: number | null;
-            /** Archived At */
-            archived_at: string | null;
-            /** Blocked By */
-            blocked_by: string[];
-            /** Created At */
-            created_at: string;
-            /** Draft Graph Hash */
-            draft_graph_hash: string | null;
-            /** Draft Revision */
-            draft_revision: number;
-            /** Enabled */
-            enabled: boolean;
-            /** Executable */
-            executable: boolean | null;
-            /** Id */
-            id: string;
-            last_run: components["schemas"]["LastRunOut"] | null;
-            last_simulation: components["schemas"]["LastRunOut"] | null;
-            /** Name */
-            name: string;
-            /** Needs Attention */
-            needs_attention: ("last_run_failed" | "not_executable" | "schedule_sync_failed")[];
-            runs_24h: components["schemas"]["RunCountOut"];
-            triggers: components["schemas"]["TriggersOut"];
-            /** Unpublished Changes */
-            unpublished_changes: boolean;
-            /** Updated At */
-            updated_at: string;
-            /** Warnings */
-            warnings: components["schemas"]["DiagnosticOut"][];
-        };
     };
     responses: never;
     parameters: never;
@@ -4271,63 +4166,6 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    ingress_capacity_api_v1_admin_platform_ingress_capacity_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    change_ingress_capacity_api_v1_admin_platform_ingress_capacity_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CapacityIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     list_users_api_v1_admin_users_get: {
         parameters: {
             query?: never;
@@ -6482,7 +6320,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkflowUpdatedOut"];
+                    "application/json": components["schemas"]["WorkflowOut"];
                 };
             };
             /** @description Validation Error */

@@ -125,14 +125,12 @@ async def trigger_stats(
     }
 
 
-def attention(stats: RunStats, *, published: bool, blocked: Sequence[str], sync_failed: bool = False) -> list[str]:
-    """Why a workflow needs attention: its last live root run failed or ran out of time, its active version can't
-    run, or a live schedule's last sync failed (ruling 74; 4c-3a ruling 4). Simulations never count (4b ruling 7)."""
+def attention(stats: RunStats, *, sync_failed: bool = False) -> list[str]:
+    """Why a workflow needs attention: its last live root run failed or ran out of time, or a live schedule's last
+    sync failed. Simulations never count."""
     out: list[str] = []
     if stats.last_live is not None and stats.last_live.status in ATTENTION_STATUSES:
         out.append("last_run_failed")
-    if published and blocked:
-        out.append("not_executable")
     if sync_failed:
         out.append("schedule_sync_failed")
     return out

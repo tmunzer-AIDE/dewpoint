@@ -56,9 +56,9 @@ def picker_nodes(schema: Any) -> list[str]:
 
 
 async def held_manifests(s: AsyncSession, schema: Any) -> dict[str, Mapping[str, Any]]:
-    """The manifests of the node types a form's pickers name that this server holds and hasn't retired."""
+    """The manifests of the node types a form's pickers name that this server holds."""
     rows = await registry.load_node_types(s, picker_nodes(schema))
-    return {r.ref: r.manifest for r in rows if r.state != "retired"}
+    return {r.ref: r.manifest for r in rows}
 
 
 def _listed(manifest: Mapping[str, Any] | None, field: str) -> dict[str, str] | None:

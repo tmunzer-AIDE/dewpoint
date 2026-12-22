@@ -12,7 +12,6 @@ from sqlalchemy import text
 from dewpoint.apps import cancels
 from dewpoint.apps.dispatcher import dispatch
 from dewpoint.apps.worker.store import DbRunStore
-from dewpoint.core.plugins import lifecycle
 from dewpoint.engine import ENGINE_ABI
 from dewpoint.engine.runtime.activities import ProjectInput, RunSummary
 from tests.apps.dispatcher.support import begin, state, workers
@@ -179,20 +178,6 @@ async def test_a_build_of_another_abi_cancels_a_queued_request_holding_nothing(
         "engine_abi_changed"
     )
     assert (await state(owner_sessionmaker, first.id))["slot"] == 0
-
-
-async def test_a_forced_retirement_cancels_a_queued_request_and_an_earlier_attempts_row(
-    limited, owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings
-) -> None:
-    ctx, wf, first, second = limited
-    found = await started(dispatch_sessionmaker, first, api_settings)
-    assert await dispatch.settle(dispatch_sessionmaker, found, dispatch.Outcome("refused")) == "refused"
-    await update(api_sessionmaker, ctx, wf, enabled=False)
-    async with admin_sessionmaker() as s, s.begin():
-        assert (await lifecycle.retire(s, lifecycle.Entry("node", "testkit.echo@1"), force=True, confirm=True)).applied
-    after = await state(owner_sessionmaker, first.id)
-    assert (after["request"][:2], after["slot"]) == (("cancelled", "node_type_retired"), 0)
-    assert (await row(owner_sessionmaker, first.id))[:2] == ("cancelled", "node_type_retired")
 
 
 async def test_a_durable_sources_refusal_holds_no_slot_and_writes_no_row(

@@ -71,8 +71,7 @@ const draftWith = (...keys: string[]): GraphDoc => ({
   edges: [],
 });
 const WORKFLOW = {
-  id: "w1", name: "Nightly", enabled: true, draft_revision: 1, active_version_id: null, active_version_number: null,
-  executable: null, blocked_by: [], created_at: "", updated_at: "", unpublished_changes: true, draft_graph_hash: "h1",
+  id: "w1", name: "Nightly", enabled: true, draft_revision: 1, active_version_id: null, active_version_number: null, created_at: "", updated_at: "", unpublished_changes: true, draft_graph_hash: "h1",
   last_run: null, last_simulation: null, runs_24h: { live: 0, simulate: 0 }, needs_attention: [], draft: draftWith(),
   triggers: { schedules: 0, schedules_enabled: 0, webhook_bindings: 0, csv: false },
 };  // prettier-ignore
@@ -665,7 +664,7 @@ it("finds a step whose id the draft spells otherwise by the server's canonical i
 /** A version as the list answers it; `hash` is its graph's, which says which draft it holds. */
 const version = (number: number, active: boolean, hash = "h") => ({
   id: `v${number}`, number, published_at: "2026-10-06T10:00:00Z", published_by: null, graph_hash: hash, version_hash: "h",
-  cel_profile: "p", engine_abi: 6, node_refs: [], active, executable: true, blocked_by: [],
+  cel_profile: "p", engine_abi: 6, node_refs: [], active,
 });  // prettier-ignore
 const detail = (number: number, key: string) => ({ ...version(number, false), graph: draftWith(key), expressions: [] });
 const publishes = () => sent.filter((r) => r.path.endsWith("/publish"));
@@ -2501,7 +2500,7 @@ describe("the runs, from the editor (the runs design §5.1)", () => {
 
 // Start a run… (4e-2; the run form design §5.1; the EntryPoints board): the published version, never the draft.
 describe("Start a run from the editor", () => {
-  const PUBLISHED = { ...WORKFLOW, active_version_id: "v1", active_version_number: 1, executable: true };
+  const PUBLISHED = { ...WORKFLOW, active_version_id: "v1", active_version_number: 1 };
   const FORM = { workflow_id: "w1", version_id: "v1", version_number: 1, published_at: "2026-10-06T09:00:00Z", published_by: null, csv: null, fields: [] };
   beforeEach(() => {
     answers.set(`GET ${BASE}`, () => json(PUBLISHED));

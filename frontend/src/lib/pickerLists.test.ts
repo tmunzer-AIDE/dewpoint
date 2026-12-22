@@ -17,7 +17,6 @@ describe("the lists a start-form picker can name (the 4f-3 design §5.7)", () =>
     const sites = listOf(pickerLists(LISTING), "site_id")!;
     expect(sites).toEqual({ field: "site_id", label: "Acme · Org sites", plugin: "Acme", noun: "sites", node: "acme.site_zones.get@1", credentials: ["acme"] });
     expect(listOf(pickerLists(LISTING), "psk_id")!.node).toBe("acme.org_psks.list@1"); // no such .get: the first read-only one
-    expect(listOf(pickerLists(LISTING), "map_id")).toBeUndefined(); // only a deprecated type lists it
     expect(listOf(pickerLists(LISTING), "device_id")).toBeUndefined(); // its list has no words
   });
 });

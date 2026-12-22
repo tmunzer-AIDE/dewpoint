@@ -343,7 +343,7 @@ async def contention(db: Database) -> None:
     results: dict[str, Any] = {}
     owner = db.sessions()
     for workers in (1, 8, 32):
-        async with owner() as s, s.begin():  # the budget's own triggers release what was outstanding
+        async with owner() as s, s.begin():
             await s.execute(text("update inbound_events set status = 'cancelled', reason = 'user_cancelled', "
                                  "ended_at = now() where status = 'pending'"))  # fmt: skip
             for table in ("webhook_endpoints", "tenant_event_counters"):

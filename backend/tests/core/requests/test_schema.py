@@ -235,7 +235,7 @@ async def test_a_slot_is_reserved_by_the_dispatcher_and_released_by_the_end_writ
 # dispatcher moves requests, reserves slots under the limits row and records the current build; the worker's end write
 # releases a slot. Column-level grants narrow the API's updates to a cancel's columns.
 ALLOWED = {
-    ("admin", "run_requests"): {"select", "update"},  # a forced retirement cancels queued requests (engine-core §4.5)
+    ("admin", "run_requests"): {"select"},
     ("api", "run_requests"): {"select", "insert", "update"},
     ("api", "tenant_run_limits"): {"select"},
     ("api", "run_slots"): {"select"},

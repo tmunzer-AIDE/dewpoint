@@ -25,19 +25,11 @@
           "number": {
             "title": "Number",
             "type": "integer"
-          },
-          "warnings": {
-            "items": {
-              "$ref": "#/components/schemas/DiagnosticOut"
-            },
-            "title": "Warnings",
-            "type": "array"
           }
         },
         "required": [
           "active_version_id",
-          "number",
-          "warnings"
+          "number"
         ],
         "title": "ActivatedOut",
         "type": "object"
@@ -280,64 +272,6 @@
           "request"
         ],
         "title": "CancelOut",
-        "type": "object"
-      },
-      "CapacityIn": {
-        "description": "The values to change, each `null` to unset it, or `unset` for all three; and how the starts were measured.",
-        "properties": {
-          "attestation": {
-            "maxLength": 500,
-            "minLength": 1,
-            "title": "Attestation",
-            "type": "string"
-          },
-          "headroom": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "maximum": 1.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Headroom"
-          },
-          "queue_wait_s": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Queue Wait S"
-          },
-          "starts_per_s": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Starts Per S"
-          },
-          "unset": {
-            "default": false,
-            "title": "Unset",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "attestation"
-        ],
-        "title": "CapacityIn",
         "type": "object"
       },
       "CodeIn": {
@@ -2725,7 +2659,7 @@
       },
       "NodeTypeOut": {
         "additionalProperties": false,
-        "description": "A node type the editor may place (active) or still draws (deprecated), and how a step of it runs (B5): what it\nmay change, the connection types it takes, what it may reach, and its retry and timeout defaults.",
+        "description": "A node type the editor may place, and how a step of it runs: what it\nmay change, the connection types it takes, what it may reach, and its retry and timeout defaults.",
         "properties": {
           "capabilities": {
             "items": {
@@ -2817,14 +2751,6 @@
             "title": "Side Effect",
             "type": "string"
           },
-          "state": {
-            "enum": [
-              "active",
-              "deprecated"
-            ],
-            "title": "State",
-            "type": "string"
-          },
           "timeout_s": {
             "title": "Timeout S",
             "type": "number"
@@ -2847,7 +2773,6 @@
           "type",
           "version",
           "kind",
-          "state",
           "title",
           "description",
           "icon",
@@ -6740,13 +6665,6 @@
             "title": "Active",
             "type": "boolean"
           },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Blocked By",
-            "type": "array"
-          },
           "cel_profile": {
             "title": "Cel Profile",
             "type": "string"
@@ -6754,10 +6672,6 @@
           "engine_abi": {
             "title": "Engine Abi",
             "type": "integer"
-          },
-          "executable": {
-            "title": "Executable",
-            "type": "boolean"
           },
           "expressions": {
             "items": {
@@ -6819,8 +6733,6 @@
           "engine_abi",
           "node_refs",
           "active",
-          "executable",
-          "blocked_by",
           "graph",
           "expressions"
         ],
@@ -6834,13 +6746,6 @@
             "title": "Active",
             "type": "boolean"
           },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Blocked By",
-            "type": "array"
-          },
           "cel_profile": {
             "title": "Cel Profile",
             "type": "string"
@@ -6848,10 +6753,6 @@
           "engine_abi": {
             "title": "Engine Abi",
             "type": "integer"
-          },
-          "executable": {
-            "title": "Executable",
-            "type": "boolean"
           },
           "graph_hash": {
             "title": "Graph Hash",
@@ -6902,9 +6803,7 @@
           "cel_profile",
           "engine_abi",
           "node_refs",
-          "active",
-          "executable",
-          "blocked_by"
+          "active"
         ],
         "title": "VersionOut",
         "type": "object"
@@ -7084,13 +6983,6 @@
             ],
             "title": "Archived At"
           },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Blocked By",
-            "type": "array"
-          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -7116,17 +7008,6 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
-          },
-          "executable": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Executable"
           },
           "id": {
             "title": "Id",
@@ -7160,7 +7041,6 @@
             "items": {
               "enum": [
                 "last_run_failed",
-                "not_executable",
                 "schedule_sync_failed"
               ],
               "type": "string"
@@ -7191,8 +7071,6 @@
           "draft_revision",
           "active_version_id",
           "active_version_number",
-          "executable",
-          "blocked_by",
           "created_at",
           "updated_at",
           "unpublished_changes",
@@ -7312,13 +7190,6 @@
             ],
             "title": "Archived At"
           },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Blocked By",
-            "type": "array"
-          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -7341,17 +7212,6 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
-          },
-          "executable": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Executable"
           },
           "id": {
             "title": "Id",
@@ -7385,7 +7245,6 @@
             "items": {
               "enum": [
                 "last_run_failed",
-                "not_executable",
                 "schedule_sync_failed"
               ],
               "type": "string"
@@ -7416,8 +7275,6 @@
           "draft_revision",
           "active_version_id",
           "active_version_number",
-          "executable",
-          "blocked_by",
           "created_at",
           "updated_at",
           "unpublished_changes",
@@ -7460,169 +7317,6 @@
         },
         "title": "WorkflowPatchIn",
         "type": "object"
-      },
-      "WorkflowUpdatedOut": {
-        "additionalProperties": false,
-        "properties": {
-          "active_version_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Active Version Id"
-          },
-          "active_version_number": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Active Version Number"
-          },
-          "archived_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Archived At"
-          },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Blocked By",
-            "type": "array"
-          },
-          "created_at": {
-            "title": "Created At",
-            "type": "string"
-          },
-          "draft_graph_hash": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Draft Graph Hash"
-          },
-          "draft_revision": {
-            "title": "Draft Revision",
-            "type": "integer"
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "executable": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Executable"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "last_run": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LastRunOut"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "last_simulation": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LastRunOut"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "needs_attention": {
-            "items": {
-              "enum": [
-                "last_run_failed",
-                "not_executable",
-                "schedule_sync_failed"
-              ],
-              "type": "string"
-            },
-            "title": "Needs Attention",
-            "type": "array"
-          },
-          "runs_24h": {
-            "$ref": "#/components/schemas/RunCountOut"
-          },
-          "triggers": {
-            "$ref": "#/components/schemas/TriggersOut"
-          },
-          "unpublished_changes": {
-            "title": "Unpublished Changes",
-            "type": "boolean"
-          },
-          "updated_at": {
-            "title": "Updated At",
-            "type": "string"
-          },
-          "warnings": {
-            "items": {
-              "$ref": "#/components/schemas/DiagnosticOut"
-            },
-            "title": "Warnings",
-            "type": "array"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "enabled",
-          "archived_at",
-          "draft_revision",
-          "active_version_id",
-          "active_version_number",
-          "executable",
-          "blocked_by",
-          "created_at",
-          "updated_at",
-          "unpublished_changes",
-          "draft_graph_hash",
-          "last_run",
-          "last_simulation",
-          "runs_24h",
-          "triggers",
-          "needs_attention",
-          "warnings"
-        ],
-        "title": "WorkflowUpdatedOut",
-        "type": "object"
       }
     }
   },
@@ -7632,72 +7326,6 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/v1/admin/platform/ingress-capacity": {
-      "get": {
-        "description": "The capacity, the deployment's limit it makes and what's outstanding, and its values still unset (production\nreadiness refuses then).",
-        "operationId": "ingress_capacity_api_v1_admin_platform_ingress_capacity_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Ingress Capacity Api V1 Admin Platform Ingress Capacity Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Ingress Capacity",
-        "tags": [
-          "admin"
-        ]
-      },
-      "patch": {
-        "description": "The capacity changed, audited (`platform.ingress_capacity.set`) with the admin's id, the attestation, what it\nwas and what it is, and its values still unset.",
-        "operationId": "change_ingress_capacity_api_v1_admin_platform_ingress_capacity_patch",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CapacityIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Change Ingress Capacity Api V1 Admin Platform Ingress Capacity Patch",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Change Ingress Capacity",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
     "/api/v1/admin/users": {
       "get": {
         "operationId": "list_users_api_v1_admin_users_get",
@@ -8418,7 +8046,7 @@
     },
     "/api/v1/node-types": {
       "get": {
-        "description": "The editor's palette: node types that new versions may use (active) or still carry (deprecated). A raw Response\nskips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's\nreview of #60), off the event loop as the compression is: the catalog runs to megabytes.",
+        "description": "The editor's palette: the registered node types. A raw Response\nskips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's\nreview of #60), off the event loop as the compression is: the catalog runs to megabytes.",
         "operationId": "node_types_api_v1_node_types_get",
         "responses": {
           "200": {
@@ -11155,7 +10783,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WorkflowUpdatedOut"
+                  "$ref": "#/components/schemas/WorkflowOut"
                 }
               }
             },

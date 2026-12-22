@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Ingress starts only once the deployment is recorded, which it reads through `ingress_environment()`."""
+"""Ingress starts only once the deployment is recorded, which it reads through `ingress_deployment_recorded()`."""
 
 import base64
 

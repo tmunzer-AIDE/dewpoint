@@ -25,7 +25,7 @@ from dewpoint.apps.dispatcher.dispatch import Rotation, dispatch_once
 from dewpoint.apps.dispatcher.matching import Verified, match_once
 from dewpoint.apps.dispatcher.observe import observe, report
 from dewpoint.apps.dispatcher.reconcile import Leader, reconcile_once, reconcile_subruns
-from dewpoint.apps.dispatcher.recount import Drift, check_budget, recount_once
+from dewpoint.apps.dispatcher.recount import recount_once
 from dewpoint.apps.dispatcher.schedule_sync import check_misses, check_strays, sync_schedules
 from dewpoint.apps.dispatcher.tick import ADMISSION_QUEUE, Ticker
 from dewpoint.apps.dispatcher.tick_workflow import ScheduleTick
@@ -68,7 +68,7 @@ async def current_build(client: Client) -> str | None:
 async def cycle(
     sessionmaker: async_sessionmaker[AsyncSession], client: Client, keys: KeySource, settings: Settings, *,
     instance: uuid.UUID, reconciler: uuid.UUID, leader: Leader, rotation: Rotation, verified: Verified | None = None,
-    pages: matching.Busy | None = None, drift: Drift | None = None,
+    pages: matching.Busy | None = None,
 ) -> None:  # fmt: skip
     """One cycle: observe the current build, dispatch what's due, match inbound events, report; the leader also
     reconciles, sends cancels, clears settled items' failure counts, keeps the Temporal Schedules in step with their
@@ -98,7 +98,6 @@ async def cycle(
         settled.update({f"misses_{k}": v for k, v in (await check_misses(sessionmaker, client)).items()})
         settled.update({f"strays_{k}": v for k, v in (await check_strays(sessionmaker, client)).items()})
         settled.update({f"recount_{k}": v for k, v in (await recount_once(sessionmaker)).items()})
-        settled.update({f"budget_{k}": v for k, v in (await check_budget(sessionmaker, drift or Drift())).items()})
         await report(sessionmaker, reconciler, build_id, {**settled}, kind="reconciler")
 
 
@@ -181,11 +180,10 @@ async def _dispatch(
     reconciler, leader = uuid.uuid5(instance, "reconciler"), Leader(engine)
     log.info("dispatcher_started", instance=str(instance), build=this_build())
     rotation, verified, pages = Rotation(), Verified(), matching.Busy()
-    drift = Drift()
 
     async def one() -> None:
         await cycle(sessionmaker, client, keys, settings, instance=instance, reconciler=reconciler, leader=leader,
-                    rotation=rotation, verified=verified, pages=pages, drift=drift)  # fmt: skip
+                    rotation=rotation, verified=verified, pages=pages)  # fmt: skip
 
     try:
         async with admission_worker(client, sessionmaker, keys):  # ends the process if it fails: Compose restarts it

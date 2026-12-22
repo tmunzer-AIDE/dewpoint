@@ -120,24 +120,6 @@ def analyze_structure(graph: Graph, catalog: Catalog) -> tuple[Structure | None,
                 Diagnostic(code="node.unknown_type", node=n.id, message=f"`{n.type}` isn't installed on this platform.")
             )
             continue
-        if spec.state == "retired":
-            diags.append(
-                Diagnostic(
-                    code="lifecycle.retired",
-                    node=n.id,
-                    message=f"`{n.type}` has been retired.",
-                    fix="Replace this step.",
-                )
-            )
-        elif spec.state == "deprecated":
-            diags.append(
-                Diagnostic(
-                    code="lifecycle.deprecated",
-                    node=n.id,
-                    message=f"`{n.type}` is deprecated; new versions can't use it.",
-                    fix="Migrate this step to the newer version.",
-                )
-            )
         specs[n.id] = spec
         dynamic, problems = _dynamic_ports(n, spec)
         diags += problems

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Choosing a step's type (`A`, and every "+"): a native modal dialog around cmdk, as the palette (D23). Only active
-// types: a deprecated one stays drawn where it's used, but new versions shouldn't add it. Mid-edge, only types that
+// Choosing a step's type (`A`, and every "+"): a native modal dialog around cmdk, as the palette (D23). Mid-edge, only types that
 // continue the flow (4b ruling 10). A plugin's steps in groups show as their groups (4f-2, the Mist step design §5.1:
 // Mist as its 85 resources, not its 294 steps); a group chosen lists its steps, and Back (or Backspace in the empty
 // search) returns. What's shown is filtered here, not by cmdk: a group, and a grouped step, match by their own rules.
@@ -84,7 +83,7 @@ export function StepPicker({
     }
   }, []);
   const continuing = mode.kind !== "after";
-  const offered = types.filter((t) => t.state === "active" && (!continuing || continuationPort(t) !== null));
+  const offered = types.filter((t) => !continuing || continuationPort(t) !== null);
   const { plugins, loose } = grouped(offered);
   const takes = offered.some((t) => t.credentials.length > 0);
   const kinds = useQuery({ ...connectionTypesQuery(), enabled: takes });

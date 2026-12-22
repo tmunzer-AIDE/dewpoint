@@ -18,7 +18,7 @@ from tests.support.workflows import seed_workflow
 
 TABLES = ("webhook_endpoints", "trigger_bindings", "inbound_events", "tenant_event_counters")
 FUNCTIONS = (
-    "ingress_environment()",
+    "ingress_deployment_recorded()",
     "resolve_webhook_endpoint(uuid)",
     "record_inbound_events(uuid, text, bigint, uuid[], bytea[], integer[], bytea[], bytea[])",
 )
@@ -119,15 +119,15 @@ async def test_the_resolver_returns_what_ingress_decides_with_and_nothing_for_an
         found = (await s.execute(text("select * from resolve_webhook_endpoint(:e)"), {"e": endpoint_id})).mappings()
         row = dict(found.one())
         unknown = (await s.execute(text("select * from resolve_webhook_endpoint(:e)"), {"e": uuid.uuid4()})).all()
-        environment = (await s.execute(text("select ingress_environment()"))).scalar_one()
+        recorded = (await s.execute(text("select ingress_deployment_recorded()"))).scalar_one()
     assert (row["tenant_id"], row["enabled"], row["auth_kind"]) == (tenant, True, "bearer")
     assert (row["key_version"], len(row["public_key"]), row["body_limit"], row["id_source"]) == (1, 32, 1048576, "none")
-    assert unknown == [] and environment == "development"
+    assert unknown == [] and recorded is True
 
 
-async def test_without_a_recorded_environment_ingress_reads_none(ingress_sessionmaker) -> None:
+async def test_without_a_recorded_deployment_ingress_reads_false(ingress_sessionmaker) -> None:
     async with ingress_sessionmaker() as s:
-        assert (await s.execute(text("select ingress_environment()"))).scalar_one() is None
+        assert (await s.execute(text("select ingress_deployment_recorded()"))).scalar_one() is False
 
 
 async def test_a_binding_cant_point_to_another_tenants_workflow(owner_sessionmaker, api_sessionmaker) -> None:

@@ -56,9 +56,6 @@ BEGIN
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('audit:' || v_scope, 0));
   SELECT hash INTO v_prev FROM audit_log WHERE scope = v_scope ORDER BY seq DESC LIMIT 1;
-  IF v_prev IS NULL THEN  -- a scope pruned whole goes on from its checkpoint, the last entry pruned
-    SELECT hash INTO v_prev FROM audit_checkpoints WHERE scope = v_scope ORDER BY seq DESC LIMIT 1;
-  END IF;
   v_prev := COALESCE(v_prev, decode(repeat('00', 32), 'hex'));
   v_seq := nextval(pg_get_serial_sequence('audit_log', 'seq'));
   INSERT INTO audit_log(seq, scope, tenant_id, actor_id, action, target_type, target_id, details, created_at,
@@ -80,50 +77,6 @@ CREATE FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid,
 $$;
 
 --
--- Name: audit_prune(text, bigint, integer); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.audit_prune(p_scope text, p_through bigint, p_older_than_days integer) RETURNS bigint
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-DECLARE
-  v_count bigint;
-BEGIN
-  IF NOT audit_pruning_enabled() THEN
-    RAISE EXCEPTION 'audit pruning is disabled outside a development deployment until an off-host anchor sink (#3)';
-  END IF;
-  IF p_older_than_days < 30 THEN
-    RAISE EXCEPTION 'an audit retention under 30 days';
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM audit_checkpoints c JOIN audit_log l ON l.scope = c.scope AND l.seq = c.seq
-                 AND l.hash = c.hash WHERE c.scope = p_scope AND c.seq = p_through) THEN
-    RAISE EXCEPTION 'no recorded checkpoint matches that entry';
-  END IF;
-  IF (SELECT created_at FROM audit_log WHERE scope = p_scope AND seq = p_through)
-     >= statement_timestamp() - make_interval(days => p_older_than_days) THEN
-    RAISE EXCEPTION 'that entry is within the audit retention';
-  END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('audit:' || p_scope, 0));  -- appends to the scope wait
-  PERFORM set_config('dewpoint.audit_pruning', 'on', true);
-  DELETE FROM audit_log WHERE scope = p_scope AND seq <= p_through;
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  PERFORM set_config('dewpoint.audit_pruning', 'off', true);
-  RETURN v_count;
-END $$;
-
---
--- Name: audit_pruning_enabled(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.audit_pruning_enabled() RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-  SELECT COALESCE((SELECT environment = 'development' FROM platform_settings WHERE id = 1), false)
-$$;
-
---
 -- Name: audit_reject(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -131,8 +84,6 @@ CREATE FUNCTION public.audit_reject() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-  -- audit_prune() alone deletes, as the owner, with its flag set for its own statement: no other role may delete
-  IF TG_OP = 'DELETE' AND current_setting('dewpoint.audit_pruning', true) = 'on' THEN RETURN OLD; END IF;
   RAISE EXCEPTION 'audit_log is append-only';
 END $$;
 
@@ -151,25 +102,6 @@ CREATE FUNCTION public.cancel_candidates(max_rows integer) RETURNS TABLE(tenant_
   ORDER BY r.cancel_tried_at NULLS FIRST, r.cancel_requested_at, r.id
   LIMIT max_rows
 $$;
-
---
--- Name: disable_production_runs(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.disable_production_runs() RETURNS boolean
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-DECLARE was boolean;
-BEGIN
-  PERFORM pg_advisory_xact_lock(hashtextextended('dewpoint:production-gate', 0));
-  SELECT production_runs INTO was FROM platform_settings WHERE id = 1 FOR UPDATE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'the deployment''s environment is not recorded';
-  END IF;
-  UPDATE platform_settings SET production_runs = false WHERE id = 1;
-  RETURN was;
-END $$;
 
 --
 -- Name: dispatch_candidates(integer, timestamp with time zone, uuid); Type: FUNCTION; Schema: public; Owner: -
@@ -290,252 +222,14 @@ CREATE FUNCTION public.incarnation_miss_candidates(max_rows integer) RETURNS TAB
 $$;
 
 --
--- Name: ingress_admit(uuid, bigint, integer); Type: FUNCTION; Schema: public; Owner: -
+-- Name: ingress_deployment_recorded(); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.ingress_admit(p_tenant uuid, p_weight bigint, p_events integer) RETURNS bigint
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-DECLARE
-    v_mine bigint;
-    v_all bigint;
-    v_active integer;
-    v_room bigint;
-    v_share bigint;
-    v_single boolean := p_events = 1;
-BEGIN
-    SELECT outstanding, active INTO v_all, v_active FROM ingress_budget WHERE id = 1 FOR UPDATE;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'ingress_budget_missing' USING ERRCODE = 'DPB01';
-    END IF;
-    SELECT coalesce((SELECT outstanding FROM ingress_outstanding WHERE tenant_id = p_tenant), 0) INTO v_mine;
-    v_room := ingress_room();
-    IF NOT v_single AND p_weight > floor(v_room / 2.0) THEN
-        RETURN -1;
-    END IF;
-    IF v_all + p_weight > v_room THEN
-        RETURN v_all + p_weight - v_room;
-    END IF;
-    v_share := floor(v_room::numeric / (v_active + CASE WHEN v_mine = 0 THEN 1 ELSE 0 END + 1));
-    IF v_mine + p_weight > v_share AND NOT (v_mine = 0 AND v_single) THEN
-        RETURN v_mine + p_weight - v_share;
-    END IF;
-    IF v_all + p_weight > v_room - v_share AND NOT (v_all = 0 AND v_single) THEN
-        RETURN v_all + p_weight - (v_room - v_share);
-    END IF;
-    PERFORM ingress_credit(p_tenant, p_weight);
-    RETURN 0;
-END
-$$;
-
---
--- Name: ingress_budget_bounded(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_budget_bounded() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-DECLARE
-    v_now bigint := (SELECT outstanding FROM ingress_budget WHERE id = 1);
-BEGIN
-    IF v_now > ingress_limit()
-       AND v_now > coalesce(nullif(current_setting('dewpoint.ingress_before', true), '')::bigint, 0) THEN
-        RAISE EXCEPTION 'the ingress budget would pass its limit' USING ERRCODE = 'DPB02';
-    END IF;
-    RETURN NULL;
-END
-$$;
-
---
--- Name: ingress_budget_drift(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_budget_drift() RETURNS TABLE(counted bigint, actual bigint)
+CREATE FUNCTION public.ingress_deployment_recorded() RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$
-  SELECT (SELECT b.outstanding FROM ingress_budget b WHERE b.id = 1),
-         (SELECT coalesce(sum(e.credit), 0) FROM inbound_events e WHERE e.status = 'pending')::bigint
-         + (SELECT count(*) FROM run_requests r WHERE r.source = 'webhook' AND r.status IN ('queued', 'starting'))
-$$;
-
---
--- Name: ingress_credit(uuid, bigint); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_credit(p_tenant uuid, p_delta bigint) RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-DECLARE
-    v_was bigint;
-    v_now bigint;
-BEGIN
-    IF p_delta = 0 THEN
-        RETURN;
-    END IF;
-    PERFORM 1 FROM ingress_budget WHERE id = 1 FOR UPDATE;
-    IF NOT FOUND THEN  -- the migration's row, never deleted: counting nothing is never right
-        RAISE EXCEPTION 'ingress_budget_missing' USING ERRCODE = 'DPB01';
-    END IF;
-    PERFORM ingress_started();
-    SELECT outstanding INTO v_was FROM ingress_outstanding WHERE tenant_id = p_tenant;
-    IF NOT FOUND THEN
-        IF p_delta < 0 THEN
-            RETURN;
-        END IF;
-        v_was := 0;
-        INSERT INTO ingress_outstanding (tenant_id, outstanding) VALUES (p_tenant, p_delta);
-    ELSE
-        UPDATE ingress_outstanding SET outstanding = greatest(v_was + p_delta, 0) WHERE tenant_id = p_tenant;
-    END IF;
-    v_now := greatest(v_was + p_delta, 0);
-    UPDATE ingress_budget SET outstanding = greatest(outstanding + (v_now - v_was), 0),
-        active = greatest(active + CASE WHEN v_was = 0 AND v_now > 0 THEN 1 WHEN v_was > 0 AND v_now = 0 THEN -1
-                                        ELSE 0 END, 0)
-     WHERE id = 1;
-END
-$$;
-
---
--- Name: ingress_environment(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_environment() RETURNS text
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-    SELECT environment FROM public.platform_settings WHERE id = 1
-$$;
-
---
--- Name: ingress_event_settled(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_event_settled() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-BEGIN
-    PERFORM ingress_credit(OLD.tenant_id, -coalesce(OLD.credit, 0));
-    RETURN NULL;
-END
-$$;
-
---
--- Name: ingress_limit(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_limit() RETURNS bigint
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-  SELECT CASE WHEN p.ingress_starts_per_s IS NULL OR p.ingress_headroom IS NULL OR p.ingress_queue_wait_s IS NULL
-              THEN 50000::bigint
-              ELSE greatest(40, floor(p.ingress_starts_per_s * p.ingress_headroom
-                                                      * p.ingress_queue_wait_s))::bigint END
-    FROM platform_settings p WHERE p.id = 1
-$$;
-
---
--- Name: ingress_matched(bigint, bigint); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_matched(p_credit bigint, p_requests bigint) RETURNS boolean
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-DECLARE
-    v_all bigint;
-BEGIN
-    IF p_requests <= p_credit THEN
-        RETURN true;
-    END IF;
-    SELECT outstanding INTO v_all FROM ingress_budget WHERE id = 1 FOR UPDATE;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'ingress_budget_missing' USING ERRCODE = 'DPB01';
-    END IF;
-    RETURN v_all + (p_requests - p_credit) <= ingress_limit();
-END
-$$;
-
---
--- Name: ingress_request_queued(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_request_queued() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-BEGIN
-    PERFORM ingress_credit(NEW.tenant_id, 1);
-    RETURN NULL;
-END
-$$;
-
---
--- Name: ingress_request_settled(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_request_settled() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-BEGIN
-    PERFORM ingress_credit(OLD.tenant_id, -1);
-    RETURN NULL;
-END
-$$;
-
---
--- Name: ingress_room(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_room() RETURNS bigint
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-  SELECT ingress_limit() - 19
-$$;
-
---
--- Name: ingress_started(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_started() RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-BEGIN
-    IF coalesce(current_setting('dewpoint.ingress_before', true), '') = '' THEN
-        PERFORM set_config('dewpoint.ingress_before', (SELECT outstanding FROM ingress_budget WHERE id = 1)::text,
-                           true);
-    END IF;
-END
-$$;
-
---
--- Name: ingress_tenant_gone(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.ingress_tenant_gone() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-DECLARE
-    v_was bigint;
-BEGIN
-    PERFORM 1 FROM ingress_budget WHERE id = 1 FOR UPDATE;
-    PERFORM ingress_started();
-    DELETE FROM ingress_outstanding WHERE tenant_id = OLD.tenant_id RETURNING outstanding INTO v_was;
-    IF FOUND THEN
-        UPDATE ingress_budget SET outstanding = greatest(outstanding - v_was, 0),
-            active = greatest(active - CASE WHEN v_was > 0 THEN 1 ELSE 0 END, 0) WHERE id = 1;
-    END IF;
-    RETURN NULL;
-END
+    SELECT EXISTS (SELECT 1 FROM public.platform_settings WHERE id = 1)
 $$;
 
 --
@@ -566,8 +260,8 @@ CREATE FUNCTION public.platform_settings_recorded_once() RETURNS trigger
             IF TG_OP = 'DELETE' THEN
                 RAISE EXCEPTION 'the platform settings are never removed';
             END IF;
-            IF NEW.environment <> OLD.environment OR NEW.temporal_namespace <> OLD.temporal_namespace THEN
-                RAISE EXCEPTION 'the environment and the Temporal namespace are recorded once';
+            IF NEW.temporal_namespace <> OLD.temporal_namespace THEN
+                RAISE EXCEPTION 'the Temporal namespace is recorded once';
             END IF;
             RETURN NEW;
         END $$;
@@ -641,7 +335,6 @@ CREATE FUNCTION public.record_inbound_events(p_endpoint uuid, p_refusal text, p_
     SET search_path TO 'public', 'pg_temp'
     AS $$
 DECLARE
-    v_environment text;
     v_tenant uuid;
     e public.webhook_endpoints%ROWTYPE;
     c public.tenant_event_counters%ROWTYPE;
@@ -652,11 +345,6 @@ DECLARE
     v_events integer;
     v_now timestamptz;
     v_wait double precision;
-    v_budget double precision;
-    v_fanout integer;
-    v_event_rate double precision;
-    v_weight bigint;
-    v_short bigint;
     v_new integer[] := '{}';
     v_new_bytes bigint := 0;
     v_duplicates integer := 0;
@@ -665,10 +353,8 @@ DECLARE
     i integer;
     j integer;
 BEGIN
-    SELECT environment, ingress_starts_per_s * ingress_headroom INTO v_environment, v_budget
-      FROM public.platform_settings WHERE id = 1;
-    IF v_environment IS DISTINCT FROM 'development' THEN  -- a gated prototype until 2b-4 (the owner's ruling 8)
-        RETURN jsonb_build_object('outcome', 'environment');
+    IF NOT EXISTS (SELECT 1 FROM public.platform_settings WHERE id = 1) THEN  -- the deployment isn't recorded yet
+        RETURN jsonb_build_object('outcome', 'not_recorded');
     END IF;
     SELECT tenant_id INTO v_tenant FROM public.webhook_endpoints WHERE id = p_endpoint;  -- an endpoint's never changes
     IF NOT FOUND THEN
@@ -684,7 +370,7 @@ BEGIN
     INSERT INTO public.tenant_event_counters (tenant_id) VALUES (v_tenant) ON CONFLICT (tenant_id) DO NOTHING;
     SELECT * INTO c FROM public.tenant_event_counters WHERE tenant_id = v_tenant FOR UPDATE;
 
-    -- The attempt's shape, checked here whatever the caller says (the owner's M1 check).
+    -- The attempt's shape, checked here whatever the caller says.
     IF v_refusal IS NULL THEN
         IF v_n = 0 OR v_n > 500
             OR cardinality(p_sealed) IS DISTINCT FROM v_n OR cardinality(p_key_versions) IS DISTINCT FROM v_n
@@ -714,27 +400,17 @@ BEGIN
     v_bytes := greatest(coalesce(p_bytes_read, 0), v_sealed, 0);
     v_events := CASE WHEN v_refusal IS NULL THEN v_n ELSE 0 END;
 
-    -- An event becomes a request for each of its endpoint's enabled bindings: its credit, and the endpoint's
-    -- event rate once the deployment's capacity is set (the headroom's share of its measured starts divided by
-    -- them; a rate configured lower stays)
-    SELECT greatest(count(*), 1) INTO v_fanout FROM public.trigger_bindings b
-     WHERE b.tenant_id = v_tenant AND b.endpoint_id = p_endpoint AND b.enabled;
-    v_event_rate := e.event_per_s;
-    IF v_budget IS NOT NULL THEN
-        v_event_rate := least(v_event_rate, v_budget / v_fanout);
-    END IF;
-
     -- The rate limits, by the clock as it is now, after the locks: refill, then spend before deciding anything else,
     -- and keep what's spent.
     v_now := clock_timestamp();
     e.request_tokens := least(e.request_burst, e.request_tokens + e.request_per_s * extract(epoch FROM v_now - e.refilled_at));
-    e.event_tokens := least(e.event_burst, e.event_tokens + v_event_rate * extract(epoch FROM v_now - e.refilled_at));
+    e.event_tokens := least(e.event_burst, e.event_tokens + e.event_per_s * extract(epoch FROM v_now - e.refilled_at));
     e.byte_tokens := least(e.byte_burst, e.byte_tokens + e.byte_per_s * extract(epoch FROM v_now - e.refilled_at));
     c.event_tokens := least(c.event_burst, c.event_tokens + c.event_per_s * extract(epoch FROM v_now - c.refilled_at));
     c.byte_tokens := least(c.byte_burst, c.byte_tokens + c.byte_per_s * extract(epoch FROM v_now - c.refilled_at));
     v_wait := greatest(
         (1 - e.request_tokens) / e.request_per_s,
-        (v_events - e.event_tokens) / v_event_rate,
+        (v_events - e.event_tokens) / e.event_per_s,
         (v_bytes - e.byte_tokens) / e.byte_per_s,
         (v_events - c.event_tokens) / c.event_per_s,
         (v_bytes - c.byte_tokens) / c.byte_per_s,
@@ -788,7 +464,7 @@ BEGIN
     END LOOP;
     SELECT coalesce(sum(octet_length(p_sealed[k])), 0) INTO v_new_bytes FROM unnest(v_new) AS k;
 
-    -- The retained caps first (nothing frees them before 2b-4), then the pending quotas; duplicates bypass both.
+    -- The retained caps first, then the pending quotas; duplicates bypass both.
     IF e.retained_events + cardinality(v_new) > e.retained_events_max OR e.retained_bytes + v_new_bytes > e.retained_bytes_max
         OR c.retained_events + cardinality(v_new) > c.retained_events_max OR c.retained_bytes + v_new_bytes > c.retained_bytes_max THEN
         RETURN jsonb_build_object('outcome', 'retained_full');
@@ -798,21 +474,8 @@ BEGIN
         RETURN jsonb_build_object('outcome', 'quota_exceeded', 'retry_after', 30);
     END IF;
 
-    -- The deployment's budget: the new events' credit admitted, or nothing stored (the owner's ruling on the M3
-    -- checkpoint 4)
-    IF cardinality(v_new) > 0 THEN
-        v_weight := cardinality(v_new)::bigint * v_fanout;
-        v_short := public.ingress_admit(v_tenant, v_weight, cardinality(v_new));
-        IF v_short < 0 THEN  -- it could never fit: no retry helps it
-            RETURN jsonb_build_object('outcome', 'over_limit');
-        END IF;
-        IF v_short > 0 THEN
-            RETURN jsonb_build_object('outcome', 'backlog_full', 'retry_after', CASE WHEN v_budget IS NULL THEN 30
-                ELSE greatest(1, least(60, ceil(v_short / v_budget)))::integer END);
-        END IF;
-    END IF;
-    INSERT INTO public.inbound_events (id, tenant_id, endpoint_id, dedupe_key, content_digest, key_version, sealed, size_bytes, credit)
-    SELECT p_ids[k], v_tenant, p_endpoint, p_dedupe[k], p_digests[k], p_key_versions[k], p_sealed[k], octet_length(p_sealed[k]), v_fanout
+    INSERT INTO public.inbound_events (id, tenant_id, endpoint_id, dedupe_key, content_digest, key_version, sealed, size_bytes)
+    SELECT p_ids[k], v_tenant, p_endpoint, p_dedupe[k], p_digests[k], p_key_versions[k], p_sealed[k], octet_length(p_sealed[k])
       FROM unnest(v_new) AS k;
     UPDATE public.webhook_endpoints SET pending_events = pending_events + cardinality(v_new),
         pending_bytes = pending_bytes + v_new_bytes, retained_events = retained_events + cardinality(v_new),
@@ -1045,47 +708,6 @@ CREATE FUNCTION public.schedule_miss_candidates(max_schedules integer) RETURNS T
 $$;
 
 --
--- Name: set_ingress_capacity(jsonb); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.set_ingress_capacity(patch jsonb) RETURNS jsonb
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-DECLARE
-    p platform_settings%ROWTYPE;
-    v_before jsonb;
-    v_outstanding bigint;
-BEGIN
-    SELECT * INTO p FROM platform_settings WHERE id = 1 FOR UPDATE;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'the deployment''s environment is not recorded';
-    END IF;
-    v_before := jsonb_build_object('starts_per_s', p.ingress_starts_per_s, 'headroom', p.ingress_headroom,
-                                   'queue_wait_s', p.ingress_queue_wait_s);
-    IF patch ? 'starts_per_s' THEN p.ingress_starts_per_s := (patch->>'starts_per_s')::double precision; END IF;
-    IF patch ? 'headroom' THEN p.ingress_headroom := (patch->>'headroom')::double precision; END IF;
-    IF patch ? 'queue_wait_s' THEN p.ingress_queue_wait_s := (patch->>'queue_wait_s')::integer; END IF;
-    -- Production ingress enabled (a production deployment with its runs on, until D14's own switch) keeps a whole
-    -- capacity: never development's rates by an unset (the owner's ruling on the M3 checkpoint 3)
-    IF p.environment = 'production' AND p.production_runs AND (p.ingress_starts_per_s IS NULL
-        OR p.ingress_headroom IS NULL OR p.ingress_queue_wait_s IS NULL) THEN
-        RAISE EXCEPTION 'production ingress needs its whole capacity' USING ERRCODE = 'DPC01';
-    END IF;
-    -- Never a limit below the work already outstanding (the owner's ruling on the M3 checkpoint 5): under the
-    -- budget's row, so an admission in flight is waited for and counted, and none starts meanwhile
-    SELECT outstanding INTO v_outstanding FROM ingress_budget WHERE id = 1 FOR UPDATE;
-    UPDATE platform_settings SET ingress_starts_per_s = p.ingress_starts_per_s, ingress_headroom = p.ingress_headroom,
-        ingress_queue_wait_s = p.ingress_queue_wait_s WHERE id = 1;
-    IF v_outstanding > ingress_limit() THEN
-        RAISE EXCEPTION 'the ingress limit would be below the work outstanding' USING ERRCODE = 'DPC02';
-    END IF;
-    RETURN jsonb_build_object('before', v_before, 'after', jsonb_build_object(
-        'starts_per_s', p.ingress_starts_per_s, 'headroom', p.ingress_headroom, 'queue_wait_s', p.ingress_queue_wait_s));
-END
-$$;
-
---
 -- Name: stray_incarnations(integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -1202,21 +824,6 @@ CREATE SEQUENCE public.audit_anchors_id_seq
 ALTER SEQUENCE public.audit_anchors_id_seq OWNED BY public.audit_anchors.id;
 
 --
--- Name: audit_checkpoints; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.audit_checkpoints (
-    scope text NOT NULL,
-    seq bigint NOT NULL,
-    hash bytea NOT NULL,
-    sink text NOT NULL,
-    sink_ref text NOT NULL,
-    anchored_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
-ALTER TABLE ONLY public.audit_checkpoints FORCE ROW LEVEL SECURITY;
-
---
 -- Name: audit_log; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1269,10 +876,7 @@ CREATE TABLE public.auth_throttle (
 
 CREATE TABLE public.cel_profiles (
     profile character varying(120) NOT NULL,
-    state character varying(16) DEFAULT 'active'::character varying NOT NULL,
-    state_changed_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT cel_profiles_state CHECK (((state)::text = ANY (ARRAY[('active'::character varying)::text, ('deprecated'::character varying)::text, ('retired'::character varying)::text])))
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -1491,7 +1095,6 @@ CREATE TABLE public.inbound_events (
     request_count integer,
     received_at timestamp with time zone DEFAULT now() NOT NULL,
     ended_at timestamp with time zone,
-    credit smallint,
     CONSTRAINT inbound_events_ended CHECK ((((status)::text = 'pending'::text) = (ended_at IS NULL))),
     CONSTRAINT inbound_events_identity CHECK (((dedupe_key IS NULL) = (content_digest IS NULL))),
     CONSTRAINT inbound_events_size CHECK ((size_bytes = octet_length(sealed))),
@@ -1499,46 +1102,6 @@ CREATE TABLE public.inbound_events (
 );
 
 ALTER TABLE ONLY public.inbound_events FORCE ROW LEVEL SECURITY;
-
---
--- Name: ingress_budget; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.ingress_budget (
-    id smallint NOT NULL,
-    outstanding bigint DEFAULT '0'::bigint NOT NULL,
-    active integer DEFAULT 0 NOT NULL,
-    CONSTRAINT ingress_budget_counts CHECK (((outstanding >= 0) AND (active >= 0))),
-    CONSTRAINT ingress_budget_one CHECK ((id = 1))
-);
-
---
--- Name: ingress_budget_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.ingress_budget_id_seq
-    AS smallint
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
---
--- Name: ingress_budget_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.ingress_budget_id_seq OWNED BY public.ingress_budget.id;
-
---
--- Name: ingress_outstanding; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.ingress_outstanding (
-    tenant_id uuid NOT NULL,
-    outstanding bigint DEFAULT '0'::bigint NOT NULL,
-    CONSTRAINT ingress_outstanding_counts CHECK ((outstanding >= 0))
-);
 
 --
 -- Name: memberships; Type: TABLE; Schema: public; Owner: -
@@ -1567,10 +1130,7 @@ CREATE TABLE public.node_type_versions (
     kind character varying(16) NOT NULL,
     manifest jsonb NOT NULL,
     contract_hash character varying(64) NOT NULL,
-    state character varying(16) DEFAULT 'active'::character varying NOT NULL,
-    state_changed_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT node_type_versions_state CHECK (((state)::text = ANY (ARRAY[('active'::character varying)::text, ('deprecated'::character varying)::text, ('retired'::character varying)::text])))
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -1592,18 +1152,9 @@ CREATE TABLE public.platform_keys (
 
 CREATE TABLE public.platform_settings (
     id smallint DEFAULT '1'::smallint NOT NULL,
-    environment character varying(16) NOT NULL,
     temporal_namespace text NOT NULL,
-    production_runs boolean DEFAULT false NOT NULL,
     recorded_at timestamp with time zone DEFAULT now() NOT NULL,
     max_concurrent_runs smallint DEFAULT '5'::smallint NOT NULL,
-    ingress_starts_per_s double precision,
-    ingress_headroom double precision,
-    ingress_queue_wait_s integer,
-    CONSTRAINT platform_ingress_headroom CHECK (((ingress_headroom > (0)::double precision) AND (ingress_headroom <= (1)::double precision))),
-    CONSTRAINT platform_ingress_queue_wait CHECK ((ingress_queue_wait_s > 0)),
-    CONSTRAINT platform_ingress_starts CHECK (((ingress_starts_per_s > (0)::double precision) AND (ingress_starts_per_s < 'Infinity'::double precision))),
-    CONSTRAINT platform_settings_environment CHECK (((environment)::text = ANY (ARRAY[('production'::character varying)::text, ('development'::character varying)::text]))),
     CONSTRAINT platform_settings_max_concurrent CHECK ((max_concurrent_runs > 0)),
     CONSTRAINT platform_settings_namespace CHECK ((temporal_namespace <> ''::text)),
     CONSTRAINT platform_settings_one_row CHECK ((id = 1))
@@ -2448,12 +1999,6 @@ ALTER TABLE ONLY public.audit_log ALTER COLUMN seq SET DEFAULT nextval('public.a
 ALTER TABLE ONLY public.current_build ALTER COLUMN id SET DEFAULT nextval('public.current_build_id_seq'::regclass);
 
 --
--- Name: ingress_budget id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.ingress_budget ALTER COLUMN id SET DEFAULT nextval('public.ingress_budget_id_seq'::regclass);
-
---
 -- Name: run_duration_limits days; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2472,13 +2017,6 @@ ALTER TABLE ONLY public.audit_anchors
 
 ALTER TABLE ONLY public.audit_anchors
     ADD CONSTRAINT audit_anchors_scope_seq_key UNIQUE (scope, seq);
-
---
--- Name: audit_checkpoints audit_checkpoints_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.audit_checkpoints
-    ADD CONSTRAINT audit_checkpoints_pkey PRIMARY KEY (scope, seq);
 
 --
 -- Name: audit_log audit_log_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -2612,20 +2150,6 @@ ALTER TABLE ONLY public.inbound_events
 
 ALTER TABLE ONLY public.inbound_events
     ADD CONSTRAINT inbound_events_pkey PRIMARY KEY (id);
-
---
--- Name: ingress_budget ingress_budget_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.ingress_budget
-    ADD CONSTRAINT ingress_budget_pkey PRIMARY KEY (id);
-
---
--- Name: ingress_outstanding ingress_outstanding_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.ingress_outstanding
-    ADD CONSTRAINT ingress_outstanding_pkey PRIMARY KEY (tenant_id);
 
 --
 -- Name: memberships memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3292,46 +2816,10 @@ CREATE TRIGGER audit_no_update BEFORE DELETE OR UPDATE ON public.audit_log FOR E
 CREATE TRIGGER draft_snapshots_immutable BEFORE UPDATE ON public.draft_snapshots FOR EACH ROW EXECUTE FUNCTION public.draft_snapshots_immutable();
 
 --
--- Name: inbound_events inbound_events_credit_deleted; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE CONSTRAINT TRIGGER inbound_events_credit_deleted AFTER DELETE ON public.inbound_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((old.status)::text = 'pending'::text)) EXECUTE FUNCTION public.ingress_event_settled();
-
---
--- Name: inbound_events inbound_events_credit_settled; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE CONSTRAINT TRIGGER inbound_events_credit_settled AFTER UPDATE OF status ON public.inbound_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((old.status)::text = 'pending'::text) AND ((new.status)::text <> 'pending'::text))) EXECUTE FUNCTION public.ingress_event_settled();
-
---
--- Name: ingress_budget ingress_budget_bounded; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE CONSTRAINT TRIGGER ingress_budget_bounded AFTER UPDATE OF outstanding ON public.ingress_budget DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((new.outstanding > old.outstanding)) EXECUTE FUNCTION public.ingress_budget_bounded();
-
---
 -- Name: platform_settings platform_settings_recorded_once; Type: TRIGGER; Schema: public; Owner: -
 --
 
 CREATE TRIGGER platform_settings_recorded_once BEFORE DELETE OR UPDATE ON public.platform_settings FOR EACH ROW EXECUTE FUNCTION public.platform_settings_recorded_once();
-
---
--- Name: run_requests run_requests_credit_deleted; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE CONSTRAINT TRIGGER run_requests_credit_deleted AFTER DELETE ON public.run_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((old.source)::text = 'webhook'::text) AND ((old.status)::text = ANY (ARRAY[('queued'::character varying)::text, ('starting'::character varying)::text])))) EXECUTE FUNCTION public.ingress_request_settled();
-
---
--- Name: run_requests run_requests_credit_queued; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE CONSTRAINT TRIGGER run_requests_credit_queued AFTER INSERT ON public.run_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((new.source)::text = 'webhook'::text) AND ((new.status)::text = ANY (ARRAY[('queued'::character varying)::text, ('starting'::character varying)::text])))) EXECUTE FUNCTION public.ingress_request_queued();
-
---
--- Name: run_requests run_requests_credit_settled; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE CONSTRAINT TRIGGER run_requests_credit_settled AFTER UPDATE OF status ON public.run_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((old.source)::text = 'webhook'::text) AND ((old.status)::text = ANY (ARRAY[('queued'::character varying)::text, ('starting'::character varying)::text])) AND ((new.status)::text <> ALL (ARRAY[('queued'::character varying)::text, ('starting'::character varying)::text])))) EXECUTE FUNCTION public.ingress_request_settled();
 
 --
 -- Name: runs runs_root; Type: TRIGGER; Schema: public; Owner: -
@@ -3350,12 +2838,6 @@ CREATE TRIGGER runs_tree BEFORE UPDATE OF root_run_id, parent_run_id ON public.r
 --
 
 CREATE TRIGGER schedules_inventoried AFTER INSERT ON public.schedules FOR EACH ROW EXECUTE FUNCTION public.schedule_inventoried();
-
---
--- Name: tenant_event_counters tenant_event_counters_credit_gone; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE CONSTRAINT TRIGGER tenant_event_counters_credit_gone AFTER DELETE ON public.tenant_event_counters DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.ingress_tenant_gone();
 
 --
 -- Name: workflow_versions workflow_versions_immutable; Type: TRIGGER; Schema: public; Owner: -
@@ -3846,24 +3328,6 @@ ALTER TABLE ONLY public.workflows
 CREATE POLICY audit_auditor_read ON public.audit_log FOR SELECT TO dewpoint_auditor USING (true);
 
 --
--- Name: audit_checkpoints; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.audit_checkpoints ENABLE ROW LEVEL SECURITY;
-
---
--- Name: audit_checkpoints audit_checkpoints_auditor; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY audit_checkpoints_auditor ON public.audit_checkpoints TO dewpoint_auditor USING (true) WITH CHECK (true);
-
---
--- Name: audit_checkpoints audit_checkpoints_tenant_read; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY audit_checkpoints_tenant_read ON public.audit_checkpoints FOR SELECT USING ((scope = (public.app_tenant_id())::text));
-
---
 -- Name: audit_log; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -4020,12 +3484,6 @@ CREATE POLICY inbound_events_retention ON public.inbound_events TO dewpoint_rete
 CREATE POLICY inbound_events_scope ON public.inbound_events TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
--- Name: ingress_outstanding; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.ingress_outstanding ENABLE ROW LEVEL SECURITY;
-
---
 -- Name: memberships; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -4114,12 +3572,6 @@ CREATE POLICY run_inputs_scope ON public.run_inputs USING ((tenant_id = public.a
 --
 
 ALTER TABLE public.run_requests ENABLE ROW LEVEL SECURITY;
-
---
--- Name: run_requests run_requests_platform_cancel; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY run_requests_platform_cancel ON public.run_requests FOR UPDATE TO dewpoint_admin USING (((status)::text = 'queued'::text)) WITH CHECK (((status)::text = 'cancelled'::text));
 
 --
 -- Name: run_requests run_requests_platform_read; Type: POLICY; Schema: public; Owner: -
@@ -4521,20 +3973,6 @@ GRANT ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor
 GRANT ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone) TO dewpoint_worker;
 
 --
--- Name: FUNCTION audit_prune(p_scope text, p_through bigint, p_older_than_days integer); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.audit_prune(p_scope text, p_through bigint, p_older_than_days integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.audit_prune(p_scope text, p_through bigint, p_older_than_days integer) TO dewpoint_auditor;
-
---
--- Name: FUNCTION audit_pruning_enabled(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.audit_pruning_enabled() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.audit_pruning_enabled() TO dewpoint_auditor;
-
---
 -- Name: FUNCTION audit_reject(); Type: ACL; Schema: public; Owner: -
 --
 
@@ -4584,13 +4022,6 @@ REVOKE ALL ON FUNCTION public.digest(bytea, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.digest(text, text) FROM PUBLIC;
 
 --
--- Name: FUNCTION disable_production_runs(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.disable_production_runs() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.disable_production_runs() TO dewpoint_admin;
-
---
 -- Name: FUNCTION dispatch_candidates(max_tenants integer, after_queued_at timestamp with time zone, after_request uuid); Type: ACL; Schema: public; Owner: -
 --
 
@@ -4628,7 +4059,6 @@ REVOKE ALL ON FUNCTION public.encrypt_iv(bytea, bytea, bytea, text) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION public.end_unstarted_run(run uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.end_unstarted_run(run uuid) TO dewpoint_api;
-GRANT ALL ON FUNCTION public.end_unstarted_run(run uuid) TO dewpoint_admin;
 GRANT ALL ON FUNCTION public.end_unstarted_run(run uuid) TO dewpoint_retention;
 
 --
@@ -4689,86 +4119,11 @@ REVOKE ALL ON FUNCTION public.incarnation_miss_candidates(max_rows integer) FROM
 GRANT ALL ON FUNCTION public.incarnation_miss_candidates(max_rows integer) TO dewpoint_dispatch;
 
 --
--- Name: FUNCTION ingress_admit(p_tenant uuid, p_weight bigint, p_events integer); Type: ACL; Schema: public; Owner: -
+-- Name: FUNCTION ingress_deployment_recorded(); Type: ACL; Schema: public; Owner: -
 --
 
-REVOKE ALL ON FUNCTION public.ingress_admit(p_tenant uuid, p_weight bigint, p_events integer) FROM PUBLIC;
-
---
--- Name: FUNCTION ingress_budget_bounded(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_budget_bounded() FROM PUBLIC;
-
---
--- Name: FUNCTION ingress_budget_drift(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_budget_drift() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.ingress_budget_drift() TO dewpoint_dispatch;
-
---
--- Name: FUNCTION ingress_credit(p_tenant uuid, p_delta bigint); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_credit(p_tenant uuid, p_delta bigint) FROM PUBLIC;
-
---
--- Name: FUNCTION ingress_environment(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_environment() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.ingress_environment() TO dewpoint_ingress;
-
---
--- Name: FUNCTION ingress_event_settled(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_event_settled() FROM PUBLIC;
-
---
--- Name: FUNCTION ingress_limit(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_limit() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.ingress_limit() TO dewpoint_api;
-
---
--- Name: FUNCTION ingress_matched(p_credit bigint, p_requests bigint); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_matched(p_credit bigint, p_requests bigint) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.ingress_matched(p_credit bigint, p_requests bigint) TO dewpoint_dispatch;
-
---
--- Name: FUNCTION ingress_request_queued(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_request_queued() FROM PUBLIC;
-
---
--- Name: FUNCTION ingress_request_settled(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_request_settled() FROM PUBLIC;
-
---
--- Name: FUNCTION ingress_room(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_room() FROM PUBLIC;
-
---
--- Name: FUNCTION ingress_started(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_started() FROM PUBLIC;
-
---
--- Name: FUNCTION ingress_tenant_gone(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.ingress_tenant_gone() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.ingress_deployment_recorded() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.ingress_deployment_recorded() TO dewpoint_ingress;
 
 --
 -- Name: FUNCTION orphan_subruns(grace interval, max_rows integer); Type: ACL; Schema: public; Owner: -
@@ -5013,13 +4368,6 @@ REVOKE ALL ON FUNCTION public.schedule_miss_candidates(max_schedules integer) FR
 GRANT ALL ON FUNCTION public.schedule_miss_candidates(max_schedules integer) TO dewpoint_dispatch;
 
 --
--- Name: FUNCTION set_ingress_capacity(patch jsonb); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.set_ingress_capacity(patch jsonb) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.set_ingress_capacity(patch jsonb) TO dewpoint_api;
-
---
 -- Name: FUNCTION stray_incarnations(max_rows integer); Type: ACL; Schema: public; Owner: -
 --
 
@@ -5057,14 +4405,6 @@ GRANT SELECT,INSERT ON TABLE public.audit_anchors TO dewpoint_auditor;
 --
 
 GRANT USAGE ON SEQUENCE public.audit_anchors_id_seq TO dewpoint_auditor;
-
---
--- Name: TABLE audit_checkpoints; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.audit_checkpoints TO dewpoint_api;
-GRANT SELECT ON TABLE public.audit_checkpoints TO dewpoint_admin;
-GRANT SELECT,INSERT ON TABLE public.audit_checkpoints TO dewpoint_auditor;
 
 --
 -- Name: TABLE audit_log; Type: ACL; Schema: public; Owner: -
@@ -5286,19 +4626,6 @@ GRANT UPDATE(ended_at) ON TABLE public.inbound_events TO dewpoint_dispatch;
 GRANT SELECT(ended_at),UPDATE(ended_at) ON TABLE public.inbound_events TO dewpoint_api;
 
 --
--- Name: COLUMN inbound_events.credit; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(credit) ON TABLE public.inbound_events TO dewpoint_api;
-
---
--- Name: TABLE ingress_budget; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.ingress_budget TO dewpoint_api;
-GRANT SELECT ON TABLE public.ingress_budget TO dewpoint_dispatch;
-
---
 -- Name: TABLE memberships; Type: ACL; Schema: public; Owner: -
 --
 
@@ -5466,21 +4793,18 @@ GRANT SELECT,DELETE ON TABLE public.run_requests TO dewpoint_retention;
 --
 
 GRANT UPDATE(status) ON TABLE public.run_requests TO dewpoint_api;
-GRANT UPDATE(status) ON TABLE public.run_requests TO dewpoint_admin;
 
 --
 -- Name: COLUMN run_requests.reason; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT UPDATE(reason) ON TABLE public.run_requests TO dewpoint_api;
-GRANT UPDATE(reason) ON TABLE public.run_requests TO dewpoint_admin;
 
 --
 -- Name: COLUMN run_requests.ended_at; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT UPDATE(ended_at) ON TABLE public.run_requests TO dewpoint_api;
-GRANT UPDATE(ended_at) ON TABLE public.run_requests TO dewpoint_admin;
 
 --
 -- Name: COLUMN run_requests.cancel_requested_at; Type: ACL; Schema: public; Owner: -
@@ -6205,7 +5529,6 @@ ALTER DEFAULT PRIVILEGES FOR ROLE test REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 --
 
 INSERT INTO public.cel_profiles (profile) VALUES ('cel-cpp-0.1.3/fn-1/cls-1');
-INSERT INTO public.ingress_budget (id, outstanding, active) VALUES (1, 0, 0);
 
 -- Two cutovers an upgrade from an earlier schema recorded by hand: a new database is past both from its first day.
 INSERT INTO public.tick_cutover DEFAULT VALUES;

@@ -37,12 +37,7 @@ def stats(live: str | None, simulated: str | None) -> summary.RunStats:
     ],
 )
 def test_only_a_live_run_needs_attention(live: str | None, simulated: str | None, expected: list[str]) -> None:
-    assert summary.attention(stats(live, simulated), published=True, blocked=[]) == expected
-
-
-def test_a_version_that_cant_run_needs_attention() -> None:
-    assert summary.attention(stats(None, None), published=True, blocked=["testkit.echo@1"]) == ["not_executable"]
-    assert summary.attention(stats(None, None), published=False, blocked=[]) == []
+    assert summary.attention(stats(live, simulated)) == expected
 
 
 async def test_a_draft_is_hashed_once_per_revision(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A sweep's counts per tenant and an audit chain's checkpoints hold a tenant's rows: they force row-level security
-scoped to that tenant. The platform's own tables hold no tenant's rows and have no policies: their grants are their
-boundary."""
+"""A sweep's counts per tenant hold a tenant's rows: they force row-level security scoped to that tenant. The
+platform's own tables hold no tenant's rows and have no policies: their grants are their boundary."""
 
 import uuid
 from typing import Any
@@ -11,14 +10,9 @@ from sqlalchemy import text
 from dewpoint.core.db import tenant_scope
 from tests.support.workflows import seed_workflow
 
-SCOPED = {  # table: the column naming its tenant
-    "retention_sweep_tenants": "tenant_id", "audit_checkpoints": "scope",
-}  # fmt: skip
+SCOPED = {"retention_sweep_tenants": "tenant_id"}  # table: the column naming its tenant
 PLATFORM = ("retention_sweeps", "run_duration_limits", "tick_cutover")
-READS = {  # what each role reads of them
-    "api": ("audit_checkpoints",),
-    "retention": ("retention_sweep_tenants",),
-}
+READS = {"retention": ("retention_sweep_tenants",)}  # what each role reads of them
 
 
 async def test_the_new_tables_holding_a_tenants_rows_force_row_level_security(owner_sessionmaker) -> None:
@@ -44,16 +38,12 @@ async def _rows(owner: Any) -> uuid.UUID:
         sweep = (await s.execute(text("insert into retention_sweeps default values returning id"))).scalar_one()
         await s.execute(text("insert into retention_sweep_tenants (sweep_id, tenant_id) values (:s, :t)"),
                         {"s": sweep, "t": tenant})  # fmt: skip
-        await s.execute(text("insert into audit_checkpoints (scope, seq, hash, sink, sink_ref) "
-                             "values (:t, 1, '\\x00', 'file', 'r')"), {"t": str(tenant)})  # fmt: skip
     return tenant
 
 
-async def test_each_role_reads_only_its_tenants_lifecycle_rows(
-    owner_sessionmaker, api_sessionmaker, retention_sessionmaker
-) -> None:
+async def test_each_role_reads_only_its_tenants_rows(owner_sessionmaker, retention_sessionmaker) -> None:
     a, b = await _rows(owner_sessionmaker), await _rows(owner_sessionmaker)
-    for role, maker in (("api", api_sessionmaker), ("retention", retention_sessionmaker)):
+    for role, maker in (("retention", retention_sessionmaker),):
         for table in READS[role]:
             column = SCOPED[table]
             async with maker() as s, s.begin():

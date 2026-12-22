@@ -10,7 +10,7 @@ fixed once it's made; its byte burst always covers the largest charge it permits
 
 A binding names a workflow of the endpoint's tenant, at most once per endpoint and at most `MAX_BINDINGS` per endpoint
 (counted under the endpoint's row lock), with a filter checked when written. An admin cancels a pending or dead event,
-or an endpoint's pending events, under the lock order (the tenant's lifecycle lock shared, the endpoint's row, the
+or an endpoint's pending events, under the lock order (the endpoint's row, the
 tenant's counter row, the events), releasing what was pending; every write is audited."""
 
 import ipaddress

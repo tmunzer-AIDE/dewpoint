@@ -92,7 +92,7 @@ export function ProblemsPanel({
           <h3 id="publish-problems" className="text-small font-semibold">Found at publish</h3>
           <p className="text-small text-muted">
             {publishCurrent
-              ? "Publishing checks connections, sub-flows and lifecycles too."
+              ? "Publishing checks connections and sub-flows too."
               : "From the last publish attempt, before your latest edits."}
           </p>
           <ul>{ordered(publishProblems.diagnostics).map((d, i) => <Problem key={`p:${d.code}:${d.node}:${i}`} d={d} keyOf={keyOf} onJump={onJump} />)}</ul>

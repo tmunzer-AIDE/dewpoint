@@ -29,18 +29,11 @@ class NodeTypeRow:
 class SyncReport:
     added: list[str]
     unchanged: list[str]
+    missing: list[str]  # registered by an earlier build, absent from this one
 
 
 class ContractChangedError(ValueError):
     """A registered node type version changed its contract (anything but display metadata). Ship a new version."""
-
-    def __init__(self, refs: list[str]) -> None:
-        super().__init__(", ".join(refs))
-        self.refs = refs
-
-
-class MissingNodeTypeError(ValueError):
-    """This build lacks node types that aren't retired. Published versions may still need them."""
 
     def __init__(self, refs: list[str]) -> None:
         super().__init__(", ".join(refs))
@@ -62,8 +55,8 @@ def readable_ref(ref: object) -> bool:
 
 
 async def sync_plugins(s: AsyncSession, plugins: Sequence[tuple[dict[str, Any], list[NodeTypeRow]]]) -> SyncReport:
-    """Register every installed plugin in one transaction. Refuses contract changes, and refuses a build that
-    lacks a node type that isn't retired (spec §4.5: code is removed only after retirement)."""
+    """Register every installed plugin in one transaction. Refuses contract changes. Its report names the registered
+    node types this build lacks: a workflow version that uses one can't run on this build."""
     added: list[str] = []
     unchanged: list[str] = []
     changed: list[str] = []
@@ -99,7 +92,6 @@ async def sync_plugins(s: AsyncSession, plugins: Sequence[tuple[dict[str, Any], 
                         kind=row.kind,
                         manifest=row.manifest,
                         contract_hash=row.contract_hash,
-                        state="active",
                     )
                 )
                 added.append(row.ref)
@@ -111,17 +103,13 @@ async def sync_plugins(s: AsyncSession, plugins: Sequence[tuple[dict[str, Any], 
     if changed:
         raise ContractChangedError(sorted(changed))
     await s.flush()
-    live = await s.execute(
-        select(NodeTypeVersion.type, NodeTypeVersion.version).where(NodeTypeVersion.state != "retired")
-    )
-    missing = sorted(f"{t}@{v}" for t, v in live if f"{t}@{v}" not in installed)
-    if missing:
-        raise MissingNodeTypeError(missing)
-    return SyncReport(added=sorted(added), unchanged=sorted(unchanged))
+    registered = await s.execute(select(NodeTypeVersion.type, NodeTypeVersion.version))
+    missing = sorted(f"{t}@{v}" for t, v in registered if f"{t}@{v}" not in installed)
+    return SyncReport(added=sorted(added), unchanged=sorted(unchanged), missing=missing)
 
 
 async def ensure_cel_profile(s: AsyncSession, profile: str) -> None:
-    await s.execute(insert(CelProfile).values(profile=profile, state="active").on_conflict_do_nothing())
+    await s.execute(insert(CelProfile).values(profile=profile).on_conflict_do_nothing())
 
 
 async def load_node_types(s: AsyncSession, refs: Iterable[str]) -> list[NodeTypeVersion]:
@@ -134,12 +122,8 @@ async def load_node_types(s: AsyncSession, refs: Iterable[str]) -> list[NodeType
     return list(rows.scalars())
 
 
-async def list_node_types(s: AsyncSession, states: Iterable[str] = ("active", "deprecated")) -> list[NodeTypeVersion]:
-    rows = await s.execute(
-        select(NodeTypeVersion)
-        .where(NodeTypeVersion.state.in_(list(states)))
-        .order_by(NodeTypeVersion.type, NodeTypeVersion.version)
-    )
+async def list_node_types(s: AsyncSession) -> list[NodeTypeVersion]:
+    rows = await s.execute(select(NodeTypeVersion).order_by(NodeTypeVersion.type, NodeTypeVersion.version))
     return list(rows.scalars())
 
 

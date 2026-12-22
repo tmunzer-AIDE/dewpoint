@@ -9,8 +9,7 @@ In §7.2's order:
    another request under the key is a conflict;
 2. a new key passes the mutable checks: the deployment's environment is recorded, for an interactive source; the
    workflow's admission lock, enabled, its active version, the current build's ABI (as the dispatcher last
-   recorded it: a missing or stale record fails closed), the closure executable under the lifecycle locks; the input
-   schema;
+   recorded it: a missing or stale record fails closed); the input schema;
 3. it's digested with the tenant's active key version, its trigger claimed, the secret index seeded, its envelope
    stored and the request inserted, `ON CONFLICT DO NOTHING`, with one audit entry, all in one savepoint: a concurrent
    insert that won the key rolls this call back, claims and envelope included, and the winner is compared instead.
@@ -55,14 +54,13 @@ from dewpoint.core.claims import service as claims
 from dewpoint.core.claims.cipher import ClaimCipher, ClaimUnreadableError
 from dewpoint.core.config import Settings
 from dewpoint.core.crypto.keys import KeySource
-from dewpoint.core.db import tenant_scope
+from dewpoint.core.db import assert_read_committed, tenant_scope
 from dewpoint.core.http import TenantContext
 from dewpoint.core.models.requests import CurrentBuild, RunRequest
 from dewpoint.core.models.tenancy import Tenant
 from dewpoint.core.models.uploads import CsvUpload
 from dewpoint.core.models.workflows import Workflow, WorkflowVersion
 from dewpoint.core.platform.service import NOT_RECORDED, recorded
-from dewpoint.core.plugins import lifecycle
 from dewpoint.core.requests import digest as digests
 from dewpoint.core.workflows import drafts
 from dewpoint.core.workflows.service import DraftConflictError, lock_for_admission, other_abi
@@ -83,8 +81,6 @@ NOT_ACTIVE = "not_active"
 VERSION_CHANGED = "version_changed"  # B14: the start confirmed a version no longer active
 NO_CURRENT_BUILD = "no_current_build"
 VERSION_UNUSABLE = "version_unusable"
-NODE_TYPE_RETIRED = "node_type_retired"
-CEL_PROFILE_RETIRED = "cel_profile_retired"
 CSV_NOT_DECLARED = "csv_not_declared"
 CSV_MAPPING_INVALID = "csv_mapping_invalid"
 UPLOAD_NOT_FOUND = csv_uploads.UPLOAD_NOT_FOUND
@@ -264,7 +260,7 @@ async def admit_request(
         raise AdmissionRefusedError(INPUT_INVALID, [TOO_DEEP])
     if source in INTERACTIVE and holds_non_finite(input):  # which its key's digest can't encode, nor its claims
         raise AdmissionRefusedError(INPUT_INVALID, [NOT_FINITE])
-    await lifecycle.assert_read_committed(s)
+    await assert_read_committed(s)
     await tenant_scope(s, tenant_id)
     fields: dict[str, Any] = {"source": source, "workflow_id": workflow_id, "mode": mode, "input": input}
     if rerun is not None:
@@ -327,7 +323,7 @@ async def admit_draft(
         raise AdmissionRefusedError(INPUT_INVALID, [TOO_DEEP])
     if holds_non_finite(input) or holds_non_finite(simulation.values):  # which its key's digest can't encode (#106)
         raise AdmissionRefusedError(INPUT_INVALID, [NOT_FINITE])
-    await lifecycle.assert_read_committed(s)
+    await assert_read_committed(s)
     await tenant_scope(s, ctx.tenant_id)
     fields: dict[str, Any] = {"source": "manual", "workflow_id": workflow_id, "mode": SIMULATE, "input": input}
     digested = {**fields, "draft": simulation.digested()}
@@ -455,12 +451,6 @@ async def _frozen(
     stale = await other_abi(s, version.closure_version_ids, build)  # versions never change: no lock needed
     if stale:
         raise _Refused(VERSION_UNUSABLE, abi_reasons(version.id, stale, build), version.id)
-    entries = lifecycle.entries_for(version.closure_node_refs, version.closure_cel_profiles)
-    await lifecycle.lock_shared(s, entries)
-    blocked = lifecycle.not_executable(await lifecycle.states(s, entries))
-    if blocked:
-        reason = NODE_TYPE_RETIRED if any(e.kind == "node" for e in blocked) else CEL_PROFILE_RETIRED
-        raise _Refused(reason, [f"{entry} has been retired." for entry in blocked], version.id)
     settings = version.graph.get("settings") or {}
     value: dict[str, Any] = fields["input"]
     retained = rerun is not None and rerun.input is None and csv is None  # a re-run's own input, rebuilt

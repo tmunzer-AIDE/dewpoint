@@ -61,9 +61,9 @@ const TRIGGER_MANAGERS = new Set(["owner", "admin", "editor"]);
 export const canStart = (role?: string | null) => !!role && STARTERS.has(role);
 export const canSaveColumns = (role?: string | null) => !!role && TRIGGER_MANAGERS.has(role);
 
-/** Whether a start can go ahead (§5.1): published, enabled, executable. */
-export const startable = (w: Pick<WorkflowRow, "active_version_id" | "enabled" | "executable">) =>
-  w.active_version_id !== null && w.enabled && w.executable === true;
+/** Whether a start can go ahead (§5.1): published and enabled. */
+export const startable = (w: Pick<WorkflowRow, "active_version_id" | "enabled">) =>
+  w.active_version_id !== null && w.enabled;
 
 /** A submission: its key and the body it was sent with, as JSON. */
 export interface Sent {

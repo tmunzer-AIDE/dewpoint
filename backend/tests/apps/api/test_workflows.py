@@ -5,8 +5,6 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from dewpoint.core.plugins import lifecycle
-from dewpoint.core.plugins.lifecycle import Entry
 from dewpoint.engine.graph.model import graph_hash, parse_graph
 from tests.apps.api.helpers import member_client, session_client
 from tests.engine.cel.support import nested_maps
@@ -28,7 +26,7 @@ async def test_draft_edit_validate_publish_flow(app, owner_sessionmaker, api_set
         assert r.status_code == 201, r.text
         wf = r.json()
         base = f"/api/v1/t/{tid}/workflows/{wf['id']}"
-        assert wf["draft_revision"] == 1 and wf["active_version_id"] is None and wf["executable"] is None
+        assert wf["draft_revision"] == 1 and wf["active_version_id"] is None
         assert (await c.put(f"{base}/draft", json=GRAPH)).status_code == 428
         stale = await c.put(f"{base}/draft", json=GRAPH, headers={"If-Match": "7"})
         assert stale.status_code == 409 and stale.json() == {"error": "draft_conflict", "draft_revision": 1}
@@ -43,10 +41,10 @@ async def test_draft_edit_validate_publish_flow(app, owner_sessionmaker, api_set
         assert published.status_code == 201, published.text
         assert published.json()["number"] == 1
         got = (await c.get(base)).json()
-        assert got["active_version_number"] == 1 and got["executable"] is True
+        assert got["active_version_number"] == 1
         assert got["draft"]["nodes"][0]["key"] == "a"
         versions = (await c.get(f"{base}/versions")).json()
-        assert [(v["number"], v["active"], v["executable"]) for v in versions] == [(1, True, True)]
+        assert [(v["number"], v["active"]) for v in versions] == [(1, True)]
         actions = [e["action"] for e in (await c.get(f"/api/v1/t/{tid}/audit")).json()]
     assert actions[:2] == ["workflow.publish", "workflow.create"]
 
@@ -167,23 +165,6 @@ async def test_archive_takes_a_workflow_out_of_use_and_restore_brings_it_back_di
     ]
 
 
-async def test_reenabling_a_blocked_workflow_is_refused(
-    app, owner_sessionmaker, api_settings, admin_sessionmaker
-) -> None:
-    c, tid = await session_client(app, owner_sessionmaker, api_settings, "editor")
-    async with c:
-        wf = (await c.post(f"/api/v1/t/{tid}/workflows", json={"name": "W", "draft": GRAPH})).json()
-        base = f"/api/v1/t/{tid}/workflows/{wf['id']}"
-        assert (await c.post(f"{base}/publish", headers={"If-Match": "1"})).status_code == 201
-        assert (await c.patch(base, json={"enabled": False})).json()["enabled"] is False
-        async with admin_sessionmaker() as s, s.begin():
-            assert (await lifecycle.retire(s, Entry("node", "testkit.echo@1"))).applied  # its only user is disabled
-        r = await c.patch(base, json={"enabled": True})
-        assert r.status_code == 422 and r.json()["error"] == "not_enableable"
-        assert [d["code"] for d in r.json()["diagnostics"]] == ["lifecycle.retired"]
-        assert (await c.get(base)).json()["enabled"] is False
-
-
 async def test_oversized_draft_is_rejected(app, owner_sessionmaker, api_settings) -> None:
     c, tid = await session_client(app, owner_sessionmaker, api_settings, "editor")
     async with c:
@@ -193,15 +174,12 @@ async def test_oversized_draft_is_rejected(app, owner_sessionmaker, api_settings
         assert r.status_code == 413 and r.json() == {"error": "too_large"}
 
 
-async def test_node_types_catalog(app, owner_sessionmaker, api_settings, admin_sessionmaker) -> None:
-    async with admin_sessionmaker() as s, s.begin():
-        await lifecycle.deprecate(s, Entry("node", "testkit.slow@1"), actor_id=None)
-        await lifecycle.retire(s, Entry("node", "testkit.fail_n@1"))
+async def test_node_types_catalog(app, owner_sessionmaker, api_settings) -> None:
     c, _ = await session_client(app, owner_sessionmaker, api_settings, "viewer")
     async with c:
         types = {t["ref"]: t for t in (await c.get("/api/v1/node-types")).json()}
-    assert types["flow.if@1"]["ports"] == ["true", "false"] and types["testkit.echo@1"]["state"] == "active"
-    assert types["testkit.slow@1"]["state"] == "deprecated" and "testkit.fail_n@1" not in types
+    assert types["flow.if@1"]["ports"] == ["true", "false"] and "state" not in types["testkit.echo@1"]
+    assert {"testkit.slow@1", "testkit.fail_n@1"} <= set(types)
 
 
 async def test_oversized_drafts_are_rejected_without_a_trustworthy_length(

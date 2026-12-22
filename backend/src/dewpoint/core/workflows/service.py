@@ -11,9 +11,9 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dewpoint.core.audit.service import record
+from dewpoint.core.db import assert_read_committed
 from dewpoint.core.http import TenantContext
 from dewpoint.core.models.workflows import Workflow, WorkflowVersion
-from dewpoint.core.plugins import lifecycle
 
 
 class DraftConflictError(Exception):
@@ -76,12 +76,12 @@ async def lock_for_admission(s: AsyncSession, tenant_id: uuid.UUID, workflow_id:
 
     Admission takes the lock *shared*, and keeps it until the run is inserted. Every change to a workflow takes it
     *exclusively* first (`get_workflow` with `for_update`). So a change either commits before admission reads, or
-    waits until the run exists. Like the lifecycle locks, it is a transaction-scoped advisory lock: a row lock would
+    waits until the run exists. It is a transaction-scoped advisory lock: a row lock would
     need UPDATE on `workflows`, which the dispatch role must not have.
 
     The fields are read as columns, never through a `Workflow` the session already holds: the ORM would return that
     object as it was loaded, from before the change this lock waited for."""
-    await lifecycle.assert_read_committed(s)  # the read after the lock must see what a change committed
+    await assert_read_committed(s)  # the read after the lock must see what a change committed
     await s.execute(
         text("select pg_advisory_xact_lock_shared(hashtextextended(:k, 0))"), {"k": _admission_key(workflow_id)}
     )
@@ -334,19 +334,3 @@ async def other_abi(s: AsyncSession, version_ids: Iterable[uuid.UUID], abi: int)
         .order_by(WorkflowVersion.id)
     )
     return [(version_id, version_abi) for version_id, version_abi in rows]
-
-
-async def blocked_by_many(s: AsyncSession, versions: Iterable[WorkflowVersion]) -> dict[uuid.UUID, list[str]]:
-    """Each version's lifecycle entries that stop it from running (retired or missing), in one read of the states of
-    every entry any of them uses."""
-    entries = {v.id: lifecycle.entries_for(v.closure_node_refs, v.closure_cel_profiles) for v in versions}
-    current = await lifecycle.states(s, {e for used in entries.values() for e in used})
-    return {
-        version_id: [e.key for e in lifecycle.not_executable({e: current[e] for e in used})]
-        for version_id, used in entries.items()
-    }
-
-
-async def blocked_by(s: AsyncSession, version: WorkflowVersion) -> list[str]:
-    """Lifecycle entries in the version's closure that stop it from running (retired or missing)."""
-    return (await blocked_by_many(s, [version]))[version.id]

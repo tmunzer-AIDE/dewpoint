@@ -60,8 +60,6 @@ const REASONS: Record<string, string> = {
   not_active: "The workflow has no published version.",
   no_current_build: "No current build was recorded, so its version couldn't be checked.",
   version_unusable: "Its version can't run on the current build.",
-  node_type_retired: "A step type it uses has been retired.",
-  cel_profile_retired: "The formula profile it was checked against has been retired.",
   csv_not_declared: "The workflow takes no CSV file.",
   csv_mapping_invalid: "The CSV file's columns didn't map to the workflow's.",
   upload_not_found: "Its CSV upload wasn't found.",

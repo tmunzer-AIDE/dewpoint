@@ -81,7 +81,7 @@ NODE_TYPES = TypeAdapter(list[NodeTypeOut])
 
 @router.get("/node-types", dependencies=[Depends(active_session)], response_model=list[NodeTypeOut])
 async def node_types(request: Request, db: AsyncSession = Depends(get_db, scope="function")) -> Response:
-    """The editor's palette: node types that new versions may use (active) or still carry (deprecated). A raw Response
+    """The editor's palette: the registered node types. A raw Response
     skips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's
     review of #60), off the event loop as the compression is: the catalog runs to megabytes."""
     rows = [
@@ -90,7 +90,6 @@ async def node_types(request: Request, db: AsyncSession = Depends(get_db, scope=
             "type": row.type,
             "version": row.version,
             "kind": row.kind,
-            "state": row.state,
             "title": row.manifest["title"],
             "description": row.manifest.get("description", ""),
             "icon": row.manifest.get("icon"),
@@ -199,7 +198,7 @@ async def node_options(
         rows = await registry.load_node_types(db, [ref])
     except ValueError:
         rows = []
-    row = next((r for r in rows if r.state != "retired"), None)
+    row = next(iter(rows), None)
     if row is None:
         raise HTTPException(404, detail={"error": "unknown_node_type"})
     if body.field not in row.manifest.get("options", []):

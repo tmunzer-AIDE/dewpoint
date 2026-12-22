@@ -132,14 +132,13 @@ class RetryOut(_Answer):
 
 
 class NodeTypeOut(_Answer):
-    """A node type the editor may place (active) or still draws (deprecated), and how a step of it runs (B5): what it
+    """A node type the editor may place, and how a step of it runs: what it
     may change, the connection types it takes, what it may reach, and its retry and timeout defaults."""
 
     ref: str
     type: str
     version: int
     kind: Literal["action", "control"]
-    state: Literal["active", "deprecated"]
     title: str
     description: str
     icon: str | None  # a first-party icon's name (plugins-3), never a URL or markup
@@ -195,8 +194,6 @@ class WorkflowOut(_Answer):
     draft_revision: int
     active_version_id: str | None
     active_version_number: int | None
-    executable: bool | None  # null when nothing is published
-    blocked_by: list[str]  # the lifecycle entries that keep the active version from running
     created_at: str
     updated_at: str
     unpublished_changes: bool  # the draft differs from the active version (true when nothing is published)
@@ -205,15 +202,11 @@ class WorkflowOut(_Answer):
     last_simulation: LastRunOut | None  # its last simulated root run, shown apart, never attention
     runs_24h: RunCountOut  # its root runs queued in the last 24 hours, live and simulated apart
     triggers: TriggersOut
-    needs_attention: list[Literal["last_run_failed", "not_executable", "schedule_sync_failed"]]
+    needs_attention: list[Literal["last_run_failed", "schedule_sync_failed"]]
 
 
 class WorkflowDetailOut(WorkflowOut):
     draft: dict[str, Any]  # verbatim, as saved; the schema documents it as a Graph (openapi.refine)
-
-
-class WorkflowUpdatedOut(WorkflowOut):
-    warnings: list[DiagnosticOut]
 
 
 class DraftSavedOut(_Answer):
@@ -379,8 +372,6 @@ class VersionOut(_Answer):
     engine_abi: int
     node_refs: list[str]
     active: bool
-    executable: bool
-    blocked_by: list[str]
 
 
 class VersionDetailOut(VersionOut):
@@ -425,7 +416,6 @@ class WorkflowDocument(_Answer):
 class ActivatedOut(_Answer):
     active_version_id: str
     number: int
-    warnings: list[DiagnosticOut]
 
 
 class OptionOut(_Answer):

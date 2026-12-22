@@ -25,7 +25,6 @@ from dewpoint.apps.api.responses import (
     WorkflowDetailOut,
     WorkflowDocument,
     WorkflowOut,
-    WorkflowUpdatedOut,
 )
 from dewpoint.apps.api.routes.node_types import ask_and_wait, options_reply, still_current
 from dewpoint.apps.api.routes.run_requests import get_keys
@@ -100,18 +99,16 @@ def _last(run: workflow_summary.LastRun | None) -> dict[str, str] | None:
 
 
 async def _summaries(db: AsyncSession, tenant_id: uuid.UUID, wfs: list[Workflow]) -> list[dict[str, object]]:
-    """Each workflow's row (B3), in a fixed number of reads whatever their number: the active versions, the lifecycle
-    states of every entry they use, the last runs and the 24-hour counts, and the triggers, each read once for all."""
+    """Each workflow's row, in a fixed number of reads whatever their number: the active versions, the last runs and
+    the 24-hour counts, and the triggers, each read once for all."""
     ids = [wf.id for wf in wfs]
     actives = await service.active_versions(db, tenant_id, ids)
-    blocked = await service.blocked_by_many(db, actives.values())
     stats = await workflow_summary.run_stats(db, tenant_id, ids)
     triggers = await workflow_summary.trigger_stats(db, tenant_id, ids)
     hashes = await workflow_summary.HASHES.of([(wf.id, wf.draft_revision, wf.draft) for wf in wfs])
     out: list[dict[str, object]] = []
     for wf in wfs:
         active = actives.get(wf.id)
-        stops = blocked[active.id] if active else []
         runs, starts = stats[wf.id], triggers[wf.id]
         out.append(
             {
@@ -122,8 +119,6 @@ async def _summaries(db: AsyncSession, tenant_id: uuid.UUID, wfs: list[Workflow]
                 "draft_revision": wf.draft_revision,
                 "active_version_id": str(active.id) if active else None,
                 "active_version_number": active.number if active else None,
-                "executable": (not stops) if active else None,
-                "blocked_by": stops,
                 "created_at": wf.created_at.isoformat(),
                 "updated_at": wf.updated_at.isoformat(),
                 "unpublished_changes": active is None or hashes[wf.id] != active.graph_hash,
@@ -137,9 +132,7 @@ async def _summaries(db: AsyncSession, tenant_id: uuid.UUID, wfs: list[Workflow]
                     "webhook_bindings": starts.webhook_bindings,
                     "csv": active is not None and workflow_ops.declares_csv(active.graph),
                 },
-                "needs_attention": workflow_summary.attention(
-                    runs, published=active is not None, blocked=stops, sync_failed=starts.sync_failed
-                ),
+                "needs_attention": workflow_summary.attention(runs, sync_failed=starts.sync_failed),
             }
         )
     return out
@@ -151,7 +144,7 @@ async def _summary(db: AsyncSession, wf: Workflow) -> dict[str, object]:
     return (await _summaries(db, wf.tenant_id, [wf]))[0]
 
 
-def _version_out(v: WorkflowVersion, active_id: uuid.UUID | None, blocked: list[str]) -> dict[str, object]:
+def _version_out(v: WorkflowVersion, active_id: uuid.UUID | None) -> dict[str, object]:
     return {
         "id": str(v.id),
         "number": v.number,
@@ -163,8 +156,6 @@ def _version_out(v: WorkflowVersion, active_id: uuid.UUID | None, blocked: list[
         "engine_abi": v.engine_abi,
         "node_refs": v.node_refs,
         "active": v.id == active_id,
-        "executable": not blocked,
-        "blocked_by": blocked,
     }
 
 
@@ -229,7 +220,7 @@ async def put_draft(
     }
 
 
-@router.patch("/t/{tenant_id}/workflows/{workflow_id}", response_model=WorkflowUpdatedOut)
+@router.patch("/t/{tenant_id}/workflows/{workflow_id}", response_model=WorkflowOut)
 async def patch(
     workflow_id: uuid.UUID,
     body: WorkflowPatchIn,
@@ -238,7 +229,7 @@ async def patch(
 ) -> dict[str, object]:
     wf = await _get(db, ctx, workflow_id, for_update=True)
     try:
-        warnings = await workflow_ops.update(db, ctx, wf, name=body.name, enabled=body.enabled)
+        await workflow_ops.update(db, ctx, wf, name=body.name, enabled=body.enabled)
     except workflow_ops.ArchivedError:
         raise HTTPException(409, detail={"error": "archived"}) from None
     except workflow_ops.NotActivatableError as e:
@@ -246,7 +237,7 @@ async def patch(
         raise HTTPException(422, detail={"error": "not_enableable", "diagnostics": diagnostics}) from None
     except IntegrityError:
         raise HTTPException(409, detail={"error": "name_taken"}) from None
-    return {**await _summary(db, wf), "warnings": [w.to_json() for w in warnings]}
+    return await _summary(db, wf)
 
 
 @router.post("/t/{tenant_id}/workflows/{workflow_id}/archive", response_model=WorkflowOut)
@@ -415,10 +406,7 @@ async def versions(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> list[dict[str, object]]:
     wf = await _get(db, ctx, workflow_id)
-    return [
-        _version_out(v, wf.active_version_id, await service.blocked_by(db, v))
-        for v in await service.list_versions(db, wf.id)
-    ]
+    return [_version_out(v, wf.active_version_id) for v in await service.list_versions(db, wf.id)]
 
 
 @router.get("/t/{tenant_id}/workflows/{workflow_id}/versions/{version_id}", response_model=VersionDetailOut)
@@ -433,7 +421,7 @@ async def version(
     if v is None:
         raise HTTPException(404, detail={"error": "not_found"})
     return {
-        **_version_out(v, wf.active_version_id, await service.blocked_by(db, v)),
+        **_version_out(v, wf.active_version_id),
         "graph": v.graph,
         "expressions": [
             {"node": e.get("node"), "field": e["field"], "mode": e["mode"], "reason": e.get("reason")}
@@ -454,11 +442,11 @@ async def activate(
     if version is None:
         raise HTTPException(404, detail={"error": "not_found"})
     try:
-        warnings = await workflow_ops.activate(db, ctx, wf, version)
+        await workflow_ops.activate(db, ctx, wf, version)
     except workflow_ops.NotActivatableError as e:
         diagnostics = [d.to_json() for d in e.errors]
         raise HTTPException(422, detail={"error": "not_activatable", "diagnostics": diagnostics}) from None
-    return {"active_version_id": str(version.id), "number": version.number, "warnings": [w.to_json() for w in warnings]}
+    return {"active_version_id": str(version.id), "number": version.number}
 
 
 class WorkflowImportIn(BaseModel):
@@ -473,10 +461,9 @@ def _bad_binding(binding: str, reason: str) -> HTTPException:
 
 
 async def _config_schemas(db: AsyncSession, graph: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The config schema of each step type the graph names, and each node type its start form's pickers name (4f-3:
-    a picker's connection type is its node's), that this server knows, in any state: a retired type's schema still
-    says where its ids are. Called on a graph whose format is checked (each step's type a valid ref; a picker's node
-    only when it reads as one)."""
+    """The config schema of each step type the graph names, and each node type its start form's pickers name (a
+    picker's connection type is its node's), that this server knows. Called on a graph whose format is checked (each
+    step's type a valid ref; a picker's node only when it reads as one)."""
     refs = {n["type"] for n in graph.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("type"), str)}
     refs |= portable.picker_nodes(graph)
     return {row.ref: row.manifest.get("config_schema") or {} for row in await registry.load_node_types(db, refs)}
@@ -609,7 +596,7 @@ async def input_options(
         rows = await registry.load_node_types(db, [picker["node"]])
     except ValueError:  # a node without its version: publish refuses it now, a version from before may hold one
         raise HTTPException(422, detail={"error": "not_a_picker"}) from None
-    row = next((r for r in rows if r.state != "retired"), None)
+    row = next(iter(rows), None)
     if row is None or picker["field"] not in row.manifest.get("options", []):
         raise HTTPException(404, detail={"error": "unknown_node_type"})
     try:

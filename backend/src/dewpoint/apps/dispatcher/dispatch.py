@@ -5,8 +5,8 @@ It locks the request itself with SKIP LOCKED: another dispatcher holding it is p
 condition is checked again: the deployment's environment is recorded, the current build's
 live workers and their capabilities, the frozen version executable and of the current build's ABI, a free slot, and
 the tenant's key, which seals the start. A condition that doesn't hold leaves the request queued, no attempt counted:
-waiting isn't failing. A version the current build can't run (`engine_abi_changed`), or whose closure was
-retired (the defensive check, which should never fire), cancels the request explicitly, audited. Otherwise the slot is
+waiting isn't failing. A version the current build can't run (`engine_abi_changed`) cancels the request explicitly,
+audited. Otherwise the slot is
 reserved, the run's row written (or an earlier attempt's reused) and the request marked `starting`, together; the start
 itself is sent after the commit, with no lock held across the call to Temporal."""
 
@@ -41,12 +41,11 @@ from dewpoint.core.claims import service as claims
 from dewpoint.core.claims.cipher import ClaimCipher
 from dewpoint.core.config import Settings
 from dewpoint.core.crypto.keys import KeySource, key_unreadable
-from dewpoint.core.db import tenant_scope
+from dewpoint.core.db import assert_read_committed, tenant_scope
 from dewpoint.core.models.platform import PlatformSettings
 from dewpoint.core.models.requests import RunRequest, RunSlot, TenantRunLimits
 from dewpoint.core.models.workflows import DraftSnapshot, WorkflowVersion
 from dewpoint.core.platform.service import workers_ready
-from dewpoint.core.plugins import lifecycle
 from dewpoint.core.runs import service as runs
 from dewpoint.core.workflows.service import other_abi
 from dewpoint.engine.runtime.activities import ENGINE_QUEUE, RunInput
@@ -64,7 +63,6 @@ START_FAILED = "start_failed"
 START_UNKNOWN = "start_unknown"  # Temporal never showed whether it started: its request dead, its run failed with it
 ENVELOPE_UNREADABLE = "envelope_unreadable"
 START_THROTTLED = "start_throttled"  # every send spent, the last of them throttled
-RETIRING = "retiring"  # a retirement holds the closure's lifecycle lock: back next cycle
 KEY_UNUSABLE = "key_unusable"
 ENVELOPE_MESSAGE = "The request's trigger envelope doesn't open or isn't JSON; repairing a key never reopens it."
 REFUSED_MESSAGE = "Temporal refused the run's start 10 times."
@@ -92,13 +90,13 @@ class Starting:
 
 
 # Why a request is left queued, no attempt counted: waiting isn't failing, nor a success that clears its failures
-WAITING = frozenset({"environment_not_recorded", "workers_not_ready", RETIRING, "no_slot", KEY_UNUSABLE})
+WAITING = frozenset({"environment_not_recorded", "workers_not_ready", "no_slot", KEY_UNUSABLE})
 
 
 @dataclass(frozen=True)
 class Waiting:
-    """A request left queued, no attempt counted: `environment_not_recorded`, `workers_not_ready`, `retiring`,
-    `no_slot` or `key_unusable` (`WAITING`)."""
+    """A request left queued, no attempt counted: `environment_not_recorded`, `workers_not_ready`, `no_slot` or
+    `key_unusable` (`WAITING`)."""
 
     reason: str
 
@@ -144,7 +142,7 @@ class Ran:
 
 @dataclass(frozen=True)
 class Cancelled:
-    """A request cancelled at dispatch: `engine_abi_changed`, `node_type_retired` or `cel_profile_retired`."""
+    """A request cancelled at dispatch: `engine_abi_changed`."""
 
     reason: str
 
@@ -203,10 +201,6 @@ class KeyFailures:
             raise KeyUnusableError("A tenant's digest key can't be read.") from e
 
 
-async def _after_lifecycle_lock() -> None:
-    """Runs right after the starting transaction takes its lifecycle locks. A no-op; the race tests pause here."""
-
-
 async def begin(
     sessionmaker: async_sessionmaker[AsyncSession],
     seal: Seal,
@@ -235,7 +229,7 @@ async def _begin(
     request_id: uuid.UUID,
     build: Build,
 ) -> Starting | Waiting | Cancelled | Dead | Ran | None:
-    await lifecycle.assert_read_committed(s)
+    await assert_read_committed(s)
     await tenant_scope(s, tenant_id)
     request = (
         await s.execute(
@@ -270,16 +264,6 @@ async def _begin(
         log.warning("dispatch_waiting", reason="workers_not_ready", problems=problems)
         return Waiting("workers_not_ready")
     version = await frozen(s, request)  # or a draft simulation's snapshot: what a run starts from, alike
-    entries = lifecycle.entries_for(version.closure_node_refs, version.closure_cel_profiles)
-    # Never waited for: this transaction holds the request's row, which a retirement holding these locks cancels.
-    if not await lifecycle.try_lock_shared(s, entries):
-        return Waiting(RETIRING)
-    await _after_lifecycle_lock()
-    blocked = lifecycle.not_executable(await lifecycle.states(s, entries))
-    if blocked:  # the defensive check: admission's locks make this impossible, but for a request that came back
-        reason = "node_type_retired" if any(e.kind == "node" for e in blocked) else "cel_profile_retired"
-        log.warning("dispatch_defensive_cancel", request_id=str(request.id), reason=reason)
-        return await _cancel(s, request, reason, {"reason": reason})
     stale = await other_abi(s, version.closure_version_ids, build.engine_abi)  # a snapshot's closure: its pins'
     if stale or version.engine_abi != build.engine_abi:
         details: dict[str, object] = {"reason": "engine_abi_changed", "version_abi": version.engine_abi,

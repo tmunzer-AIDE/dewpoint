@@ -12,14 +12,13 @@ afterEach(() => {
 });
 
 const t = (ref: string, kind: "control" | "action", ports: string[], extra = {}) => ({
-  ref, type: ref.split("@")[0], version: 1, kind, state: "active", title: ref.split("@")[0]!.split(".").pop(), description: `does ${ref}`,
+  ref, type: ref.split("@")[0], version: 1, kind, title: ref.split("@")[0]!.split(".").pop(), description: `does ${ref}`,
   ports, dynamic_ports: null, config_schema: {}, output_schema: {}, side_effect: "none", credentials: [], capabilities: [],
   retry: { max_attempts: 3, initial_interval_s: 1, backoff: 2, max_interval_s: 60, non_retryable: [] }, timeout_s: 60, ...extra,
 }) as never;  // prettier-ignore
 const TYPES = [
   t("flow.transform@1", "control", ["out"]),
   t("flow.if@1", "control", ["true", "false"]),
-  t("flow.old@1", "control", ["out"], { state: "deprecated" }),
   t("testkit.http_call@1", "action", ["out"], { side_effect: "idempotent", credentials: ["testkit"] }),
 ];
 const EDGE = { from: { node: "a", port: "out" }, to: { node: "b" } };
@@ -36,14 +35,13 @@ function show(mode: PickMode, types: unknown[], more: { onPick?: () => void; onC
   return { client, unmount };
 }
 
-it("offers every active type after a port, in Flow and Actions, with what an action changes and needs", async () => {
+it("offers every type after a port, in Flow and Actions, with what an action changes and needs", async () => {
   fakeApi({});
   const onPick = vi.fn();
   const { client } = show(AFTER, TYPES, { onPick, onConnect: vi.fn() });
   // The labels' read answered (404, from the fake): the key is what's said once it has failed (#138 item 8).
   await vi.waitFor(() => expect(client.getQueryState(["connection-types"])?.status).toBe("error"));
   expect(screen.getByRole("dialog", { name: "Add a step" })).toBeTruthy();
-  expect(screen.queryByRole("option", { name: /flow\.old@1/ })).toBeNull(); // deprecated: new versions shouldn't use it
   const call = screen.getByRole("option", { name: /testkit\.http_call@1/ });
   expect(call.textContent).toContain("Changes things; safe to repeat");
   expect(call.textContent).toContain("Uses a testkit connection"); // its type's label unknown: its key
