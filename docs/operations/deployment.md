@@ -479,9 +479,22 @@ operators: two workers, two API processes, a dispatcher, an ingress process and 
 
 ## Docker Compose (evaluation)
 
-Compose runs Temporal's dev server (the `temporal` service: its state in SQLite on the `temporal-data` volume, its Web
-UI at <http://127.0.0.1:8233>), one `worker` and one `dispatcher`, which Compose restarts unless it's stopped, as it
-does the API, retention and ingress. Production uses a Temporal cluster instead.
+`./deploy/compose/setup.sh` brings a deployment up, and is run again after an upgrade or a change to `.env`: it
+writes `.env` with generated secrets when there is none, makes PostgreSQL's certificate (below), starts every service,
+and records the schedule inventory's cutover. The `migrate` service runs first at each start: the schema, the
+deployment's record, then `dewpoint plugins sync` and `dewpoint keys ensure-tenants`.
+
+Compose runs Temporal's server as one process (the `temporal` service), its state in Compose's PostgreSQL: the
+`temporal` and `temporal_visibility` databases, owned by the `temporal` login (`DEWPOINT_TEMPORAL_DB_PASSWORD`), made
+when the cluster is first initialized. A backup of the PostgreSQL cluster holds Dewpoint's data and Temporal's. Its
+Web UI (`temporal-ui`) is at <http://127.0.0.1:8233>, on this host only: it has no sign-in. Compose also runs one
+`worker` and one `dispatcher`, which it restarts unless they're stopped, as it does the API, retention and ingress.
+
+`temporal-schema` runs before the server at every start and brings both databases' schemas to the server's version;
+`temporal-namespace` then creates the deployment's namespace (7 days' retention) if it isn't there. **Upgrade
+Temporal one minor version at a time** (`DEWPOINT_TEMPORAL_VERSION`, which sets the server's and the schema tool's
+image together): Temporal supports no skipped minor version. The server's history shard count (512) is fixed at the
+first start.
 
 The dispatcher also runs schedules' ticks: its own Temporal worker, on the task queue `dewpoint-admission`, outside the
 engine's Worker Deployment and unversioned, admits each firing as the dispatch login; its leader keeps the Temporal
@@ -577,9 +590,8 @@ and they read through it. Without it, the insert fence refuses every insert of a
 candidate lists read nothing, so runs, events, erasures and sweeps wait without an error of their own.
 
 
-Webhook ingress, a development-only prototype until engine 2b-4, runs only with the `ingress` profile
-(`COMPOSE_PROFILES=ingress`, as CI sets it) and the development override; it needs `DEWPOINT_INGRESS_KEY_B64` in
-`.env`, which the API holds too ([webhook ingress](ingress.md)).
+Webhook ingress starts with the other services. It needs `DEWPOINT_INGRESS_KEY_B64` in `.env`, which the API holds
+too ([webhook ingress](ingress.md)).
 
 Compose runs one build at a time, so its worker makes its own build current as it starts
 (`DEWPOINT_WORKER_SET_CURRENT=true`). Replacing the `worker` container with a new image removes the old build's only

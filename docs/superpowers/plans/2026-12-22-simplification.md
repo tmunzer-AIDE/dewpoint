@@ -68,12 +68,16 @@ done. The detail of a task is worked out when the task starts, in its pull reque
 ### 1.2 One command to a running system
 
 - **Adds:** `deploy/compose/setup.sh`: writes `.env` with generated secrets if absent, runs
-  `postgres/make-dev-ca.sh`, runs `docker compose up -d --build --wait`, and prints the `dewpoint admin init`
-  command. The `migrate` step also runs `dewpoint plugins sync`.
+  `postgres/make-dev-ca.sh`, runs `docker compose up -d --build --wait`, records the schedule inventory's cutover
+  (an upgrade step of earlier builds that a new database still needs; it goes with the baseline, 2.1), and prints
+  the `dewpoint admin init` command. The `migrate` step also runs `dewpoint plugins sync`.
+- **Changes:** webhook ingress starts with the other services: its Compose profile is gone, and
+  `DEWPOINT_INGRESS_KEY_B64` is required.
 - **Changes:** `README.md` rewritten: what Dewpoint does today, the one command, first sign-in, first connection,
   first workflow. The stale status paragraph and the sections on removed features go.
 - **Changes:** `release.yml` builds and publishes the `cel-evaluator` image too (until task 3.3 removes it).
-- **Decides O1.**
+- **O1, decided (owner, 2026-12-22):** Compose runs Temporal's standard server on the same PostgreSQL (two
+  databases of its own, a schema job before the server, a namespace job after it, the Web UI as its own service).
 - **Done when:** on a clean checkout, `./deploy/compose/setup.sh` followed by the printed command gives a sign-in
   page, and CI's end-to-end job uses the same script.
 

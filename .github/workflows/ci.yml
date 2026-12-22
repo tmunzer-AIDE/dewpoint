@@ -127,34 +127,14 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     needs: [frontend]  # not backend: it builds its own images, and waiting for backend's suite only made CI longer
-    # Webhook ingress runs under its profile.
-    env: { COMPOSE_PROFILES: ingress }
     steps:
       - uses: actions/checkout@v4
-      - name: Write CI env
-        working-directory: deploy/compose
-        run: |
-          {
-            echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
-            echo "DEWPOINT_API_DB_PASSWORD=$(openssl rand -hex 16)"
-            echo "DEWPOINT_ADMIN_DB_PASSWORD=$(openssl rand -hex 16)"
-            echo "DEWPOINT_AUDITOR_DB_PASSWORD=$(openssl rand -hex 16)"
-            echo "DEWPOINT_WORKER_DB_PASSWORD=$(openssl rand -hex 16)"
-            echo "DEWPOINT_DISPATCH_DB_PASSWORD=$(openssl rand -hex 16)"
-            echo "DEWPOINT_INGRESS_DB_PASSWORD=$(openssl rand -hex 16)"
-            echo "DEWPOINT_RETENTION_DB_PASSWORD=$(openssl rand -hex 16)"
-            echo "DEWPOINT_KEK_B64=$(openssl rand -base64 32)"
-            echo "DEWPOINT_INGRESS_KEY_B64=$(openssl rand -base64 32)"
-            echo "DEWPOINT_AUDIT_SIGNING_KEY_B64=$(openssl rand -base64 32)"
-          } > .env
+      # The same script a new deployment runs: .env with generated secrets, PostgreSQL's certificate, every service up.
+      - run: ./deploy/compose/setup.sh
       - working-directory: deploy/compose
-        run: |
-          sh postgres/make-dev-ca.sh  # PostgreSQL's TLS: a development authority, never committed
-          docker compose up -d --build --wait
-          set -a; . ./.env; set +a
-          docker compose run --rm -e DEWPOINT_INIT_PASSWORD=violet-otter-canyon-42 \
-            -e DEWPOINT_DATABASE_URL="postgresql+asyncpg://dewpoint_api_login:${DEWPOINT_API_DB_PASSWORD}@postgres/dewpoint" \
-            api dewpoint admin init --email admin@example.com
+        run: >-
+          docker compose exec -T -e DEWPOINT_INIT_PASSWORD=violet-otter-canyon-42
+          api dewpoint admin init --email admin@example.com
       - name: The worker's build is current
         working-directory: deploy/compose
         run: |
@@ -169,10 +149,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -a; . ./.env; set +a
-          # The registry, as on every deploy; then a synthetic tenant and a published workflow, as the API's login.
-          docker compose run --rm \
-            -e DEWPOINT_DATABASE_URL="postgresql+asyncpg://dewpoint_admin_login:${DEWPOINT_ADMIN_DB_PASSWORD}@postgres/dewpoint" \
-            api dewpoint plugins sync
+          # A synthetic tenant and a published workflow, as the API's login.
           read -r tenant workflow < <(docker compose run --rm -T api python - < ci/seed-workflow.py | tail -n 1)
           # Admitted as the dispatcher's login, started by the Compose dispatcher, run by the worker: exit 0 only when
           # the run the database records succeeded.
@@ -182,13 +159,6 @@ jobs:
         timeout-minutes: 5
         run: |
           set -a; . ./.env; set +a
-          # A fresh deployment records its schedule inventory's cutover once Temporal is up, before any schedule is
-          # created (no build from before migration 0040 ever wrote here), or the API creates none: as the key admin,
-          # with Temporal's address for its check of the admission queue's pollers
-          docker compose run --rm \
-            -e DEWPOINT_DATABASE_URL="postgresql+asyncpg://dewpoint_admin_login:${DEWPOINT_ADMIN_DB_PASSWORD}@postgres/dewpoint" \
-            -e DEWPOINT_TEMPORAL_ADDRESS=temporal:7233 \
-            api dewpoint schedules inventory-cutover --attest --confirm
           read -r tenant workflow < <(docker compose run --rm -T api python - < ci/seed-workflow.py | tail -n 1)
           # Every 60 s in Europe/Paris, as the API's login: the API's image must hold the time zone data to accept it.
           # The dispatcher's sync creates its Temporal Schedule and its admission worker admits each firing: exit 0
