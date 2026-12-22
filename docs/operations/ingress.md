@@ -27,17 +27,11 @@ environment. It seals each event to the tenant's public key; only the dispatcher
 can't read an event's sealed payload or a keypair's sealed private key either (migration 0034). That's read-access
 hardening, no more: the API still makes keypairs, and its process holds the tenants' keyring.
 
-In Docker Compose it runs only with the `ingress` profile and the development override:
-
-```
-COMPOSE_PROFILES=ingress docker compose up -d --build --wait
-```
-
-`web` (nginx) proxies `/hooks/` to it on a network of their own, `hooks` (`DEWPOINT_HOOKS_SUBNET`, by default
+In Docker Compose it starts with the other services. `web` (nginx) proxies `/hooks/` to it on a network of their own, `hooks` (`DEWPOINT_HOOKS_SUBNET`, by default
 `172.31.255.248/29`), the one range ingress believes `X-Forwarded-For` from. nginx writes the client it recovered into
 that header, never a client's own, and streams each body to ingress as it arrives (a chunked one too), so ingress's
-10 s whole-body deadline and its limit on requests in flight hold through it: a body trickled slower is a 408. Without
-the profile, `/hooks/` answers 502.
+10 s whole-body deadline and its limit on requests in flight hold through it: a body trickled slower is a 408. While
+ingress is down, `/hooks/` answers 502.
 
 ### Behind a proxy
 

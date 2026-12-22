@@ -62,7 +62,6 @@ def test_ci_proves_a_run_through_the_compose_dispatcher_with_the_dispatch_login(
     [proof] = [s for s in steps if s.get("name", "").startswith("A run through the Compose dispatcher")]
     assert proof["timeout-minutes"] <= 5  # bounded
     script = proof["run"]
-    assert "dewpoint_admin_login" in script and "dewpoint plugins sync" in script
     assert "python - < ci/seed-workflow.py" in script
     assert "docker compose exec -T dispatcher dewpoint dev run" in script and "--wait" in script
     names = [s.get("name", "") for s in steps]

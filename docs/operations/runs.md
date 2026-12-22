@@ -493,7 +493,7 @@ Without an evaluator, CEL expressions that can't run inline wait `DEWPOINT_CEL_S
 seconds) and then fail the step with `cel_profile_unavailable`.
 
 The engine worker is its build's version of the `dewpoint-engine` Worker Deployment, and a run finishes on the build it
-started on. Rolling out a build, and what Docker Compose runs (Temporal's dev server and one worker):
+started on. Rolling out a build, and what Docker Compose runs (one Temporal server and one worker):
 [`deployment.md`](deployment.md).
 
 ## Starting a development run
