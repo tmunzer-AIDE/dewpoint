@@ -65,7 +65,7 @@ from dewpoint.apps.dispatcher.main import RETRY
 from dewpoint.core import temporal_connect
 from dewpoint.core.config import Settings
 from dewpoint.core.db import make_engine, make_sessionmaker
-from dewpoint.core.platform.service import DEVELOPMENT, record_namespace
+from dewpoint.core.platform.service import record_namespace
 from dewpoint.engine.runtime.activities import ENGINE_QUEUE
 from dewpoint.engine.runtime.ids import run_workflow_id
 from tests.apps.dispatcher.support import BUILD, workers
@@ -252,7 +252,7 @@ async def stack(server: Server, db: Database) -> AsyncIterator[Stack]:  # noqa: 
             temporal_tls_server_name=environment.SERVER_NAME, temporal_plaintext=False,
             temporal_bearer_token_file=str(server.token_file("dewpoint-proof")), start_check_reasons_confirmed=True,
         )  # fmt: skip
-        client = await temporal_connect.connect(settings, DEVELOPMENT, data_converter=data_converter(KEYS),
+        client = await temporal_connect.connect(settings, data_converter=data_converter(KEYS),
                                                 retry_config=RETRY)  # fmt: skip
         budget.instrument(client)  # as the dispatcher's main: timed, then its start call wrapped
         start_call.install(client)
