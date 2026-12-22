@@ -24,7 +24,6 @@ from dewpoint.core.platform.service import (
     IngressCapacityRequiredError,
     set_ingress_capacity,
 )
-from dewpoint.core.recovery import EVIDENCE_LIMIT
 
 router = APIRouter(prefix="/api/v1/admin/platform", tags=["admin"])
 
@@ -36,7 +35,7 @@ class CapacityIn(BaseModel):
     headroom: float | None = Field(default=None, gt=0, le=1, allow_inf_nan=False)
     queue_wait_s: int | None = Field(default=None, gt=0)
     unset: bool = False
-    attestation: str = Field(min_length=1, max_length=EVIDENCE_LIMIT)
+    attestation: str = Field(min_length=1, max_length=500)
 
     @model_validator(mode="after")
     def _one_way(self) -> "CapacityIn":

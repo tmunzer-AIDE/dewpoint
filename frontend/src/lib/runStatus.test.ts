@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { RUN_STATUS, duration, reasonWords, runId, took } from "./runStatus";
+import { RUN_STATUS, afterReason, duration, reasonWords, runId, took } from "./runStatus";
 
 describe("a run's status, in one vocabulary (the runs design §5.5)", () => {
   it("words each status, and says how it looks, as every screen that shows a run does", () => {
@@ -43,5 +43,11 @@ describe("a run's status, in one vocabulary (the runs design §5.5)", () => {
     expect(reasonWords("a_code_from_later")).toBeNull();
     expect([reasonWords("constructor"), reasonWords("__proto__"), reasonWords("toString")]).toEqual([null, null, null]);
     expect(reasonWords(null)).toBeNull();
+  });
+
+  it("says nothing ran after a reason, except for a start whose outcome is unknown", () => {
+    expect(reasonWords("start_unknown")).toBe("Whether it started is unknown: Temporal never showed it. Run it again if it didn't run.");
+    expect(afterReason("start_unknown")).toBe("");
+    expect([afterReason("start_throttled"), afterReason(null)]).toEqual(["Nothing ran.", "Nothing ran."]);
   });
 });

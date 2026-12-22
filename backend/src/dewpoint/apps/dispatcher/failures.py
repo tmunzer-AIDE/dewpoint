@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded retry for a deterministic per-item failure (§7.9; D10(1); the owner's rulings on the 2b-4b M3 design, rev 1
-and 2): an item's consecutive unexpected failures, counted for one kind of work, so a hold on one kind never stops
+"""Bounded retry for a deterministic per-item failure: an item's consecutive unexpected failures, counted for one kind
+of work, so a hold on one kind never stops
 another's work on the same item. A reconciliation's are counted by its request's phase (starting, open, slot): a
 request that moved on starts its next phase's count afresh.
 
 After a failure the item waits 1, 2, 4, 8, 16 and then 30 minutes; the 7th consecutive one, about 61 minutes after the
-first, holds it, alerting once, until an operator releases it. A success clears its kind's count. What isn't a failure
+first, holds it, alerting once: no pass takes it again until its row in `work_failures` is deleted (by hand, or with the
+item once it settles another way, a cancel say). A success clears its kind's count. What isn't a failure
 of the item is never counted: a database or network outage, an uncertain Temporal answer (each keeps its own handling),
 and a confirmed refusal or an event's own failure, which the item's attempts count. A failure's record keeps the
 error's type, never its text. Of Temporal's answers, only a refusal of this item (an invalid argument, a failed
@@ -30,7 +31,7 @@ RECONCILE = {"starting": "reconcile_starting", "open": "reconcile_open", "slot":
 BOUND = 7
 DELAYS = tuple(timedelta(minutes=m) for m in (1, 2, 4, 8, 16, 30))  # after the 1st to the 6th
 # What Temporal says of this item alone: anything else it answers (not answering, too late, an authorizer's or its own
-# fault) is the platform's or uncertain, and holds no item (the fresh M3 review's I3)
+# fault) is the platform's or uncertain, and holds no item
 REFUSED = frozenset({RPCStatusCode.INVALID_ARGUMENT, RPCStatusCode.FAILED_PRECONDITION, RPCStatusCode.OUT_OF_RANGE,
                      RPCStatusCode.ALREADY_EXISTS})  # fmt: skip
 
@@ -42,7 +43,9 @@ _FAILED = text(
     "held_at = CASE WHEN f.errors + 1 >= :bound THEN coalesce(f.held_at, statement_timestamp()) END "
     "RETURNING errors"
 )
-_CLEARED = text("SELECT work_failures_clear(:k, :t, :i)")  # by tenant and item, across tenants (0050)
+_CLEARED = text("SELECT work_failures_clear(:k, :t, :i)")  # by tenant and item, across tenants
+SETTLED = 500  # settled items' counts cleared a cycle, at most
+_SETTLED = text("SELECT work_settled_clear(:n)")
 
 
 def counted(e: BaseException) -> bool:
@@ -86,3 +89,14 @@ async def cleared(
             await s.execute(_CLEARED, {"k": list(kinds), "t": [t for t, _ in pairs], "i": [i for _, i in pairs]})
     except (DBAPIError, OSError) as e:  # a count left over: the next success clears it
         log.error("failures_uncleared", kinds=list(kinds), error=type(e).__name__)
+
+
+async def settled(sessionmaker: async_sessionmaker[AsyncSession]) -> int:
+    """The failure counts and holds of items that have settled (a request no longer queued, a run that ended),
+    cleared: how many. The database failing clears none: the next cycle does."""
+    try:
+        async with sessionmaker() as s, s.begin():
+            return int((await s.execute(_SETTLED, {"n": SETTLED})).scalar_one())
+    except (DBAPIError, OSError) as e:
+        log.error("settled_entries_uncleared", error=type(e).__name__)
+        return 0

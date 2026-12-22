@@ -231,17 +231,6 @@ async def test_a_slot_is_reserved_by_the_dispatcher_and_released_by_the_end_writ
         assert (await s.execute(text("delete from run_slots where run_id = :r"), {"r": run})).rowcount == 1
 
 
-async def test_a_tenant_is_active_until_it_is_erased(owner_sessionmaker) -> None:
-    tenant, _, _ = await seed_workflow(owner_sessionmaker)
-    async with owner_sessionmaker() as s, s.begin():
-        assert (
-            await s.execute(text("select status from tenants where id = :t"), {"t": tenant})
-        ).scalar_one() == "active"
-    with pytest.raises(IntegrityError, match="tenants_status"):
-        async with owner_sessionmaker() as s, s.begin():
-            await s.execute(text("update tenants set status = 'paused' where id = :t"), {"t": tenant})
-
-
 # Who may do what (§7, §14): admission freezes requests in the API's transaction and a user cancels a queued one; the
 # dispatcher moves requests, reserves slots under the limits row and records the current build; the worker's end write
 # releases a slot. Column-level grants narrow the API's updates to a cancel's columns.

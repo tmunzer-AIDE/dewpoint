@@ -10,8 +10,7 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from tests.apps.api.test_erasure_api import admin_of
-from tests.apps.api.test_recovery_api import audited
+from tests.apps.api.helpers import admin_of, audited
 
 URL = "/api/v1/admin/platform/ingress-capacity"
 WHOLE = {"starts_per_s": 8.0, "headroom": 0.5, "queue_wait_s": 300}

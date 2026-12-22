@@ -7,12 +7,6 @@
 SET LOCAL check_function_bodies = false;
 
 --
--- Name: recovery; Type: SCHEMA; Schema: -; Owner: -
---
-
-CREATE SCHEMA recovery;
-
---
 -- Name: pgcrypto; Type: EXTENSION; Schema: -; Owner: -
 --
 
@@ -23,29 +17,6 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
 --
 
 COMMENT ON EXTENSION pgcrypto IS 'cryptographic functions';
-
---
--- Name: admin_session(text); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.admin_session(token text) RETURNS uuid
-    LANGUAGE plpgsql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-DECLARE
-  v_user uuid;
-BEGIN
-  SELECT s.user_id INTO v_user FROM sessions s JOIN users u ON u.id = s.user_id
-   WHERE $1 IS NOT NULL AND s.token_hash = sha256(convert_to($1, 'UTF8')) AND s.revoked_at IS NULL
-     AND s.expires_at > statement_timestamp() AND s.state = 'active'
-     AND s.auth_methods && ARRAY['totp', 'recovery', 'passkey']::varchar[]
-     AND u.is_active AND u.is_platform_admin;
-  IF v_user IS NULL THEN
-    RAISE EXCEPTION 'not a platform admin''s session' USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  RETURN v_user;
-END $_$;
 
 --
 -- Name: app_tenant_id(); Type: FUNCTION; Schema: public; Owner: -
@@ -265,96 +236,6 @@ CREATE FUNCTION public.end_unstarted_run(run uuid) RETURNS void
 $$;
 
 --
--- Name: erasure_proven(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.erasure_proven(tenant uuid) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-  SELECT coalesce((SELECT e.completed_at IS NOT NULL AND e.qualification IS NULL FROM tenant_erasures e
-                    WHERE e.tenant_id = $1), false)
-         AND erasure_unresolved($1) = 0
-$_$;
-
---
--- Name: erasure_reached(uuid, integer); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.erasure_reached(tenant uuid, stage integer) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-  SELECT EXISTS (SELECT 1 FROM tenant_erasures e JOIN tenants t ON t.id = e.tenant_id
-                 WHERE e.tenant_id = tenant AND e.step >= stage AND t.status IN ('erasing', 'erased'))
-$$;
-
---
--- Name: erasure_unresolved(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.erasure_unresolved(tenant uuid) RETURNS bigint
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-  SELECT (SELECT count(*) FROM tenant_erasure_known k
-           WHERE k.tenant_id = $1 AND k.kind = 'execution' AND k.provenance IN ('absent', 'run_not_found', 'legacy'))
-       + (SELECT count(*) FROM tenant_erasure_items i WHERE i.tenant_id = $1 AND i.state = 'absent')
-       + (SELECT count(*) FROM unresolved_sends b WHERE b.tenant_id = $1)
-$_$;
-
---
--- Name: erasures_completed(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.erasures_completed() RETURNS SETOF uuid
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-  SELECT tenant_id FROM tenant_erasures WHERE completed_at IS NOT NULL ORDER BY tenant_id
-$$;
-
---
--- Name: erasures_due(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.erasures_due() RETURNS SETOF uuid
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-  SELECT tenant_id FROM tenant_erasures
-  WHERE stopped_at IS NULL AND completed_at IS NULL AND next_attempt_at <= statement_timestamp()
-  ORDER BY next_attempt_at, tenant_id
-$$;
-
---
--- Name: erasures_rechecked(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.erasures_rechecked() RETURNS SETOF uuid
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $$
-  SELECT e.tenant_id FROM tenant_erasures e
-   WHERE e.completed_at IS NOT NULL OR (e.step > 60 AND erasure_unresolved(e.tenant_id) > 0)
-   ORDER BY e.tenant_id
-$$;
-
---
--- Name: erasures_unfinished(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.erasures_unfinished() RETURNS bigint
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-  SELECT count(*) FROM tenant_erasures WHERE completed_at IS NULL
-$$;
-
---
 -- Name: event_candidates(integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -391,20 +272,6 @@ CREATE FUNCTION public.event_candidates(max_events integer, busy_endpoints uuid[
   ) ranked
   ORDER BY ranked.rank, ranked.received_at, ranked.id
   LIMIT max_events
-$$;
-
---
--- Name: execution_evidence_due(integer); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.execution_evidence_due(max_rows integer) RETURNS TABLE(tenant_id uuid, id bigint)
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-    SELECT e.tenant_id, e.id FROM execution_evidence e JOIN tenants t ON t.id = e.tenant_id AND t.status = 'active'
-    WHERE e.lost_at IS NULL AND e.next_check_at <= statement_timestamp()
-    ORDER BY e.next_check_at, e.id
-    LIMIT max_rows
 $$;
 
 --
@@ -672,112 +539,6 @@ END
 $$;
 
 --
--- Name: namespace_boundaries_listed(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.namespace_boundaries_listed() RETURNS TABLE(id bigint, name text, verified_at timestamp with time zone, lost_at timestamp with time zone, namespace text, namespace_id text, server_build text, proof_digest text, recorded_by uuid)
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-  SELECT b.id, b.name, b.verified_at, b.lost_at, b.namespace, b.namespace_id, b.server_build, b.proof_digest,
-         b.recorded_by
-  FROM namespace_boundaries b ORDER BY b.id DESC
-$$;
-
---
--- Name: operator_command_canonical(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.operator_command_canonical(command_id uuid) RETURNS text
-    LANGUAGE sql STABLE
-    SET search_path TO 'public', 'pg_temp'
-    AS $_$
-  SELECT concat_ws(E'\n',
-    'format: dewpoint-operator-command/1',
-    'id: ' || c.id::text,
-    'kind: ' || coalesce(to_json(c.kind)::text, 'null'),
-    'tenant: ' || coalesce(c.tenant_id::text, 'null'),
-    'item: ' || coalesce(c.item_id::text, 'null'),
-    'reason: ' || coalesce(to_json(c.reason)::text, 'null'),
-    'incident_since: ' || coalesce(to_char(c.incident_since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-                                   'null'),
-    'evidence: ' || coalesce(to_json(c.evidence)::text, 'null'),
-    'actor: ' || coalesce(c.actor_id::text, 'null'),
-    'idempotency_key: ' || coalesce(to_json(c.idempotency_key)::text, 'null'),
-    CASE WHEN c.kind IN ('release_held', 'release_held_many') THEN concat_ws(E'\n',
-      'work_kind: ' || coalesce(to_json(c.work_kind)::text, 'null'),
-      'held_before: ' || coalesce(to_char(c.held_before AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'null'),
-      'max_holds: ' || coalesce(c.max_holds::text, 'null'),
-      'holds: ' || (SELECT count(*) FROM operator_command_holds h WHERE h.command_id = c.id)::text,
-      (SELECT string_agg(format('hold: %s %s %s %s', h.tenant_id, to_json(h.kind)::text, h.item_id, h.hold_id), E'\n'
-                         ORDER BY h.tenant_id, h.kind, h.item_id, h.hold_id)
-         FROM operator_command_holds h WHERE h.command_id = c.id)) END)
-  FROM operator_commands c WHERE c.id = $1
-$_$;
-
---
--- Name: operator_command_digest(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.operator_command_digest(command_id uuid) RETURNS bytea
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-  SELECT sha256(convert_to(operator_command_canonical($1), 'UTF8'))
-$_$;
-
---
--- Name: operator_command_holds_shown(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.operator_command_holds_shown(command_id uuid) RETURNS TABLE(kind text, item_id uuid, hold_id bigint)
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-  SELECT h.kind, h.item_id, h.hold_id FROM operator_command_holds h
-   WHERE h.command_id = $1 AND h.tenant_id = app_tenant_id() ORDER BY h.kind, h.item_id
-$_$;
-
---
--- Name: operator_command_holds_snapshot(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.operator_command_holds_snapshot(command_id uuid) RETURNS TABLE(kind text, item_id uuid, hold_id bigint, held_at timestamp with time zone)
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-#variable_conflict use_column
-DECLARE
-  v operator_commands%ROWTYPE;
-  v_limit integer;
-BEGIN
-  SELECT * INTO v FROM operator_commands c WHERE c.id = $1 AND c.status = 'pending' FOR UPDATE;
-  IF NOT FOUND OR v.kind NOT IN ('release_held', 'release_held_many') OR v.tenant_id IS DISTINCT FROM app_tenant_id() THEN
-    RAISE EXCEPTION 'no pending release command % in this tenant', $1 USING ERRCODE = 'object_not_in_prerequisite_state';
-  END IF;
-  IF EXISTS (SELECT 1 FROM operator_confirmations x WHERE x.command_id = $1)
-     OR EXISTS (SELECT 1 FROM operator_command_holds h WHERE h.command_id = $1) THEN
-    RAISE EXCEPTION 'command %''s holds are recorded already', $1 USING ERRCODE = 'object_not_in_prerequisite_state';
-  END IF;
-  v_limit := coalesce(v.max_holds, 1);  -- a single release's one hold
-  INSERT INTO operator_command_holds (command_id, tenant_id, kind, item_id, hold_id)
-  SELECT $1, f.tenant_id, f.kind, f.item_id, f.hold_id FROM work_failures f
-   WHERE f.tenant_id = v.tenant_id AND f.kind = v.work_kind AND f.held_at IS NOT NULL
-     AND (v.kind = 'release_held_many' OR f.item_id = v.item_id)
-     AND (v.held_before IS NULL OR f.held_at < v.held_before)
-   ORDER BY f.held_at, f.item_id
-   LIMIT v_limit;
-  RETURN QUERY
-  SELECT h.kind, h.item_id, h.hold_id, f.held_at FROM operator_command_holds h
-    JOIN work_failures f ON f.tenant_id = h.tenant_id AND f.kind = h.kind AND f.item_id = h.item_id
-   WHERE h.command_id = $1
-   ORDER BY f.held_at, h.item_id;
-END $_$;
-
---
 -- Name: orphan_subruns(interval, integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -792,34 +553,6 @@ CREATE FUNCTION public.orphan_subruns(grace interval, max_rows integer) RETURNS 
     AND NOT EXISTS (SELECT 1 FROM work_failures f WHERE f.tenant_id = c.tenant_id AND f.item_id = c.id AND f.kind = 'subrun' AND (f.held_at IS NOT NULL OR f.due_at > now()))
   ORDER BY c.next_check_at NULLS FIRST, r.ended_at, c.id
   LIMIT max_rows
-$$;
-
---
--- Name: pending_commands(integer); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.pending_commands(max_rows integer) RETURNS TABLE(tenant_id uuid, command_id uuid)
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $$
-  SELECT c.tenant_id, c.id FROM operator_commands c WHERE c.status = 'pending'
-     AND ((c.kind <> 'inspect_unresolved_send' AND EXISTS (SELECT 1 FROM operator_confirmations x WHERE x.command_id = c.id))
-          OR c.requested_at < statement_timestamp() - interval '1 hour')
-  ORDER BY c.requested_at, c.id
-  LIMIT max_rows
-$$;
-
---
--- Name: platform_admin_active(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.platform_admin_active(actor uuid) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $$
-  SELECT coalesce((SELECT u.is_platform_admin AND u.is_active FROM users u WHERE u.id = actor), false)
 $$;
 
 --
@@ -850,7 +583,7 @@ CREATE FUNCTION public.plugin_call_candidates(refs text[], types text[], hashes 
   SELECT due.tenant_id, due.id FROM (
     SELECT c.tenant_id, c.id, c.created_at,
            row_number() OVER (PARTITION BY c.tenant_id ORDER BY c.created_at, c.id) AS turn
-    FROM plugin_calls c JOIN tenants t ON t.id = c.tenant_id AND t.status = 'active'
+    FROM plugin_calls c
     WHERE c.expires_at > now()
       AND (c.state = 'pending' OR (c.state = 'claimed' AND c.lease_until <= now()))
       AND ((c.kind = 'options' AND c.node_ref = ANY(refs)) OR (c.kind = 'verify' AND c.connection_type = ANY(types)))
@@ -894,11 +627,6 @@ CREATE FUNCTION public.reconcile_candidates(grace interval, recheck interval, ma
     WHERE r.status <> 'starting' AND u.status <> 'running'
   ) c JOIN run_requests q ON q.id = c.request_id
   WHERE (q.checked_at IS NULL OR q.checked_at < statement_timestamp() - recheck)
-    AND NOT (c.kind = 'starting' AND (q.sends >= 10 OR q.attempts >= 10) AND q.checked_at IS NOT NULL
-             AND EXISTS (SELECT 1 FROM recovery_items i WHERE i.tenant_id = q.tenant_id AND i.item_id = q.id
-                           AND i.reason = 'start_unresolved'
-                           AND q.checked_at >= statement_timestamp()
-                                               - least(q.checked_at - i.since + recheck, interval '1 hour')))
     AND NOT EXISTS (SELECT 1 FROM work_failures f WHERE f.tenant_id = c.tenant_id AND f.item_id = c.request_id AND f.kind = 'reconcile_' || c.kind AND (f.held_at IS NOT NULL OR f.due_at > now()))
   ORDER BY q.checked_at NULLS FIRST, c.since, c.request_id
   LIMIT max_rows
@@ -915,7 +643,6 @@ CREATE FUNCTION public.record_inbound_events(p_endpoint uuid, p_refusal text, p_
 DECLARE
     v_environment text;
     v_tenant uuid;
-    v_status text;
     e public.webhook_endpoints%ROWTYPE;
     c public.tenant_event_counters%ROWTYPE;
     v_n integer := coalesce(cardinality(p_ids), 0);
@@ -947,13 +674,11 @@ BEGIN
     IF NOT FOUND THEN
         RETURN jsonb_build_object('outcome', 'unknown');
     END IF;
-    -- The lock order: the tenant's lifecycle lock (shared), its keypair lock (shared), the endpoint's row, the
+    -- The lock order: the tenant's keypair lock (shared), the endpoint's row, the
     -- tenant's counter row.
-    PERFORM pg_advisory_xact_lock_shared(hashtextextended('dewpoint:tenant:' || v_tenant::text, 0));
     PERFORM pg_advisory_xact_lock_shared(hashtextextended('dewpoint:event-key:' || v_tenant::text, 0));
     SELECT * INTO e FROM public.webhook_endpoints WHERE id = p_endpoint FOR UPDATE;
-    SELECT status INTO v_status FROM public.tenants WHERE id = v_tenant;
-    IF NOT e.enabled OR v_status IS DISTINCT FROM 'active' THEN
+    IF NOT e.enabled THEN
         RETURN jsonb_build_object('outcome', 'unknown');
     END IF;
     INSERT INTO public.tenant_event_counters (tenant_id) VALUES (v_tenant) ON CONFLICT (tenant_id) DO NOTHING;
@@ -1100,44 +825,6 @@ END
 $$;
 
 --
--- Name: record_namespace_boundary(text, text, text, text, text, text, uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.record_namespace_boundary(p_name text, p_namespace text, p_namespace_id text, p_server_build text, p_proof_digest text, p_attestation text, p_actor uuid) RETURNS bigint
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $_$
-DECLARE
-    p platform_settings%ROWTYPE;
-    v_id bigint;
-BEGIN
-    SELECT * INTO p FROM platform_settings WHERE id = 1;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'the deployment''s environment is not recorded' USING ERRCODE = 'DPN01';
-    END IF;
-    IF p.environment <> 'development' THEN
-        RAISE EXCEPTION 'a production boundary is recorded only after real-target qualification'
-            USING ERRCODE = 'DPN02';
-    END IF;
-    IF p_namespace IS DISTINCT FROM p.temporal_namespace THEN
-        RAISE EXCEPTION 'not the deployment''s recorded namespace' USING ERRCODE = 'DPN03';
-    END IF;
-    IF coalesce(btrim(p_name), '') = '' OR coalesce(btrim(p_namespace_id), '') = ''
-        OR coalesce(btrim(p_attestation), '') = '' OR p_actor IS NULL
-        OR coalesce(p_server_build, '') !~ '^sha256:[0-9a-f]{64}$'
-        OR coalesce(p_proof_digest, '') !~ '^sha256:[0-9a-f]{64}$' THEN
-        RAISE EXCEPTION 'a boundary needs its name, the namespace''s id, the server''s and the proof''s SHA-256, '
-            'an attestation and its admin' USING ERRCODE = 'DPN04';
-    END IF;
-    INSERT INTO namespace_boundaries (name, namespace, namespace_id, server_build, proof_digest, attestation,
-                                      recorded_by)
-    VALUES (p_name, p_namespace, p_namespace_id, p_server_build, p_proof_digest, p_attestation, p_actor)
-    RETURNING id INTO v_id;
-    RETURN v_id;
-END
-$_$;
-
---
 -- Name: recount_candidates(integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -1152,49 +839,17 @@ CREATE FUNCTION public.recount_candidates(max_tenants integer) RETURNS TABLE(ten
 $$;
 
 --
--- Name: recovery_items_clear(text[], uuid[], uuid[]); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.recovery_items_clear(names text[], tenants uuid[], items uuid[]) RETURNS integer
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $$
-  WITH gone AS (
-    DELETE FROM recovery_items f USING unnest(tenants, items) AS done(tenant_id, item_id)
-     WHERE f.tenant_id = done.tenant_id AND f.item_id = done.item_id AND f.reason = ANY(names)
-    RETURNING 1
-  )
-  SELECT count(*)::integer FROM gone
-$$;
-
---
--- Name: recovery_items_listed(integer); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.recovery_items_listed(max_rows integer) RETURNS TABLE(tenant_id uuid, reason text, item_id uuid, since timestamp with time zone, last_seen_at timestamp with time zone)
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $$
-  SELECT r.tenant_id, r.reason::text, r.item_id, r.since, r.last_seen_at FROM recovery_items r
-  ORDER BY r.since, r.tenant_id, r.item_id, r.reason
-  LIMIT max_rows
-$$;
-
---
 -- Name: resolve_webhook_endpoint(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.resolve_webhook_endpoint(p_endpoint uuid) RETURNS TABLE(tenant_id uuid, enabled boolean, tenant_active boolean, auth_kind text, bearer_digest bytea, hmac_secret bytea, signature_header text, timestamp_header text, tolerance_s integer, allowlist cidr[], body_limit integer, id_source text, id_pointer text, id_header text, events_pointer text, dedupe_key bytea, key_version integer, public_key bytea)
+CREATE FUNCTION public.resolve_webhook_endpoint(p_endpoint uuid) RETURNS TABLE(tenant_id uuid, enabled boolean, auth_kind text, bearer_digest bytea, hmac_secret bytea, signature_header text, timestamp_header text, tolerance_s integer, allowlist cidr[], body_limit integer, id_source text, id_pointer text, id_header text, events_pointer text, dedupe_key bytea, key_version integer, public_key bytea)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$
-    SELECT e.tenant_id, e.enabled, t.status = 'active', e.auth_kind, e.bearer_digest, e.hmac_secret,
+    SELECT e.tenant_id, e.enabled, e.auth_kind, e.bearer_digest, e.hmac_secret,
            e.signature_header, e.timestamp_header, e.tolerance_s, e.allowlist, e.body_limit, e.id_source,
            e.id_pointer, e.id_header, e.events_pointer, e.dedupe_key, k.version, k.public_key
       FROM public.webhook_endpoints e
-      JOIN public.tenants t ON t.id = e.tenant_id
       LEFT JOIN LATERAL (
           SELECT version, public_key FROM public.tenant_event_keys
            WHERE tenant_event_keys.tenant_id = e.tenant_id ORDER BY version DESC LIMIT 1
@@ -1225,42 +880,6 @@ CREATE FUNCTION public.retention_sweep_unaudited(p_sweep bigint) RETURNS SETOF u
     AS $$
   SELECT tenant_id FROM retention_sweep_tenants WHERE sweep_id = p_sweep AND audited_at IS NULL ORDER BY tenant_id
 $$;
-
---
--- Name: run_requests_send_recorded(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.run_requests_send_recorded() RETURNS trigger
-    LANGUAGE plpgsql
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-BEGIN
-  -- the dispatcher's own hold (`Held`): back to `starting` with nothing sent, said in its transaction
-  IF NEW.sends = OLD.sends AND current_setting('dewpoint.start_held', true) = 'on' THEN
-    RETURN NULL;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM start_sends s WHERE s.request_id = NEW.id AND s.attempt = NEW.sends
-                 AND s.intent_xid = pg_current_xact_id()) THEN
-    RAISE EXCEPTION 'run_requests_send_recorded: a start send is counted only with its intent recorded in the same '
-                    'transaction' USING ERRCODE = 'check_violation';
-  END IF;
-  RETURN NULL;
-END $$;
-
---
--- Name: runs_evidence(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.runs_evidence() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-BEGIN
-  INSERT INTO execution_evidence (tenant_id, workflow_id, started_at)
-  VALUES (NEW.tenant_id, 't:' || NEW.tenant_id || ':run:' || NEW.id, statement_timestamp())
-  ON CONFLICT (workflow_id) WHERE run_id IS NULL DO NOTHING;
-  RETURN NEW;
-END $$;
 
 --
 -- Name: runs_set_root(); Type: FUNCTION; Schema: public; Owner: -
@@ -1467,33 +1086,6 @@ END
 $$;
 
 --
--- Name: start_permitted(text, text); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.start_permitted(p_workflow_id text, p_request_id text) RETURNS boolean
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $_$
-DECLARE
-    ids text[];
-BEGIN
-    ids := regexp_match(p_workflow_id, '^t:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):run:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$');
-    IF ids IS NULL OR p_request_id IS NULL OR p_request_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
-        RETURN false;
-    END IF;
-    RETURN EXISTS (
-        SELECT 1 FROM run_requests q
-        WHERE q.id = ids[2]::uuid AND q.tenant_id = ids[1]::uuid
-          AND q.status = 'starting' AND q.cancel_requested_at IS NULL AND q.ended_at IS NULL
-          AND q.sends BETWEEN 1 AND 10
-          AND q.start_request_id = p_request_id::uuid
-          AND EXISTS (SELECT 1 FROM execution_evidence e
-                      WHERE e.tenant_id = q.tenant_id AND e.workflow_id = p_workflow_id AND e.run_id IS NULL)
-          AND NOT EXISTS (SELECT 1 FROM tenant_erasures f
-                          WHERE f.tenant_id = q.tenant_id AND f.fenced_at IS NOT NULL));
-END $_$;
-
---
 -- Name: stray_incarnations(integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -1502,7 +1094,6 @@ CREATE FUNCTION public.stray_incarnations(max_rows integer) RETURNS TABLE(tenant
     SET search_path TO 'public', 'pg_temp'
     AS $$
     SELECT i.tenant_id, i.temporal_id FROM schedule_incarnations i
-    JOIN tenants t ON t.id = i.tenant_id AND t.status = 'active'
     WHERE (i.checked_at IS NULL OR i.checked_at < statement_timestamp() - interval '1 hour')
       AND NOT EXISTS (
         SELECT 1 FROM schedules s WHERE s.id = i.schedule_id AND s.deleted_at IS NULL
@@ -1510,58 +1101,6 @@ CREATE FUNCTION public.stray_incarnations(max_rows integer) RETURNS TABLE(tenant
     ORDER BY i.checked_at NULLS FIRST, i.temporal_id
     LIMIT max_rows
 $$;
-
---
--- Name: tenant_insert_fence(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.tenant_insert_fence() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $$
-BEGIN
-  -- the tenant's lifecycle lock (core/ingress/counters.py), shared: entering stage 60 takes it exclusively
-  PERFORM pg_advisory_xact_lock_shared(hashtextextended('dewpoint:tenant:' || NEW.tenant_id::text, 0));
-  IF EXISTS (SELECT 1 FROM tenant_erasures e WHERE e.tenant_id = NEW.tenant_id AND e.fenced_at IS NOT NULL) THEN
-    RAISE EXCEPTION 'tenant_erased' USING ERRCODE = 'DPE01';
-  END IF;
-  RETURN NEW;
-END $$;
-
---
--- Name: tenant_status(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.tenant_status(tenant uuid) RETURNS text
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT status FROM tenants WHERE id = tenant $$;
-
---
--- Name: unresolved_sends_counts(text); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.unresolved_sends_counts(token text) RETURNS TABLE(state text, requests bigint, open_sends bigint, oldest timestamp with time zone)
-    LANGUAGE plpgsql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-#variable_conflict use_column
-BEGIN
-  PERFORM admin_session($1);
-  RETURN QUERY
-  SELECT k.state, count(b.request_id), coalesce(sum(o.open), 0)::bigint, min(b.first_at)
-    FROM (VALUES ('pending'), ('unresolved'), ('identified'), ('deleted_open')) k(state)
-    LEFT JOIN unresolved_sends b ON b.state = k.state
-    LEFT JOIN LATERAL (SELECT count(*) AS open FROM start_sends x
-                        WHERE x.request_id = b.request_id AND x.answer IS NULL) o ON true
-   GROUP BY k.state
-  UNION ALL
-  SELECT 'erasures_held', count(*), NULL::bigint, min(e.requested_at) FROM tenant_erasures e
-   WHERE e.completed_at IS NULL
-     AND EXISTS (SELECT 1 FROM unresolved_sends b WHERE b.tenant_id = e.tenant_id);
-END $_$;
 
 --
 -- Name: work_failures_clear(text[], uuid[], uuid[]); Type: FUNCTION; Schema: public; Owner: -
@@ -1579,82 +1118,6 @@ CREATE FUNCTION public.work_failures_clear(names text[], tenants uuid[], items u
   )
   SELECT count(*)::integer FROM gone
 $$;
-
---
--- Name: work_failures_held(integer); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.work_failures_held(max_rows integer) RETURNS TABLE(tenant_id uuid, kind text, item_id uuid, errors integer, last_error text, held_at timestamp with time zone, hold_id bigint)
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $$
-  SELECT f.tenant_id, f.kind::text, f.item_id, f.errors, f.last_error::text, f.held_at, f.hold_id FROM work_failures f
-  WHERE f.held_at IS NOT NULL
-  ORDER BY f.held_at, f.tenant_id, f.item_id, f.kind
-  LIMIT max_rows
-$$;
-
---
--- Name: work_failures_held_count(text, timestamp with time zone); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.work_failures_held_count(held_kind text, held_before timestamp with time zone) RETURNS integer
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $$
-  SELECT count(*)::integer FROM work_failures f
-  WHERE f.tenant_id = app_tenant_id() AND f.kind = held_kind AND f.held_at IS NOT NULL AND f.held_at < held_before
-$$;
-
---
--- Name: work_failures_hold_id(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.work_failures_hold_id() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-BEGIN
-  IF NEW.held_at IS NULL THEN
-    NEW.hold_id := NULL;
-  ELSIF TG_OP = 'INSERT' OR OLD.hold_id IS NULL THEN  -- newly held (not held, its token NULL)
-    NEW.hold_id := nextval('work_hold_ids');
-  ELSE
-    NEW.hold_id := OLD.hold_id;  -- the same hold: its token kept
-  END IF;
-  RETURN NEW;
-END $$;
-
---
--- Name: work_failures_release_exact(uuid); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.work_failures_release_exact(command_id uuid) RETURNS TABLE(item_id uuid, kind text, result text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-  WITH shown AS (
-    SELECT h.tenant_id, h.kind, h.item_id, h.hold_id FROM operator_command_holds h
-      JOIN operator_commands c ON c.id = h.command_id
-     WHERE h.command_id = $1 AND c.status = 'pending' AND c.kind IN ('release_held', 'release_held_many')
-  ), gone AS (
-    DELETE FROM work_failures f USING shown s
-     WHERE f.tenant_id = s.tenant_id AND f.kind = s.kind AND f.item_id = s.item_id AND f.hold_id = s.hold_id
-       AND f.held_at IS NOT NULL
-    RETURNING f.tenant_id, f.kind, f.item_id
-  )
-  SELECT s.item_id, s.kind, CASE
-    WHEN EXISTS (SELECT 1 FROM gone g WHERE g.tenant_id = s.tenant_id AND g.kind = s.kind AND g.item_id = s.item_id)
-      THEN 'released'
-    WHEN EXISTS (SELECT 1 FROM work_failures f WHERE f.tenant_id = s.tenant_id AND f.kind = s.kind
-                  AND f.item_id = s.item_id AND f.held_at IS NOT NULL)
-      THEN 'hold_changed'
-    ELSE 'not_held' END
-  FROM shown s ORDER BY s.kind, s.item_id
-$_$;
 
 --
 -- Name: work_settled_clear(integer); Type: FUNCTION; Schema: public; Owner: -
@@ -1687,25 +1150,8 @@ CREATE FUNCTION public.work_settled_clear(max_rows integer) RETURNS integer
                                        AND u.status = 'running')
           ELSE true END) LIMIT max_rows)
     RETURNING 1
-  ), reasons AS (
-    DELETE FROM recovery_items r WHERE (r.tenant_id, r.item_id, r.reason) IN (
-      SELECT i.tenant_id, i.item_id, i.reason FROM recovery_items i WHERE NOT (CASE i.reason
-          WHEN 'run_history_missing' THEN EXISTS (SELECT 1 FROM runs u WHERE u.id = i.item_id
-                                                    AND u.tenant_id = i.tenant_id AND u.status = 'running')
-          WHEN 'subrun_history_missing' THEN EXISTS (SELECT 1 FROM runs u WHERE u.id = i.item_id
-                                                       AND u.tenant_id = i.tenant_id AND u.status = 'running')
-          WHEN 'slot_history_missing' THEN EXISTS (SELECT 1 FROM run_slots t WHERE t.run_id = i.item_id
-                                                     AND t.tenant_id = i.tenant_id)
-          WHEN 'start_over_limit' THEN EXISTS (SELECT 1 FROM runs u WHERE u.id = i.item_id
-                                                 AND u.tenant_id = i.tenant_id AND u.status = 'running')
-          WHEN 'late_start' THEN true
-          WHEN 'late_start_unmatched' THEN true
-          WHEN 'start_abandoned' THEN true
-          ELSE EXISTS (SELECT 1 FROM run_requests q WHERE q.id = i.item_id AND q.tenant_id = i.tenant_id
-                         AND q.status = 'starting') END) LIMIT max_rows)
-    RETURNING 1
   )
-  SELECT ((SELECT count(*) FROM failures) + (SELECT count(*) FROM reasons))::integer
+  SELECT count(*)::integer FROM failures
 $$;
 
 --
@@ -1717,126 +1163,8 @@ CREATE FUNCTION public.workflow_versions_immutable() RETURNS trigger
     SET search_path TO 'public', 'pg_temp'
     AS $$
 BEGIN
-  IF TG_OP = 'DELETE' AND EXISTS (SELECT 1 FROM tenant_erasures e WHERE e.tenant_id = OLD.tenant_id AND e.step = 80)
-  THEN
-    RETURN OLD;
-  END IF;
   RAISE EXCEPTION 'workflow_versions rows are immutable';
 END $$;
-
---
--- Name: operator_command_confirm(uuid, bytea); Type: FUNCTION; Schema: recovery; Owner: -
---
-
-CREATE FUNCTION recovery.operator_command_confirm(command_id uuid, digest bytea) RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-DECLARE
-  v_command operator_commands%ROWTYPE;
-  v_user uuid;
-  v_scope text;
-BEGIN
-  SELECT * INTO v_command FROM operator_commands c WHERE c.id = $1 AND c.status = 'pending' FOR UPDATE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'no pending command %', $1 USING ERRCODE = 'object_not_in_prerequisite_state';
-  END IF;
-  SELECT o.user_id INTO v_user FROM recovery_operators o WHERE o.login = session_user AND o.revoked_at IS NULL;
-  IF v_user IS NULL OR v_user <> v_command.actor_id THEN
-    RAISE EXCEPTION 'this login is not the command''s operator''s, or is revoked'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF EXISTS (SELECT 1 FROM operator_confirmations x WHERE x.command_id = $1) THEN
-    RAISE EXCEPTION 'command % is already confirmed', $1 USING ERRCODE = 'unique_violation';
-  END IF;
-  IF v_command.requested_at < statement_timestamp() - interval '1 hour' THEN
-    RAISE EXCEPTION 'command %''s hour to be confirmed has passed: ask again', $1
-      USING ERRCODE = 'object_not_in_prerequisite_state';
-  END IF;
-  IF $2 IS NULL OR $2 <> operator_command_digest($1) THEN
-    RAISE EXCEPTION 'command % changed since it was shown: show it again', $1
-      USING ERRCODE = 'invalid_parameter_value';
-  END IF;
-  INSERT INTO operator_confirmations (command_id, login, user_id, digest, confirmed_at)
-  VALUES ($1, session_user, v_user, $2, statement_timestamp());
-  v_scope := current_setting('app.tenant_id', true);  -- the audit entry is the command's tenant's
-  PERFORM set_config('app.tenant_id', v_command.tenant_id::text, true);
-  PERFORM audit_append(v_command.tenant_id, v_user, 'operator.command.confirmed', 'operator_command', $1::text,
-                       jsonb_build_object('login', session_user::text, 'kind', v_command.kind,
-                                          'item_id', v_command.item_id::text, 'digest', encode($2, 'hex')));
-  PERFORM set_config('app.tenant_id', coalesce(v_scope, ''), true);
-END $_$;
-
---
--- Name: operator_command_show(uuid); Type: FUNCTION; Schema: recovery; Owner: -
---
-
-CREATE FUNCTION recovery.operator_command_show(command_id uuid) RETURNS TABLE(canonical text, digest bytea)
-    LANGUAGE plpgsql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM operator_commands c JOIN recovery_operators o ON o.user_id = c.actor_id
-                  WHERE c.id = $1 AND o.login = session_user AND o.revoked_at IS NULL) THEN
-    RAISE EXCEPTION 'this login is not the command''s operator''s, or is revoked'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  RETURN QUERY SELECT operator_command_canonical($1), operator_command_digest($1);
-END $_$;
-
---
--- Name: unresolved_send_reveal(uuid); Type: FUNCTION; Schema: recovery; Owner: -
---
-
-CREATE FUNCTION recovery.unresolved_send_reveal(command_id uuid) RETURNS TABLE(tenant_id uuid, request_id uuid, workflow_id text, start_request_id uuid, state text, identified_run_id text, attempt smallint, answer text, run_id text, intent_at timestamp with time zone, answered_at timestamp with time zone)
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    SET row_security TO 'off'
-    AS $_$
-#variable_conflict use_column
-DECLARE
-  v operator_commands%ROWTYPE;
-  v_confirmed operator_confirmations%ROWTYPE;
-  v_scope text;
-BEGIN
-  SELECT * INTO v FROM operator_commands c
-   WHERE c.id = $1 AND c.status = 'pending' AND c.kind = 'inspect_unresolved_send' FOR UPDATE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'no pending inspection %', $1 USING ERRCODE = 'object_not_in_prerequisite_state';
-  END IF;
-  IF v.requested_at < statement_timestamp() - interval '1 hour' THEN
-    RAISE EXCEPTION 'command %''s hour has passed: ask again', $1 USING ERRCODE = 'object_not_in_prerequisite_state';
-  END IF;
-  SELECT * INTO v_confirmed FROM operator_confirmations x WHERE x.command_id = $1;
-  IF NOT FOUND OR v_confirmed.digest IS DISTINCT FROM operator_command_digest($1) THEN
-    RAISE EXCEPTION 'command % is not confirmed as it stands', $1 USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF v_confirmed.login <> session_user OR NOT EXISTS (
-       SELECT 1 FROM recovery_operators o
-        WHERE o.login = session_user AND o.user_id = v.actor_id AND o.revoked_at IS NULL) THEN
-    RAISE EXCEPTION 'this login is not the confirming login, or is revoked' USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF NOT platform_admin_active(v.actor_id) THEN
-    RAISE EXCEPTION 'command %''s actor is not an active platform admin', $1 USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM unresolved_sends b WHERE b.request_id = v.item_id AND b.tenant_id = v.tenant_id) THEN
-    RAISE EXCEPTION 'no blocker for request %', v.item_id USING ERRCODE = 'no_data_found';
-  END IF;
-  v_scope := current_setting('app.tenant_id', true);  -- the audit entry is the command's tenant's
-  PERFORM set_config('app.tenant_id', v.tenant_id::text, true);
-  PERFORM audit_append(v.tenant_id, v.actor_id, 'recovery.unresolved_send.revealed', 'operator_command', $1::text,
-                       jsonb_build_object('login', session_user::text, 'request_id', v.item_id::text));
-  PERFORM set_config('app.tenant_id', coalesce(v_scope, ''), true);
-  UPDATE operator_commands c SET status = 'applied', outcome = 'revealed', decided_at = statement_timestamp()
-   WHERE c.id = $1;
-  RETURN QUERY
-  SELECT b.tenant_id, b.request_id, b.workflow_id, b.start_request_id, b.state, b.identified_run_id, x.attempt,
-         x.answer, x.run_id, x.intent_at, x.answered_at
-    FROM unresolved_sends b LEFT JOIN start_sends x ON x.request_id = b.request_id
-   WHERE b.request_id = v.item_id ORDER BY x.attempt;
-END $_$;
 
 SET default_tablespace = '';
 
@@ -1944,7 +1272,7 @@ CREATE TABLE public.cel_profiles (
     state character varying(16) DEFAULT 'active'::character varying NOT NULL,
     state_changed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT cel_profiles_state CHECK (((state)::text = ANY ((ARRAY['active'::character varying, 'deprecated'::character varying, 'retired'::character varying])::text[])))
+    CONSTRAINT cel_profiles_state CHECK (((state)::text = ANY (ARRAY[('active'::character varying)::text, ('deprecated'::character varying)::text, ('retired'::character varying)::text])))
 );
 
 --
@@ -2083,7 +1411,7 @@ CREATE TABLE public.dispatcher_reports (
     started_at timestamp with time zone DEFAULT now() NOT NULL,
     reported_at timestamp with time zone DEFAULT now() NOT NULL,
     details jsonb DEFAULT '{}'::jsonb NOT NULL,
-    CONSTRAINT dispatcher_reports_kind CHECK (((kind)::text = ANY ((ARRAY['dispatcher'::character varying, 'reconciler'::character varying])::text[])))
+    CONSTRAINT dispatcher_reports_kind CHECK (((kind)::text = ANY (ARRAY[('dispatcher'::character varying)::text, ('reconciler'::character varying)::text])))
 );
 
 --
@@ -2138,49 +1466,10 @@ CREATE TABLE public.egress_allowlist (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT egress_allowlist_not_everything CHECK ((masklen((network)::inet) > 0)),
     CONSTRAINT egress_allowlist_port_pair CHECK (((port_low IS NULL) = (port_high IS NULL))),
-    CONSTRAINT egress_allowlist_port_range CHECK (((port_low IS NULL) OR (((port_low >= 1) AND (port_low <= 65535)) AND ((port_high >= port_low) AND (port_high <= 65535)))))
+    CONSTRAINT egress_allowlist_port_range CHECK (((port_low IS NULL) OR ((port_low >= 1) AND (port_low <= 65535) AND ((port_high >= port_low) AND (port_high <= 65535)))))
 );
 
 ALTER TABLE ONLY public.egress_allowlist FORCE ROW LEVEL SECURITY;
-
---
--- Name: execution_evidence; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.execution_evidence (
-    id bigint NOT NULL,
-    tenant_id uuid NOT NULL,
-    workflow_id text NOT NULL,
-    run_id text,
-    started_at timestamp with time zone NOT NULL,
-    seen_at timestamp with time zone,
-    checked_at timestamp with time zone,
-    unproven boolean DEFAULT false NOT NULL,
-    read_at timestamp with time zone,
-    lost_at timestamp with time zone,
-    next_check_at timestamp with time zone DEFAULT now() NOT NULL,
-    read_token bytea,
-    read_run text,
-    read_pending jsonb,
-    read_last_at timestamp with time zone,
-    closed_at timestamp with time zone,
-    closed_seen_at timestamp with time zone
-);
-
-ALTER TABLE ONLY public.execution_evidence FORCE ROW LEVEL SECURITY;
-
---
--- Name: execution_evidence_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-ALTER TABLE public.execution_evidence ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
-    SEQUENCE NAME public.execution_evidence_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
-);
 
 --
 -- Name: inbound_events; Type: TABLE; Schema: public; Owner: -
@@ -2206,7 +1495,7 @@ CREATE TABLE public.inbound_events (
     CONSTRAINT inbound_events_ended CHECK ((((status)::text = 'pending'::text) = (ended_at IS NULL))),
     CONSTRAINT inbound_events_identity CHECK (((dedupe_key IS NULL) = (content_digest IS NULL))),
     CONSTRAINT inbound_events_size CHECK ((size_bytes = octet_length(sealed))),
-    CONSTRAINT inbound_events_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'matched'::character varying, 'unmatched'::character varying, 'cancelled'::character varying, 'dead'::character varying])::text[])))
+    CONSTRAINT inbound_events_status CHECK (((status)::text = ANY (ARRAY[('pending'::character varying)::text, ('matched'::character varying)::text, ('unmatched'::character varying)::text, ('cancelled'::character varying)::text, ('dead'::character varying)::text])))
 );
 
 ALTER TABLE ONLY public.inbound_events FORCE ROW LEVEL SECURITY;
@@ -2262,40 +1551,10 @@ CREATE TABLE public.memberships (
     role character varying(20) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ck_memberships_role CHECK (((role)::text = ANY ((ARRAY['owner'::character varying, 'admin'::character varying, 'editor'::character varying, 'operator'::character varying, 'viewer'::character varying])::text[])))
+    CONSTRAINT ck_memberships_role CHECK (((role)::text = ANY (ARRAY[('owner'::character varying)::text, ('admin'::character varying)::text, ('editor'::character varying)::text, ('operator'::character varying)::text, ('viewer'::character varying)::text])))
 );
 
 ALTER TABLE ONLY public.memberships FORCE ROW LEVEL SECURITY;
-
---
--- Name: namespace_boundaries; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.namespace_boundaries (
-    id bigint NOT NULL,
-    name text NOT NULL,
-    verified_at timestamp with time zone DEFAULT now() NOT NULL,
-    lost_at timestamp with time zone,
-    namespace text,
-    namespace_id text,
-    server_build text,
-    proof_digest text,
-    attestation text,
-    recorded_by uuid
-);
-
---
--- Name: namespace_boundaries_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-ALTER TABLE public.namespace_boundaries ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
-    SEQUENCE NAME public.namespace_boundaries_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
-);
 
 --
 -- Name: node_type_versions; Type: TABLE; Schema: public; Owner: -
@@ -2311,70 +1570,7 @@ CREATE TABLE public.node_type_versions (
     state character varying(16) DEFAULT 'active'::character varying NOT NULL,
     state_changed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT node_type_versions_state CHECK (((state)::text = ANY ((ARRAY['active'::character varying, 'deprecated'::character varying, 'retired'::character varying])::text[])))
-);
-
---
--- Name: operator_command_holds; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.operator_command_holds (
-    command_id uuid NOT NULL,
-    tenant_id uuid NOT NULL,
-    kind text NOT NULL,
-    item_id uuid NOT NULL,
-    hold_id bigint NOT NULL
-);
-
-ALTER TABLE ONLY public.operator_command_holds FORCE ROW LEVEL SECURITY;
-
---
--- Name: operator_commands; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.operator_commands (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    tenant_id uuid NOT NULL,
-    kind character varying(32) NOT NULL,
-    item_id uuid,
-    reason character varying(32),
-    incident_since timestamp with time zone,
-    actor_id uuid NOT NULL,
-    idempotency_key character varying(100) NOT NULL,
-    evidence character varying(4000) DEFAULT ''::character varying NOT NULL,
-    status character varying(16) DEFAULT 'pending'::character varying NOT NULL,
-    outcome character varying(64),
-    requested_at timestamp with time zone DEFAULT now() NOT NULL,
-    decided_at timestamp with time zone,
-    work_kind text,
-    held_before timestamp with time zone,
-    max_holds integer,
-    CONSTRAINT operator_commands_decided CHECK ((((status)::text = 'pending'::text) = (decided_at IS NULL))),
-    CONSTRAINT operator_commands_fields CHECK (
-CASE kind
-    WHEN 'release_held'::text THEN ((item_id IS NOT NULL) AND (work_kind IS NOT NULL) AND (held_before IS NULL) AND (max_holds IS NULL) AND (reason IS NULL) AND (incident_since IS NULL))
-    WHEN 'release_held_many'::text THEN ((item_id IS NULL) AND (work_kind IS NOT NULL) AND (held_before IS NOT NULL) AND ((max_holds >= 1) AND (max_holds <= 1000)) AND (reason IS NULL) AND (incident_since IS NULL))
-    WHEN 'inspect_unresolved_send'::text THEN ((item_id IS NOT NULL) AND (reason IS NULL) AND (incident_since IS NULL) AND (work_kind IS NULL) AND (held_before IS NULL) AND (max_holds IS NULL))
-    ELSE ((item_id IS NOT NULL) AND (reason IS NOT NULL) AND (incident_since IS NOT NULL) AND (work_kind IS NULL) AND (held_before IS NULL) AND (max_holds IS NULL))
-END),
-    CONSTRAINT operator_commands_kind CHECK (((kind)::text = ANY ((ARRAY['record_lost_run'::character varying, 'record_lost_subrun'::character varying, 'release_lost_slot'::character varying, 'settle_ended'::character varying, 'release_held'::character varying, 'release_held_many'::character varying, 'inspect_unresolved_send'::character varying, 'abandon_start'::character varying])::text[]))),
-    CONSTRAINT operator_commands_reason CHECK (((reason)::text = ANY ((ARRAY['start_after_end'::character varying, 'start_history_missing'::character varying, 'start_unresolved'::character varying, 'run_history_missing'::character varying, 'slot_history_missing'::character varying, 'subrun_history_missing'::character varying, 'start_over_limit'::character varying, 'late_start'::character varying, 'late_start_unmatched'::character varying, 'start_abandoned'::character varying])::text[]))),
-    CONSTRAINT operator_commands_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'applied'::character varying, 'refused'::character varying])::text[]))),
-    CONSTRAINT operator_commands_work_kind CHECK ((work_kind = ANY (ARRAY['dispatch'::text, 'reconcile_starting'::text, 'reconcile_open'::text, 'reconcile_slot'::text, 'cancel'::text, 'match'::text, 'subrun'::text])))
-);
-
-ALTER TABLE ONLY public.operator_commands FORCE ROW LEVEL SECURITY;
-
---
--- Name: operator_confirmations; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.operator_confirmations (
-    command_id uuid NOT NULL,
-    login text NOT NULL,
-    user_id uuid NOT NULL,
-    digest bytea NOT NULL,
-    confirmed_at timestamp with time zone NOT NULL
+    CONSTRAINT node_type_versions_state CHECK (((state)::text = ANY (ARRAY[('active'::character varying)::text, ('deprecated'::character varying)::text, ('retired'::character varying)::text])))
 );
 
 --
@@ -2407,7 +1603,7 @@ CREATE TABLE public.platform_settings (
     CONSTRAINT platform_ingress_headroom CHECK (((ingress_headroom > (0)::double precision) AND (ingress_headroom <= (1)::double precision))),
     CONSTRAINT platform_ingress_queue_wait CHECK ((ingress_queue_wait_s > 0)),
     CONSTRAINT platform_ingress_starts CHECK (((ingress_starts_per_s > (0)::double precision) AND (ingress_starts_per_s < 'Infinity'::double precision))),
-    CONSTRAINT platform_settings_environment CHECK (((environment)::text = ANY ((ARRAY['production'::character varying, 'development'::character varying])::text[]))),
+    CONSTRAINT platform_settings_environment CHECK (((environment)::text = ANY (ARRAY[('production'::character varying)::text, ('development'::character varying)::text]))),
     CONSTRAINT platform_settings_max_concurrent CHECK ((max_concurrent_runs > 0)),
     CONSTRAINT platform_settings_namespace CHECK ((temporal_namespace <> ''::text)),
     CONSTRAINT platform_settings_one_row CHECK ((id = 1))
@@ -2438,10 +1634,10 @@ CREATE TABLE public.plugin_calls (
     CONSTRAINT plugin_calls_claim CHECK ((((state)::text = 'claimed'::text) = ((claim_token IS NOT NULL) AND (lease_until IS NOT NULL)))),
     CONSTRAINT plugin_calls_done CHECK ((((state)::text <> 'done'::text) OR (result_ct IS NOT NULL))),
     CONSTRAINT plugin_calls_failed CHECK ((((state)::text <> 'failed'::text) OR (error IS NOT NULL))),
-    CONSTRAINT plugin_calls_kind CHECK (((kind)::text = ANY ((ARRAY['options'::character varying, 'verify'::character varying])::text[]))),
+    CONSTRAINT plugin_calls_kind CHECK (((kind)::text = ANY (ARRAY[('options'::character varying)::text, ('verify'::character varying)::text]))),
     CONSTRAINT plugin_calls_options CHECK ((((kind)::text = 'options'::text) = ((node_ref IS NOT NULL) AND (field IS NOT NULL)))),
     CONSTRAINT plugin_calls_revision CHECK (((connection_id IS NULL) = ((connection_revision IS NULL) AND (type_hash IS NULL)))),
-    CONSTRAINT plugin_calls_state CHECK (((state)::text = ANY ((ARRAY['pending'::character varying, 'claimed'::character varying, 'done'::character varying, 'failed'::character varying])::text[]))),
+    CONSTRAINT plugin_calls_state CHECK (((state)::text = ANY (ARRAY[('pending'::character varying)::text, ('claimed'::character varying)::text, ('done'::character varying)::text, ('failed'::character varying)::text]))),
     CONSTRAINT plugin_calls_type_hash CHECK (((connection_revision IS NULL) = (type_hash IS NULL))),
     CONSTRAINT plugin_calls_verify CHECK ((((kind)::text = 'verify'::text) = ((connection_type IS NOT NULL) AND (connection_id IS NOT NULL))))
 );
@@ -2499,36 +1695,6 @@ CREATE TABLE public.recovery_codes (
     user_id uuid NOT NULL,
     code_hash text NOT NULL,
     used_at timestamp with time zone
-);
-
---
--- Name: recovery_items; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.recovery_items (
-    tenant_id uuid NOT NULL,
-    reason character varying(32) NOT NULL,
-    item_id uuid NOT NULL,
-    since timestamp with time zone DEFAULT now() NOT NULL,
-    last_seen_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT recovery_items_reason CHECK (((reason)::text = ANY ((ARRAY['start_after_end'::character varying, 'start_history_missing'::character varying, 'start_unresolved'::character varying, 'run_history_missing'::character varying, 'slot_history_missing'::character varying, 'subrun_history_missing'::character varying, 'start_over_limit'::character varying, 'late_start'::character varying, 'late_start_unmatched'::character varying, 'start_abandoned'::character varying])::text[])))
-);
-
-ALTER TABLE ONLY public.recovery_items FORCE ROW LEVEL SECURITY;
-
---
--- Name: recovery_operators; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.recovery_operators (
-    login text NOT NULL,
-    user_id uuid NOT NULL,
-    provisioned_by text NOT NULL,
-    provisioned_at timestamp with time zone NOT NULL,
-    revoked_by text,
-    revoked_at timestamp with time zone,
-    CONSTRAINT recovery_operators_login CHECK ((login ~ '^rcv_[a-z0-9_]{1,59}$'::text)),
-    CONSTRAINT recovery_operators_revoked CHECK (((revoked_by IS NULL) = (revoked_at IS NULL)))
 );
 
 --
@@ -2619,7 +1785,7 @@ CREATE TABLE public.run_inputs (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     pointer text,
     role character varying(16) DEFAULT 'claim'::character varying NOT NULL,
-    CONSTRAINT run_inputs_role CHECK (((((role)::text = 'claim'::text) AND (pointer IS NOT NULL)) OR (((role)::text = ANY ((ARRAY['envelope'::character varying, 'csv'::character varying, 'names'::character varying])::text[])) AND (pointer IS NULL))))
+    CONSTRAINT run_inputs_role CHECK (((((role)::text = 'claim'::text) AND (pointer IS NOT NULL)) OR (((role)::text = ANY (ARRAY[('envelope'::character varying)::text, ('csv'::character varying)::text, ('names'::character varying)::text])) AND (pointer IS NULL))))
 );
 
 ALTER TABLE ONLY public.run_inputs FORCE ROW LEVEL SECURITY;
@@ -2654,8 +1820,6 @@ CREATE TABLE public.run_requests (
     cancel_tried_at timestamp with time zone,
     start_request_id uuid,
     sends integer DEFAULT 0 NOT NULL,
-    unavailable_sends integer DEFAULT 0 NOT NULL,
-    not_permitted_sends integer DEFAULT 0 NOT NULL,
     draft_snapshot_id uuid,
     target_step_id uuid,
     draft_revision integer,
@@ -2663,14 +1827,14 @@ CREATE TABLE public.run_requests (
     rerun_of uuid,
     trigger_id uuid,
     CONSTRAINT run_requests_draft_shape CHECK ((((draft_snapshot_id IS NULL) AND (target_step_id IS NULL) AND (draft_revision IS NULL) AND (admission_checks IS NULL)) OR ((draft_snapshot_id IS NOT NULL) AND ((mode)::text = 'simulate'::text) AND (draft_revision IS NOT NULL)))),
-    CONSTRAINT run_requests_ended CHECK ((((status)::text = ANY ((ARRAY['cancelled'::character varying, 'refused'::character varying, 'dead'::character varying])::text[])) = (ended_at IS NOT NULL))),
+    CONSTRAINT run_requests_ended CHECK ((((status)::text = ANY (ARRAY[('cancelled'::character varying)::text, ('refused'::character varying)::text, ('dead'::character varying)::text])) = (ended_at IS NOT NULL))),
     CONSTRAINT run_requests_envelope_iff_admitted CHECK ((((status)::text = 'refused'::text) = (envelope_id IS NULL))),
     CONSTRAINT run_requests_envelope_role CHECK (((envelope_role)::text = 'envelope'::text)),
     CONSTRAINT run_requests_frozen CHECK (((num_nonnulls(workflow_version_id, draft_snapshot_id) <= 1) AND (((status)::text = 'refused'::text) OR (num_nonnulls(workflow_version_id, draft_snapshot_id) = 1)))),
-    CONSTRAINT run_requests_mode CHECK (((mode)::text = ANY ((ARRAY['live'::character varying, 'simulate'::character varying])::text[]))),
-    CONSTRAINT run_requests_source CHECK (((source)::text = ANY ((ARRAY['manual'::character varying, 'rerun'::character varying, 'schedule'::character varying, 'webhook'::character varying, 'dev'::character varying])::text[]))),
+    CONSTRAINT run_requests_mode CHECK (((mode)::text = ANY (ARRAY[('live'::character varying)::text, ('simulate'::character varying)::text]))),
+    CONSTRAINT run_requests_source CHECK (((source)::text = ANY (ARRAY[('manual'::character varying)::text, ('rerun'::character varying)::text, ('schedule'::character varying)::text, ('webhook'::character varying)::text, ('dev'::character varying)::text]))),
     CONSTRAINT run_requests_starting_since CHECK ((((status)::text <> 'starting'::text) OR (starting_at IS NOT NULL))),
-    CONSTRAINT run_requests_status CHECK (((status)::text = ANY ((ARRAY['queued'::character varying, 'starting'::character varying, 'started'::character varying, 'cancelled'::character varying, 'refused'::character varying, 'dead'::character varying])::text[]))),
+    CONSTRAINT run_requests_status CHECK (((status)::text = ANY (ARRAY[('queued'::character varying)::text, ('starting'::character varying)::text, ('started'::character varying)::text, ('cancelled'::character varying)::text, ('refused'::character varying)::text, ('dead'::character varying)::text]))),
     CONSTRAINT run_requests_values CHECK (((octet_length(digest) = 32) AND (attempts >= 0)))
 );
 
@@ -2746,9 +1910,9 @@ CREATE TABLE public.run_steps (
     outcome character varying(16),
     cel_mode character varying(16),
     effect_preview jsonb,
-    CONSTRAINT run_steps_cel_mode CHECK (((cel_mode)::text = ANY ((ARRAY['local'::character varying, 'activity'::character varying])::text[]))),
-    CONSTRAINT run_steps_outcome CHECK (((outcome)::text = ANY ((ARRAY['applied'::character varying, 'simulated'::character varying, 'outcome_unknown'::character varying])::text[]))),
-    CONSTRAINT run_steps_status CHECK (((status)::text = ANY ((ARRAY['running'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying, 'skipped'::character varying, 'not_started'::character varying])::text[])))
+    CONSTRAINT run_steps_cel_mode CHECK (((cel_mode)::text = ANY (ARRAY[('local'::character varying)::text, ('activity'::character varying)::text]))),
+    CONSTRAINT run_steps_outcome CHECK (((outcome)::text = ANY (ARRAY[('applied'::character varying)::text, ('simulated'::character varying)::text, ('outcome_unknown'::character varying)::text]))),
+    CONSTRAINT run_steps_status CHECK (((status)::text = ANY (ARRAY[('running'::character varying)::text, ('succeeded'::character varying)::text, ('failed'::character varying)::text, ('cancelled'::character varying)::text, ('skipped'::character varying)::text, ('not_started'::character varying)::text])))
 );
 
 ALTER TABLE ONLY public.run_steps FORCE ROW LEVEL SECURITY;
@@ -2783,27 +1947,13 @@ CREATE TABLE public.runs (
     target_step_id uuid,
     CONSTRAINT runs_draft_shape CHECK ((((draft_snapshot_id IS NULL) AND (target_step_id IS NULL)) OR ((draft_snapshot_id IS NOT NULL) AND ((mode)::text = 'simulate'::text)))),
     CONSTRAINT runs_frozen CHECK ((num_nonnulls(workflow_version_id, draft_snapshot_id) = 1)),
-    CONSTRAINT runs_kind CHECK (((kind)::text = ANY ((ARRAY['run'::character varying, 'subflow'::character varying, 'failure_handler'::character varying])::text[]))),
-    CONSTRAINT runs_mode CHECK (((mode)::text = ANY ((ARRAY['live'::character varying, 'simulate'::character varying])::text[]))),
+    CONSTRAINT runs_kind CHECK (((kind)::text = ANY (ARRAY[('run'::character varying)::text, ('subflow'::character varying)::text, ('failure_handler'::character varying)::text]))),
+    CONSTRAINT runs_mode CHECK (((mode)::text = ANY (ARRAY[('live'::character varying)::text, ('simulate'::character varying)::text]))),
     CONSTRAINT runs_parent CHECK ((((kind)::text = 'run'::text) = (parent_run_id IS NULL))),
-    CONSTRAINT runs_status CHECK (((status)::text = ANY ((ARRAY['running'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'cancelled'::character varying, 'deadline_exceeded'::character varying])::text[])))
+    CONSTRAINT runs_status CHECK (((status)::text = ANY (ARRAY[('running'::character varying)::text, ('succeeded'::character varying)::text, ('failed'::character varying)::text, ('cancelled'::character varying)::text, ('deadline_exceeded'::character varying)::text])))
 );
 
 ALTER TABLE ONLY public.runs FORCE ROW LEVEL SECURITY;
-
---
--- Name: schedule_firings; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.schedule_firings (
-    workflow_id text NOT NULL,
-    run_id text NOT NULL,
-    tenant_id uuid NOT NULL,
-    schedule_id uuid NOT NULL,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
-ALTER TABLE ONLY public.schedule_firings FORCE ROW LEVEL SECURITY;
 
 --
 -- Name: schedule_incarnations; Type: TABLE; Schema: public; Owner: -
@@ -2911,7 +2061,7 @@ CREATE TABLE public.schedules (
     names bytea,
     CONSTRAINT schedules_catchup CHECK (((catchup_window_s >= 60) AND (catchup_window_s <= 86400))),
     CONSTRAINT schedules_interval CHECK (((every_s IS NULL) OR (every_s >= 60))),
-    CONSTRAINT schedules_mode CHECK (((mode)::text = ANY ((ARRAY['live'::character varying, 'simulate'::character varying])::text[]))),
+    CONSTRAINT schedules_mode CHECK (((mode)::text = ANY (ARRAY[('live'::character varying)::text, ('simulate'::character varying)::text]))),
     CONSTRAINT schedules_offset CHECK (((offset_s >= 0) AND ((every_s IS NULL) OR (offset_s < every_s)))),
     CONSTRAINT schedules_synced CHECK ((synced_generation <= generation)),
     CONSTRAINT schedules_timing CHECK (((cron IS NULL) <> (every_s IS NULL))),
@@ -2941,24 +2091,6 @@ CREATE TABLE public.sessions (
 );
 
 --
--- Name: start_sends; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.start_sends (
-    request_id uuid NOT NULL,
-    attempt smallint NOT NULL,
-    intent_at timestamp with time zone DEFAULT statement_timestamp() NOT NULL,
-    intent_xid xid8 DEFAULT pg_current_xact_id() NOT NULL,
-    answer text,
-    run_id text,
-    answered_at timestamp with time zone,
-    CONSTRAINT start_sends_answer_check CHECK ((answer = ANY (ARRAY['started'::text, 'already_started'::text, 'collision'::text, 'refused'::text, 'throttled'::text, 'not_permitted'::text, 'check_unavailable'::text]))),
-    CONSTRAINT start_sends_answered CHECK (((answer IS NULL) = (answered_at IS NULL))),
-    CONSTRAINT start_sends_attempt_check CHECK (((attempt >= 1) AND (attempt <= 10))),
-    CONSTRAINT start_sends_run CHECK (((NOT (answer IS DISTINCT FROM 'started'::text)) = (run_id IS NOT NULL)))
-);
-
---
 -- Name: step_outputs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2974,154 +2106,10 @@ CREATE TABLE public.step_outputs (
     step_id uuid,
     iteration_key text,
     attempt integer,
-    CONSTRAINT step_outputs_kind CHECK (((kind)::text = ANY ((ARRAY['output'::character varying, 'cel'::character varying, 'derived'::character varying, 'filter'::character varying, 'spill'::character varying, 'segment'::character varying])::text[])))
+    CONSTRAINT step_outputs_kind CHECK (((kind)::text = ANY (ARRAY[('output'::character varying)::text, ('cel'::character varying)::text, ('derived'::character varying)::text, ('filter'::character varying)::text, ('spill'::character varying)::text, ('segment'::character varying)::text])))
 );
 
 ALTER TABLE ONLY public.step_outputs FORCE ROW LEVEL SECURITY;
-
---
--- Name: target_namespace_registrations; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.target_namespace_registrations (
-    namespace text NOT NULL,
-    registered_at timestamp with time zone NOT NULL,
-    evidence text NOT NULL
-);
-
---
--- Name: target_qualification_intervals; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.target_qualification_intervals (
-    id bigint NOT NULL,
-    namespace text NOT NULL,
-    valid_from timestamp with time zone NOT NULL,
-    valid_to timestamp with time zone NOT NULL,
-    retention_max interval,
-    archival_off boolean,
-    jitter_max interval,
-    clock_skew_max interval,
-    evidence text NOT NULL,
-    CONSTRAINT target_qualification_intervals_span CHECK ((valid_from < valid_to))
-);
-
---
--- Name: target_qualification_intervals_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-ALTER TABLE public.target_qualification_intervals ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
-    SEQUENCE NAME public.target_qualification_intervals_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
-);
-
---
--- Name: tenant_erasure_items; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.tenant_erasure_items (
-    id bigint NOT NULL,
-    tenant_id uuid NOT NULL,
-    step smallint NOT NULL,
-    kind text NOT NULL,
-    workflow_id text NOT NULL,
-    run_id text,
-    source text NOT NULL,
-    state text DEFAULT 'found'::text NOT NULL,
-    attempts integer DEFAULT 0 NOT NULL,
-    failure text,
-    verified_at timestamp with time zone,
-    CONSTRAINT tenant_erasure_items_kind CHECK ((kind = ANY (ARRAY['request'::text, 'schedule'::text, 'run'::text, 'execution'::text]))),
-    CONSTRAINT tenant_erasure_items_state CHECK ((state = ANY (ARRAY['found'::text, 'requested'::text, 'verified'::text, 'absent'::text])))
-);
-
-ALTER TABLE ONLY public.tenant_erasure_items FORCE ROW LEVEL SECURITY;
-
---
--- Name: tenant_erasure_items_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-ALTER TABLE public.tenant_erasure_items ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
-    SEQUENCE NAME public.tenant_erasure_items_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
-);
-
---
--- Name: tenant_erasure_known; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.tenant_erasure_known (
-    id bigint NOT NULL,
-    tenant_id uuid NOT NULL,
-    kind text NOT NULL,
-    workflow_id text NOT NULL,
-    run_id text,
-    provenance text,
-    closed_at timestamp with time zone,
-    closed_seen_at timestamp with time zone,
-    qualified_at timestamp with time zone,
-    CONSTRAINT tenant_erasure_known_kind CHECK ((kind = ANY (ARRAY['schedule'::text, 'execution'::text]))),
-    CONSTRAINT tenant_erasure_known_provenance CHECK ((provenance = ANY (ARRAY['gone'::text, 'run_not_found'::text, 'absent'::text, 'retained_out'::text, 'never_created'::text, 'legacy'::text]))),
-    CONSTRAINT tenant_erasure_known_provenance_kind CHECK (((kind = 'execution'::text) = (provenance IS NOT NULL)))
-);
-
-ALTER TABLE ONLY public.tenant_erasure_known FORCE ROW LEVEL SECURITY;
-
---
--- Name: tenant_erasure_known_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-ALTER TABLE public.tenant_erasure_known ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
-    SEQUENCE NAME public.tenant_erasure_known_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
-);
-
---
--- Name: tenant_erasures; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.tenant_erasures (
-    tenant_id uuid NOT NULL,
-    requested_by uuid NOT NULL,
-    requested_at timestamp with time zone DEFAULT now() NOT NULL,
-    step smallint DEFAULT '20'::smallint NOT NULL,
-    step_at timestamp with time zone DEFAULT now() NOT NULL,
-    stopped_at timestamp with time zone,
-    stopped_by uuid,
-    attempts integer DEFAULT 0 NOT NULL,
-    failure text,
-    failed_at timestamp with time zone,
-    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
-    fenced_at timestamp with time zone,
-    paused_at timestamp with time zone,
-    latest_close timestamp with time zone,
-    check_after timestamp with time zone,
-    boundary text,
-    counts jsonb DEFAULT '{}'::jsonb NOT NULL,
-    completed_at timestamp with time zone,
-    reopened_at timestamp with time zone,
-    incidents integer DEFAULT 0 NOT NULL,
-    verified_close timestamp with time zone,
-    absence_unresolved integer DEFAULT 0 NOT NULL,
-    qualification text,
-    legacy_completed_at timestamp with time zone,
-    CONSTRAINT tenant_erasures_qualification CHECK ((qualification = 'legacy_completion_unproven'::text)),
-    CONSTRAINT tenant_erasures_step CHECK ((step = ANY (ARRAY[20, 31, 32, 33, 40, 50, 60, 70, 80, 90, 100])))
-);
-
-ALTER TABLE ONLY public.tenant_erasures FORCE ROW LEVEL SECURITY;
 
 --
 -- Name: tenant_event_counters; Type: TABLE; Schema: public; Owner: -
@@ -3204,9 +2192,7 @@ CREATE TABLE public.tenants (
     slug character varying(63) NOT NULL,
     require_passkey boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    status character varying(16) DEFAULT 'active'::character varying NOT NULL,
-    CONSTRAINT tenants_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'erasing'::character varying, 'erased'::character varying])::text[])))
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 ALTER TABLE ONLY public.tenants FORCE ROW LEVEL SECURITY;
@@ -3238,30 +2224,6 @@ CREATE TABLE public.trigger_bindings (
 );
 
 ALTER TABLE ONLY public.trigger_bindings FORCE ROW LEVEL SECURITY;
-
---
--- Name: unresolved_sends; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.unresolved_sends (
-    request_id uuid NOT NULL,
-    tenant_id uuid NOT NULL,
-    workflow_id text NOT NULL,
-    start_request_id uuid,
-    legacy_unknown boolean DEFAULT false NOT NULL,
-    state text NOT NULL,
-    identified_run_id text,
-    first_at timestamp with time zone DEFAULT statement_timestamp() NOT NULL,
-    changed_at timestamp with time zone DEFAULT statement_timestamp() NOT NULL,
-    late_start text,
-    late_start_at timestamp with time zone,
-    CONSTRAINT unresolved_sends_identified CHECK (((state <> ALL (ARRAY['identified'::text, 'deleted_open'::text])) OR (identified_run_id IS NOT NULL))),
-    CONSTRAINT unresolved_sends_identity CHECK (((start_request_id IS NOT NULL) OR legacy_unknown)),
-    CONSTRAINT unresolved_sends_late_start CHECK ((late_start = ANY (ARRAY['matched'::text, 'unmatched'::text]))),
-    CONSTRAINT unresolved_sends_late_start_at CHECK (((late_start IS NULL) = (late_start_at IS NULL))),
-    CONSTRAINT unresolved_sends_legacy CHECK (((NOT legacy_unknown) OR (state <> 'pending'::text))),
-    CONSTRAINT unresolved_sends_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'unresolved'::text, 'identified'::text, 'deleted_open'::text])))
-);
 
 --
 -- Name: user_mfa; Type: TABLE; Schema: public; Owner: -
@@ -3364,7 +2326,7 @@ CREATE TABLE public.webhook_endpoints (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     trigger_key text,
-    CONSTRAINT webhook_endpoints_auth_kind CHECK (((auth_kind)::text = ANY ((ARRAY['bearer'::character varying, 'hmac'::character varying])::text[]))),
+    CONSTRAINT webhook_endpoints_auth_kind CHECK (((auth_kind)::text = ANY (ARRAY[('bearer'::character varying)::text, ('hmac'::character varying)::text]))),
     CONSTRAINT webhook_endpoints_bearer CHECK ((((auth_kind)::text = 'bearer'::text) = (bearer_digest IS NOT NULL))),
     CONSTRAINT webhook_endpoints_body_limit CHECK (((body_limit >= 1) AND (body_limit <= 5242880))),
     CONSTRAINT webhook_endpoints_bursts CHECK (((event_burst >= 500) AND (byte_burst >= GREATEST(((5 * (body_limit)::bigint) + 64000), (5242880)::bigint)))),
@@ -3372,7 +2334,7 @@ CREATE TABLE public.webhook_endpoints (
     CONSTRAINT webhook_endpoints_hmac CHECK ((((auth_kind)::text = 'hmac'::text) = ((hmac_secret IS NOT NULL) AND (signature_header IS NOT NULL) AND (timestamp_header IS NOT NULL)))),
     CONSTRAINT webhook_endpoints_id_header CHECK ((((id_source)::text = 'header'::text) = (id_header IS NOT NULL))),
     CONSTRAINT webhook_endpoints_id_pointer CHECK ((((id_source)::text = 'pointer'::text) = (id_pointer IS NOT NULL))),
-    CONSTRAINT webhook_endpoints_id_source CHECK (((id_source)::text = ANY ((ARRAY['pointer'::character varying, 'header'::character varying, 'none'::character varying])::text[]))),
+    CONSTRAINT webhook_endpoints_id_source CHECK (((id_source)::text = ANY (ARRAY[('pointer'::character varying)::text, ('header'::character varying)::text, ('none'::character varying)::text]))),
     CONSTRAINT webhook_endpoints_rates CHECK (((request_per_s > (0)::double precision) AND (event_per_s > (0)::double precision) AND (byte_per_s > (0)::double precision) AND (request_burst >= 1))),
     CONSTRAINT webhook_endpoints_tolerance CHECK (((tolerance_s >= 60) AND (tolerance_s <= 900)))
 );
@@ -3391,24 +2353,11 @@ CREATE TABLE public.work_failures (
     last_error character varying(100) NOT NULL,
     due_at timestamp with time zone NOT NULL,
     held_at timestamp with time zone,
-    hold_id bigint,
     CONSTRAINT work_failures_errors CHECK ((errors > 0)),
-    CONSTRAINT work_failures_held_token CHECK (((held_at IS NULL) = (hold_id IS NULL))),
-    CONSTRAINT work_failures_kind CHECK (((kind)::text = ANY ((ARRAY['dispatch'::character varying, 'reconcile_starting'::character varying, 'reconcile_open'::character varying, 'reconcile_slot'::character varying, 'cancel'::character varying, 'match'::character varying, 'subrun'::character varying])::text[])))
+    CONSTRAINT work_failures_kind CHECK (((kind)::text = ANY (ARRAY[('dispatch'::character varying)::text, ('reconcile_starting'::character varying)::text, ('reconcile_open'::character varying)::text, ('reconcile_slot'::character varying)::text, ('cancel'::character varying)::text, ('match'::character varying)::text, ('subrun'::character varying)::text])))
 );
 
 ALTER TABLE ONLY public.work_failures FORCE ROW LEVEL SECURITY;
-
---
--- Name: work_hold_ids; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.work_hold_ids
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
 
 --
 -- Name: worker_instances; Type: TABLE; Schema: public; Owner: -
@@ -3651,13 +2600,6 @@ ALTER TABLE ONLY public.egress_allowlist
     ADD CONSTRAINT egress_allowlist_pkey PRIMARY KEY (id);
 
 --
--- Name: execution_evidence execution_evidence_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.execution_evidence
-    ADD CONSTRAINT execution_evidence_pkey PRIMARY KEY (id);
-
---
 -- Name: inbound_events inbound_events_dedupe; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3700,53 +2642,11 @@ ALTER TABLE ONLY public.memberships
     ADD CONSTRAINT memberships_tenant_id_user_id_key UNIQUE (tenant_id, user_id);
 
 --
--- Name: namespace_boundaries namespace_boundaries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.namespace_boundaries
-    ADD CONSTRAINT namespace_boundaries_pkey PRIMARY KEY (id);
-
---
 -- Name: node_type_versions node_type_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.node_type_versions
     ADD CONSTRAINT node_type_versions_pkey PRIMARY KEY (type, version);
-
---
--- Name: operator_command_holds operator_command_holds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.operator_command_holds
-    ADD CONSTRAINT operator_command_holds_pkey PRIMARY KEY (command_id, tenant_id, item_id, kind);
-
---
--- Name: operator_commands operator_commands_idempotency; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.operator_commands
-    ADD CONSTRAINT operator_commands_idempotency UNIQUE (tenant_id, actor_id, idempotency_key);
-
---
--- Name: operator_commands operator_commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.operator_commands
-    ADD CONSTRAINT operator_commands_pkey PRIMARY KEY (id);
-
---
--- Name: operator_commands operator_commands_tenant_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.operator_commands
-    ADD CONSTRAINT operator_commands_tenant_key UNIQUE (tenant_id, id);
-
---
--- Name: operator_confirmations operator_confirmations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.operator_confirmations
-    ADD CONSTRAINT operator_confirmations_pkey PRIMARY KEY (command_id);
 
 --
 -- Name: platform_keys platform_keys_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3803,20 +2703,6 @@ ALTER TABLE ONLY public.rate_scope_keys
 
 ALTER TABLE ONLY public.recovery_codes
     ADD CONSTRAINT recovery_codes_pkey PRIMARY KEY (id);
-
---
--- Name: recovery_items recovery_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.recovery_items
-    ADD CONSTRAINT recovery_items_pkey PRIMARY KEY (tenant_id, item_id, reason);
-
---
--- Name: recovery_operators recovery_operators_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.recovery_operators
-    ADD CONSTRAINT recovery_operators_pkey PRIMARY KEY (login);
 
 --
 -- Name: retention_sweep_tenants retention_sweep_tenants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3910,13 +2796,6 @@ ALTER TABLE ONLY public.runs
     ADD CONSTRAINT runs_tenant UNIQUE (id, tenant_id);
 
 --
--- Name: schedule_firings schedule_firings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.schedule_firings
-    ADD CONSTRAINT schedule_firings_pkey PRIMARY KEY (workflow_id, run_id);
-
---
 -- Name: schedule_incarnations schedule_incarnations_number; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3973,53 +2852,11 @@ ALTER TABLE ONLY public.sessions
     ADD CONSTRAINT sessions_token_hash_key UNIQUE (token_hash);
 
 --
--- Name: start_sends start_sends_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.start_sends
-    ADD CONSTRAINT start_sends_pkey PRIMARY KEY (request_id, attempt);
-
---
 -- Name: step_outputs step_outputs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.step_outputs
     ADD CONSTRAINT step_outputs_pkey PRIMARY KEY (id);
-
---
--- Name: target_namespace_registrations target_namespace_registrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.target_namespace_registrations
-    ADD CONSTRAINT target_namespace_registrations_pkey PRIMARY KEY (namespace);
-
---
--- Name: target_qualification_intervals target_qualification_intervals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.target_qualification_intervals
-    ADD CONSTRAINT target_qualification_intervals_pkey PRIMARY KEY (id);
-
---
--- Name: tenant_erasure_items tenant_erasure_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tenant_erasure_items
-    ADD CONSTRAINT tenant_erasure_items_pkey PRIMARY KEY (id);
-
---
--- Name: tenant_erasure_known tenant_erasure_known_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tenant_erasure_known
-    ADD CONSTRAINT tenant_erasure_known_pkey PRIMARY KEY (id);
-
---
--- Name: tenant_erasures tenant_erasures_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tenant_erasures
-    ADD CONSTRAINT tenant_erasures_pkey PRIMARY KEY (tenant_id);
 
 --
 -- Name: tenant_event_counters tenant_event_counters_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4083,13 +2920,6 @@ ALTER TABLE ONLY public.trigger_bindings
 
 ALTER TABLE ONLY public.trigger_bindings
     ADD CONSTRAINT trigger_bindings_pkey PRIMARY KEY (id);
-
---
--- Name: unresolved_sends unresolved_sends_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.unresolved_sends
-    ADD CONSTRAINT unresolved_sends_pkey PRIMARY KEY (request_id);
 
 --
 -- Name: user_mfa user_mfa_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4204,30 +3034,6 @@ ALTER TABLE ONLY public.workflows
     ADD CONSTRAINT workflows_tenant_id_name_key UNIQUE (tenant_id, name);
 
 --
--- Name: execution_evidence_due; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX execution_evidence_due ON public.execution_evidence USING btree (next_check_at) WHERE (lost_at IS NULL);
-
---
--- Name: execution_evidence_root; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX execution_evidence_root ON public.execution_evidence USING btree (workflow_id) WHERE (run_id IS NULL);
-
---
--- Name: execution_evidence_run; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX execution_evidence_run ON public.execution_evidence USING btree (workflow_id, run_id) WHERE (run_id IS NOT NULL);
-
---
--- Name: execution_evidence_tenant; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX execution_evidence_tenant ON public.execution_evidence USING btree (tenant_id, started_at);
-
---
 -- Name: inbound_events_pending; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4312,16 +3118,10 @@ CREATE INDEX ix_workflow_versions_closure_cel_profiles ON public.workflow_versio
 CREATE INDEX ix_workflow_versions_closure_node_refs ON public.workflow_versions USING gin (closure_node_refs);
 
 --
--- Name: operator_commands_pending; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX operator_commands_pending ON public.operator_commands USING btree (tenant_id, kind, item_id) WHERE ((status)::text = 'pending'::text);
-
---
 -- Name: plugin_calls_due; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX plugin_calls_due ON public.plugin_calls USING btree (created_at) WHERE ((state)::text = ANY ((ARRAY['pending'::character varying, 'claimed'::character varying])::text[]));
+CREATE INDEX plugin_calls_due ON public.plugin_calls USING btree (created_at) WHERE ((state)::text = ANY (ARRAY[('pending'::character varying)::text, ('claimed'::character varying)::text]));
 
 --
 -- Name: run_inputs_one_csv; Type: INDEX; Schema: public; Owner: -
@@ -4432,18 +3232,6 @@ CREATE INDEX runs_workflow_last ON public.runs USING btree (workflow_id, mode, q
 CREATE INDEX runs_workflow_last_published ON public.runs USING btree (workflow_id, mode, queued_at DESC, id DESC) WHERE (((kind)::text = 'run'::text) AND (draft_snapshot_id IS NULL));
 
 --
--- Name: schedule_firings_recorded; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX schedule_firings_recorded ON public.schedule_firings USING btree (recorded_at);
-
---
--- Name: schedule_firings_tenant; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX schedule_firings_tenant ON public.schedule_firings USING btree (tenant_id, schedule_id);
-
---
 -- Name: schedule_incarnations_misses_due; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4474,36 +3262,6 @@ CREATE INDEX schedules_unsynced_visited ON public.schedules USING btree (sync_vi
 CREATE INDEX schedules_workflow ON public.schedules USING btree (tenant_id, workflow_id);
 
 --
--- Name: target_qualification_intervals_namespace; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX target_qualification_intervals_namespace ON public.target_qualification_intervals USING btree (namespace, valid_from);
-
---
--- Name: tenant_erasure_items_one; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX tenant_erasure_items_one ON public.tenant_erasure_items USING btree (tenant_id, step, workflow_id, COALESCE(run_id, ''::text));
-
---
--- Name: tenant_erasure_items_open; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX tenant_erasure_items_open ON public.tenant_erasure_items USING btree (tenant_id, step, id) WHERE (state <> 'verified'::text);
-
---
--- Name: tenant_erasure_known_one; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX tenant_erasure_known_one ON public.tenant_erasure_known USING btree (tenant_id, kind, workflow_id, COALESCE(run_id, ''::text));
-
---
--- Name: unresolved_sends_tenant; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX unresolved_sends_tenant ON public.unresolved_sends USING btree (tenant_id);
-
---
 -- Name: ux_data_keys_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4528,58 +3286,10 @@ CREATE TRIGGER audit_no_truncate BEFORE TRUNCATE ON public.audit_log FOR EACH ST
 CREATE TRIGGER audit_no_update BEFORE DELETE OR UPDATE ON public.audit_log FOR EACH ROW EXECUTE FUNCTION public.audit_reject();
 
 --
--- Name: claim_grants claim_grants_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER claim_grants_fence BEFORE INSERT ON public.claim_grants FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: connections connections_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER connections_fence BEFORE INSERT ON public.connections FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: csv_mappings csv_mappings_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER csv_mappings_fence BEFORE INSERT ON public.csv_mappings FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: csv_uploads csv_uploads_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER csv_uploads_fence BEFORE INSERT ON public.csv_uploads FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: data_keys data_keys_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER data_keys_fence BEFORE INSERT ON public.data_keys FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: draft_snapshots draft_snapshots_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER draft_snapshots_fence BEFORE INSERT ON public.draft_snapshots FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
 -- Name: draft_snapshots draft_snapshots_immutable; Type: TRIGGER; Schema: public; Owner: -
 --
 
 CREATE TRIGGER draft_snapshots_immutable BEFORE UPDATE ON public.draft_snapshots FOR EACH ROW EXECUTE FUNCTION public.draft_snapshots_immutable();
-
---
--- Name: egress_allowlist egress_allowlist_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER egress_allowlist_fence BEFORE INSERT ON public.egress_allowlist FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: execution_evidence execution_evidence_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER execution_evidence_fence BEFORE INSERT ON public.execution_evidence FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
 
 --
 -- Name: inbound_events inbound_events_credit_deleted; Type: TRIGGER; Schema: public; Owner: -
@@ -4594,40 +3304,10 @@ CREATE CONSTRAINT TRIGGER inbound_events_credit_deleted AFTER DELETE ON public.i
 CREATE CONSTRAINT TRIGGER inbound_events_credit_settled AFTER UPDATE OF status ON public.inbound_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((old.status)::text = 'pending'::text) AND ((new.status)::text <> 'pending'::text))) EXECUTE FUNCTION public.ingress_event_settled();
 
 --
--- Name: inbound_events inbound_events_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER inbound_events_fence BEFORE INSERT ON public.inbound_events FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
 -- Name: ingress_budget ingress_budget_bounded; Type: TRIGGER; Schema: public; Owner: -
 --
 
 CREATE CONSTRAINT TRIGGER ingress_budget_bounded AFTER UPDATE OF outstanding ON public.ingress_budget DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((new.outstanding > old.outstanding)) EXECUTE FUNCTION public.ingress_budget_bounded();
-
---
--- Name: ingress_outstanding ingress_outstanding_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER ingress_outstanding_fence BEFORE INSERT ON public.ingress_outstanding FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: memberships memberships_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER memberships_fence BEFORE INSERT ON public.memberships FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: operator_command_holds operator_command_holds_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER operator_command_holds_fence BEFORE INSERT ON public.operator_command_holds FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: operator_commands operator_commands_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER operator_commands_fence BEFORE INSERT ON public.operator_commands FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
 
 --
 -- Name: platform_settings platform_settings_recorded_once; Type: TRIGGER; Schema: public; Owner: -
@@ -4636,100 +3316,22 @@ CREATE TRIGGER operator_commands_fence BEFORE INSERT ON public.operator_commands
 CREATE TRIGGER platform_settings_recorded_once BEFORE DELETE OR UPDATE ON public.platform_settings FOR EACH ROW EXECUTE FUNCTION public.platform_settings_recorded_once();
 
 --
--- Name: plugin_calls plugin_calls_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER plugin_calls_fence BEFORE INSERT ON public.plugin_calls FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: rate_buckets rate_buckets_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER rate_buckets_fence BEFORE INSERT ON public.rate_buckets FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: rate_scope_keys rate_scope_keys_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER rate_scope_keys_fence BEFORE INSERT ON public.rate_scope_keys FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: recovery_items recovery_items_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER recovery_items_fence BEFORE INSERT ON public.recovery_items FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: run_inputs run_inputs_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER run_inputs_fence BEFORE INSERT ON public.run_inputs FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
 -- Name: run_requests run_requests_credit_deleted; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE CONSTRAINT TRIGGER run_requests_credit_deleted AFTER DELETE ON public.run_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((old.source)::text = 'webhook'::text) AND ((old.status)::text = ANY ((ARRAY['queued'::character varying, 'starting'::character varying])::text[])))) EXECUTE FUNCTION public.ingress_request_settled();
+CREATE CONSTRAINT TRIGGER run_requests_credit_deleted AFTER DELETE ON public.run_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((old.source)::text = 'webhook'::text) AND ((old.status)::text = ANY (ARRAY[('queued'::character varying)::text, ('starting'::character varying)::text])))) EXECUTE FUNCTION public.ingress_request_settled();
 
 --
 -- Name: run_requests run_requests_credit_queued; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE CONSTRAINT TRIGGER run_requests_credit_queued AFTER INSERT ON public.run_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((new.source)::text = 'webhook'::text) AND ((new.status)::text = ANY ((ARRAY['queued'::character varying, 'starting'::character varying])::text[])))) EXECUTE FUNCTION public.ingress_request_queued();
+CREATE CONSTRAINT TRIGGER run_requests_credit_queued AFTER INSERT ON public.run_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((new.source)::text = 'webhook'::text) AND ((new.status)::text = ANY (ARRAY[('queued'::character varying)::text, ('starting'::character varying)::text])))) EXECUTE FUNCTION public.ingress_request_queued();
 
 --
 -- Name: run_requests run_requests_credit_settled; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE CONSTRAINT TRIGGER run_requests_credit_settled AFTER UPDATE OF status ON public.run_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((old.source)::text = 'webhook'::text) AND ((old.status)::text = ANY ((ARRAY['queued'::character varying, 'starting'::character varying])::text[])) AND ((new.status)::text <> ALL ((ARRAY['queued'::character varying, 'starting'::character varying])::text[])))) EXECUTE FUNCTION public.ingress_request_settled();
-
---
--- Name: run_requests run_requests_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER run_requests_fence BEFORE INSERT ON public.run_requests FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: run_requests run_requests_send_recorded; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE CONSTRAINT TRIGGER run_requests_send_recorded AFTER UPDATE ON public.run_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((new.status)::text = 'starting'::text) AND (((old.status)::text IS DISTINCT FROM (new.status)::text) OR (old.sends IS DISTINCT FROM new.sends)))) EXECUTE FUNCTION public.run_requests_send_recorded();
-
---
--- Name: run_secret_index run_secret_index_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER run_secret_index_fence BEFORE INSERT ON public.run_secret_index FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: run_slots run_slots_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER run_slots_fence BEFORE INSERT ON public.run_slots FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: run_step_connections run_step_connections_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER run_step_connections_fence BEFORE INSERT ON public.run_step_connections FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: run_steps run_steps_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER run_steps_fence BEFORE INSERT ON public.run_steps FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: runs runs_evidence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER runs_evidence AFTER INSERT ON public.runs FOR EACH ROW WHEN ((new.parent_run_id IS NULL)) EXECUTE FUNCTION public.runs_evidence();
-
---
--- Name: runs runs_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER runs_fence BEFORE INSERT ON public.runs FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
+CREATE CONSTRAINT TRIGGER run_requests_credit_settled AFTER UPDATE OF status ON public.run_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((old.source)::text = 'webhook'::text) AND ((old.status)::text = ANY (ARRAY[('queued'::character varying)::text, ('starting'::character varying)::text])) AND ((new.status)::text <> ALL (ARRAY[('queued'::character varying)::text, ('starting'::character varying)::text])))) EXECUTE FUNCTION public.ingress_request_settled();
 
 --
 -- Name: runs runs_root; Type: TRIGGER; Schema: public; Owner: -
@@ -4744,40 +3346,10 @@ CREATE TRIGGER runs_root BEFORE INSERT ON public.runs FOR EACH ROW EXECUTE FUNCT
 CREATE TRIGGER runs_tree BEFORE UPDATE OF root_run_id, parent_run_id ON public.runs FOR EACH ROW EXECUTE FUNCTION public.runs_tree_fixed();
 
 --
--- Name: schedule_firings schedule_firings_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER schedule_firings_fence BEFORE INSERT ON public.schedule_firings FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: schedule_incarnations schedule_incarnations_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER schedule_incarnations_fence BEFORE INSERT ON public.schedule_incarnations FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: schedule_intervals schedule_intervals_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER schedule_intervals_fence BEFORE INSERT ON public.schedule_intervals FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: schedules schedules_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER schedules_fence BEFORE INSERT ON public.schedules FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
 -- Name: schedules schedules_inventoried; Type: TRIGGER; Schema: public; Owner: -
 --
 
 CREATE TRIGGER schedules_inventoried AFTER INSERT ON public.schedules FOR EACH ROW EXECUTE FUNCTION public.schedule_inventoried();
-
---
--- Name: step_outputs step_outputs_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER step_outputs_fence BEFORE INSERT ON public.step_outputs FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
 
 --
 -- Name: tenant_event_counters tenant_event_counters_credit_gone; Type: TRIGGER; Schema: public; Owner: -
@@ -4786,70 +3358,10 @@ CREATE TRIGGER step_outputs_fence BEFORE INSERT ON public.step_outputs FOR EACH 
 CREATE CONSTRAINT TRIGGER tenant_event_counters_credit_gone AFTER DELETE ON public.tenant_event_counters DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.ingress_tenant_gone();
 
 --
--- Name: tenant_event_counters tenant_event_counters_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER tenant_event_counters_fence BEFORE INSERT ON public.tenant_event_counters FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: tenant_event_keys tenant_event_keys_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER tenant_event_keys_fence BEFORE INSERT ON public.tenant_event_keys FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: tenant_retention tenant_retention_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER tenant_retention_fence BEFORE INSERT ON public.tenant_retention FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: tenant_run_limits tenant_run_limits_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER tenant_run_limits_fence BEFORE INSERT ON public.tenant_run_limits FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: trigger_bindings trigger_bindings_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER trigger_bindings_fence BEFORE INSERT ON public.trigger_bindings FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: webhook_endpoints webhook_endpoints_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER webhook_endpoints_fence BEFORE INSERT ON public.webhook_endpoints FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: work_failures work_failures_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER work_failures_fence BEFORE INSERT ON public.work_failures FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
--- Name: work_failures work_failures_hold_id; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER work_failures_hold_id BEFORE INSERT OR UPDATE ON public.work_failures FOR EACH ROW EXECUTE FUNCTION public.work_failures_hold_id();
-
---
--- Name: workflow_versions workflow_versions_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER workflow_versions_fence BEFORE INSERT ON public.workflow_versions FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
-
---
 -- Name: workflow_versions workflow_versions_immutable; Type: TRIGGER; Schema: public; Owner: -
 --
 
 CREATE TRIGGER workflow_versions_immutable BEFORE DELETE OR UPDATE ON public.workflow_versions FOR EACH ROW EXECUTE FUNCTION public.workflow_versions_immutable();
-
---
--- Name: workflows workflows_fence; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER workflows_fence BEFORE INSERT ON public.workflows FOR EACH ROW EXECUTE FUNCTION public.tenant_insert_fence();
 
 --
 -- Name: claim_grants claim_grants_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -4950,13 +3462,6 @@ ALTER TABLE ONLY public.egress_allowlist
     ADD CONSTRAINT egress_allowlist_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 --
--- Name: execution_evidence execution_evidence_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.execution_evidence
-    ADD CONSTRAINT execution_evidence_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
---
 -- Name: inbound_events inbound_events_endpoint; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4983,34 +3488,6 @@ ALTER TABLE ONLY public.memberships
 
 ALTER TABLE ONLY public.node_type_versions
     ADD CONSTRAINT node_type_versions_plugin_fkey FOREIGN KEY (plugin) REFERENCES public.plugin_manifests(name);
-
---
--- Name: operator_command_holds operator_command_holds_command; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.operator_command_holds
-    ADD CONSTRAINT operator_command_holds_command FOREIGN KEY (tenant_id, command_id) REFERENCES public.operator_commands(tenant_id, id) ON DELETE CASCADE;
-
---
--- Name: operator_command_holds operator_command_holds_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.operator_command_holds
-    ADD CONSTRAINT operator_command_holds_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
-
---
--- Name: operator_commands operator_commands_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.operator_commands
-    ADD CONSTRAINT operator_commands_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
-
---
--- Name: operator_confirmations operator_confirmations_command_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.operator_confirmations
-    ADD CONSTRAINT operator_confirmations_command_id_fkey FOREIGN KEY (command_id) REFERENCES public.operator_commands(id) ON DELETE CASCADE;
 
 --
 -- Name: plugin_calls plugin_calls_tenant_id_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -5046,13 +3523,6 @@ ALTER TABLE ONLY public.rate_scope_keys
 
 ALTER TABLE ONLY public.recovery_codes
     ADD CONSTRAINT recovery_codes_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
-
---
--- Name: recovery_items recovery_items_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.recovery_items
-    ADD CONSTRAINT recovery_items_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 --
 -- Name: retention_sweep_tenants retention_sweep_tenants_sweep_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -5181,13 +3651,6 @@ ALTER TABLE ONLY public.runs
     ADD CONSTRAINT runs_version_fk FOREIGN KEY (workflow_version_id, workflow_id, tenant_id) REFERENCES public.workflow_versions(id, workflow_id, tenant_id);
 
 --
--- Name: schedule_firings schedule_firings_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.schedule_firings
-    ADD CONSTRAINT schedule_firings_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
---
 -- Name: schedule_incarnations schedule_incarnations_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5230,39 +3693,11 @@ ALTER TABLE ONLY public.sessions
     ADD CONSTRAINT sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 --
--- Name: start_sends start_sends_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.start_sends
-    ADD CONSTRAINT start_sends_request_id_fkey FOREIGN KEY (request_id) REFERENCES public.unresolved_sends(request_id) ON DELETE CASCADE;
-
---
 -- Name: step_outputs step_outputs_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.step_outputs
     ADD CONSTRAINT step_outputs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
---
--- Name: tenant_erasure_items tenant_erasure_items_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tenant_erasure_items
-    ADD CONSTRAINT tenant_erasure_items_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenant_erasures(tenant_id);
-
---
--- Name: tenant_erasure_known tenant_erasure_known_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tenant_erasure_known
-    ADD CONSTRAINT tenant_erasure_known_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenant_erasures(tenant_id);
-
---
--- Name: tenant_erasures tenant_erasures_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tenant_erasures
-    ADD CONSTRAINT tenant_erasures_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 --
 -- Name: tenant_event_counters tenant_event_counters_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -5459,12 +3894,6 @@ CREATE POLICY claim_grants_scope ON public.claim_grants USING ((tenant_id = publ
 ALTER TABLE public.connections ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: connections connections_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY connections_erasure_delete ON public.connections AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
 -- Name: connections connections_scope; Type: POLICY; Schema: public; Owner: -
 --
 
@@ -5475,18 +3904,6 @@ CREATE POLICY connections_scope ON public.connections USING ((tenant_id = public
 --
 
 ALTER TABLE public.csv_mappings ENABLE ROW LEVEL SECURITY;
-
---
--- Name: csv_mappings csv_mappings_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY csv_mappings_erasure ON public.csv_mappings TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: csv_mappings csv_mappings_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY csv_mappings_erasure_delete ON public.csv_mappings AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
 
 --
 -- Name: csv_mappings csv_mappings_key_admin; Type: POLICY; Schema: public; Owner: -
@@ -5531,12 +3948,6 @@ CREATE POLICY csv_uploads_scope ON public.csv_uploads TO dewpoint_api USING ((te
 ALTER TABLE public.data_keys ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: data_keys data_keys_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY data_keys_erasure_delete ON public.data_keys AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 70));
-
---
 -- Name: data_keys data_keys_key_admin; Type: POLICY; Schema: public; Owner: -
 --
 
@@ -5579,58 +3990,16 @@ ALTER TABLE public.egress_allowlist ENABLE ROW LEVEL SECURITY;
 CREATE POLICY egress_allowlist_admin ON public.egress_allowlist TO dewpoint_admin USING (true) WITH CHECK (true);
 
 --
--- Name: egress_allowlist egress_allowlist_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY egress_allowlist_erasure ON public.egress_allowlist TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: egress_allowlist egress_allowlist_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY egress_allowlist_erasure_delete ON public.egress_allowlist AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
 -- Name: egress_allowlist egress_allowlist_scope; Type: POLICY; Schema: public; Owner: -
 --
 
 CREATE POLICY egress_allowlist_scope ON public.egress_allowlist FOR SELECT TO dewpoint_api, dewpoint_worker USING (((tenant_id IS NULL) OR (tenant_id = public.app_tenant_id())));
 
 --
--- Name: execution_evidence; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.execution_evidence ENABLE ROW LEVEL SECURITY;
-
---
--- Name: execution_evidence execution_evidence_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY execution_evidence_erasure ON public.execution_evidence TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: execution_evidence execution_evidence_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY execution_evidence_erasure_delete ON public.execution_evidence AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
--- Name: execution_evidence execution_evidence_scope; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY execution_evidence_scope ON public.execution_evidence TO dewpoint_api, dewpoint_dispatch, dewpoint_admin USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: inbound_events; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
 ALTER TABLE public.inbound_events ENABLE ROW LEVEL SECURITY;
-
---
--- Name: inbound_events inbound_events_erasure_update; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY inbound_events_erasure_update ON public.inbound_events AS RESTRICTIVE FOR UPDATE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 40));
 
 --
 -- Name: inbound_events inbound_events_key_admin; Type: POLICY; Schema: public; Owner: -
@@ -5663,58 +4032,16 @@ ALTER TABLE public.ingress_outstanding ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.memberships ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: memberships memberships_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY memberships_erasure_delete ON public.memberships AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
 -- Name: memberships memberships_scope; Type: POLICY; Schema: public; Owner: -
 --
 
 CREATE POLICY memberships_scope ON public.memberships USING (((tenant_id = public.app_tenant_id()) OR (user_id = public.app_user_id()))) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
--- Name: operator_command_holds; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.operator_command_holds ENABLE ROW LEVEL SECURITY;
-
---
--- Name: operator_command_holds operator_command_holds_scope; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY operator_command_holds_scope ON public.operator_command_holds TO dewpoint_dispatch, dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: operator_commands; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.operator_commands ENABLE ROW LEVEL SECURITY;
-
---
--- Name: operator_commands operator_commands_scope; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY operator_commands_scope ON public.operator_commands TO dewpoint_api, dewpoint_dispatch, dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: plugin_calls; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
 ALTER TABLE public.plugin_calls ENABLE ROW LEVEL SECURITY;
-
---
--- Name: plugin_calls plugin_calls_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY plugin_calls_erasure ON public.plugin_calls TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: plugin_calls plugin_calls_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY plugin_calls_erasure_delete ON public.plugin_calls AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
 
 --
 -- Name: plugin_calls plugin_calls_key_admin; Type: POLICY; Schema: public; Owner: -
@@ -5735,18 +4062,6 @@ CREATE POLICY plugin_calls_scope ON public.plugin_calls TO dewpoint_api, dewpoin
 ALTER TABLE public.rate_buckets ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: rate_buckets rate_buckets_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY rate_buckets_erasure ON public.rate_buckets TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: rate_buckets rate_buckets_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY rate_buckets_erasure_delete ON public.rate_buckets AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
 -- Name: rate_buckets rate_buckets_scope; Type: POLICY; Schema: public; Owner: -
 --
 
@@ -5757,18 +4072,6 @@ CREATE POLICY rate_buckets_scope ON public.rate_buckets TO dewpoint_api, dewpoin
 --
 
 ALTER TABLE public.rate_scope_keys ENABLE ROW LEVEL SECURITY;
-
---
--- Name: rate_scope_keys rate_scope_keys_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY rate_scope_keys_erasure ON public.rate_scope_keys TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: rate_scope_keys rate_scope_keys_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY rate_scope_keys_erasure_delete ON public.rate_scope_keys AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
 
 --
 -- Name: rate_scope_keys rate_scope_keys_key_admin; Type: POLICY; Schema: public; Owner: -
@@ -5783,28 +4086,10 @@ CREATE POLICY rate_scope_keys_key_admin ON public.rate_scope_keys TO dewpoint_ad
 CREATE POLICY rate_scope_keys_scope ON public.rate_scope_keys TO dewpoint_api, dewpoint_worker USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
--- Name: recovery_items; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.recovery_items ENABLE ROW LEVEL SECURITY;
-
---
--- Name: recovery_items recovery_items_scope; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY recovery_items_scope ON public.recovery_items TO dewpoint_api, dewpoint_dispatch, dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: retention_sweep_tenants; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
 ALTER TABLE public.retention_sweep_tenants ENABLE ROW LEVEL SECURITY;
-
---
--- Name: retention_sweep_tenants retention_sweep_tenants_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY retention_sweep_tenants_erasure_delete ON public.retention_sweep_tenants AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
 
 --
 -- Name: retention_sweep_tenants retention_sweep_tenants_scope; Type: POLICY; Schema: public; Owner: -
@@ -5829,12 +4114,6 @@ CREATE POLICY run_inputs_scope ON public.run_inputs USING ((tenant_id = public.a
 --
 
 ALTER TABLE public.run_requests ENABLE ROW LEVEL SECURITY;
-
---
--- Name: run_requests run_requests_erasure_update; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY run_requests_erasure_update ON public.run_requests AS RESTRICTIVE FOR UPDATE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 40));
 
 --
 -- Name: run_requests run_requests_platform_cancel; Type: POLICY; Schema: public; Owner: -
@@ -5877,18 +4156,6 @@ CREATE POLICY run_secret_index_scope ON public.run_secret_index USING ((tenant_i
 --
 
 ALTER TABLE public.run_slots ENABLE ROW LEVEL SECURITY;
-
---
--- Name: run_slots run_slots_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY run_slots_erasure ON public.run_slots TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: run_slots run_slots_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY run_slots_erasure_delete ON public.run_slots AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
 
 --
 -- Name: run_slots run_slots_scope; Type: POLICY; Schema: public; Owner: -
@@ -5939,34 +4206,16 @@ CREATE POLICY runs_platform_read ON public.runs FOR SELECT TO dewpoint_admin USI
 CREATE POLICY runs_scope ON public.runs USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
--- Name: schedule_firings; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.schedule_firings ENABLE ROW LEVEL SECURITY;
-
---
--- Name: schedule_firings schedule_firings_scope; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY schedule_firings_scope ON public.schedule_firings TO dewpoint_dispatch, dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: schedule_incarnations; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
 ALTER TABLE public.schedule_incarnations ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: schedule_incarnations schedule_incarnations_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY schedule_incarnations_erasure_delete ON public.schedule_incarnations AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
 -- Name: schedule_incarnations schedule_incarnations_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY schedule_incarnations_scope ON public.schedule_incarnations TO dewpoint_api, dewpoint_dispatch, dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY schedule_incarnations_scope ON public.schedule_incarnations TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: schedule_intervals; Type: ROW SECURITY; Schema: public; Owner: -
@@ -5975,16 +4224,10 @@ CREATE POLICY schedule_incarnations_scope ON public.schedule_incarnations TO dew
 ALTER TABLE public.schedule_intervals ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: schedule_intervals schedule_intervals_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY schedule_intervals_erasure_delete ON public.schedule_intervals AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
 -- Name: schedule_intervals schedule_intervals_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY schedule_intervals_scope ON public.schedule_intervals TO dewpoint_api, dewpoint_dispatch, dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY schedule_intervals_scope ON public.schedule_intervals TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: schedules; Type: ROW SECURITY; Schema: public; Owner: -
@@ -6023,52 +4266,10 @@ ALTER TABLE public.step_outputs ENABLE ROW LEVEL SECURITY;
 CREATE POLICY step_outputs_scope ON public.step_outputs USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
--- Name: tenant_erasure_items; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.tenant_erasure_items ENABLE ROW LEVEL SECURITY;
-
---
--- Name: tenant_erasure_items tenant_erasure_items_scope; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_erasure_items_scope ON public.tenant_erasure_items TO dewpoint_api, dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: tenant_erasure_known; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.tenant_erasure_known ENABLE ROW LEVEL SECURITY;
-
---
--- Name: tenant_erasure_known tenant_erasure_known_scope; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_erasure_known_scope ON public.tenant_erasure_known TO dewpoint_api, dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: tenant_erasures; Type: ROW SECURITY; Schema: public; Owner: -
---
-
-ALTER TABLE public.tenant_erasures ENABLE ROW LEVEL SECURITY;
-
---
--- Name: tenant_erasures tenant_erasures_scope; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_erasures_scope ON public.tenant_erasures TO dewpoint_api, dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: tenant_event_counters; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
 ALTER TABLE public.tenant_event_counters ENABLE ROW LEVEL SECURITY;
-
---
--- Name: tenant_event_counters tenant_event_counters_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_event_counters_erasure_delete ON public.tenant_event_counters AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
 
 --
 -- Name: tenant_event_counters tenant_event_counters_retention; Type: POLICY; Schema: public; Owner: -
@@ -6089,18 +4290,6 @@ CREATE POLICY tenant_event_counters_scope ON public.tenant_event_counters TO dew
 ALTER TABLE public.tenant_event_keys ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: tenant_event_keys tenant_event_keys_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_event_keys_erasure ON public.tenant_event_keys TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: tenant_event_keys tenant_event_keys_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_event_keys_erasure_delete ON public.tenant_event_keys AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 70));
-
---
 -- Name: tenant_event_keys tenant_event_keys_key_admin; Type: POLICY; Schema: public; Owner: -
 --
 
@@ -6110,19 +4299,13 @@ CREATE POLICY tenant_event_keys_key_admin ON public.tenant_event_keys TO dewpoin
 -- Name: tenant_event_keys tenant_event_keys_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY tenant_event_keys_scope ON public.tenant_event_keys TO dewpoint_api, dewpoint_dispatch, dewpoint_admin USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY tenant_event_keys_scope ON public.tenant_event_keys TO dewpoint_admin, dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: tenant_retention; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
 ALTER TABLE public.tenant_retention ENABLE ROW LEVEL SECURITY;
-
---
--- Name: tenant_retention tenant_retention_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_retention_erasure_delete ON public.tenant_retention AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
 
 --
 -- Name: tenant_retention tenant_retention_retention; Type: POLICY; Schema: public; Owner: -
@@ -6143,18 +4326,6 @@ CREATE POLICY tenant_retention_scope ON public.tenant_retention TO dewpoint_api,
 ALTER TABLE public.tenant_run_limits ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: tenant_run_limits tenant_run_limits_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_run_limits_erasure ON public.tenant_run_limits TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: tenant_run_limits tenant_run_limits_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_run_limits_erasure_delete ON public.tenant_run_limits AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
 -- Name: tenant_run_limits tenant_run_limits_scope; Type: POLICY; Schema: public; Owner: -
 --
 
@@ -6165,18 +4336,6 @@ CREATE POLICY tenant_run_limits_scope ON public.tenant_run_limits TO dewpoint_ap
 --
 
 ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY;
-
---
--- Name: tenants tenants_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenants_erasure ON public.tenants FOR UPDATE TO dewpoint_retention USING ((id = public.app_tenant_id()));
-
---
--- Name: tenants tenants_erasure_update; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenants_erasure_update ON public.tenants AS RESTRICTIVE FOR UPDATE TO dewpoint_retention USING (public.erasure_reached(id, 80));
 
 --
 -- Name: tenants tenants_key_admin; Type: POLICY; Schema: public; Owner: -
@@ -6205,18 +4364,6 @@ CREATE POLICY tenants_scope ON public.tenants USING (((id = public.app_tenant_id
 ALTER TABLE public.trigger_bindings ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: trigger_bindings trigger_bindings_erasure; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY trigger_bindings_erasure ON public.trigger_bindings TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
--- Name: trigger_bindings trigger_bindings_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY trigger_bindings_erasure_delete ON public.trigger_bindings AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
 -- Name: trigger_bindings trigger_bindings_scope; Type: POLICY; Schema: public; Owner: -
 --
 
@@ -6227,12 +4374,6 @@ CREATE POLICY trigger_bindings_scope ON public.trigger_bindings TO dewpoint_api,
 --
 
 ALTER TABLE public.webhook_endpoints ENABLE ROW LEVEL SECURITY;
-
---
--- Name: webhook_endpoints webhook_endpoints_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY webhook_endpoints_erasure_delete ON public.webhook_endpoints AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
 
 --
 -- Name: webhook_endpoints webhook_endpoints_key_admin; Type: POLICY; Schema: public; Owner: -
@@ -6271,12 +4412,6 @@ CREATE POLICY work_failures_scope ON public.work_failures TO dewpoint_dispatch, 
 ALTER TABLE public.workflow_versions ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: workflow_versions workflow_versions_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY workflow_versions_erasure_delete ON public.workflow_versions AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
 -- Name: workflow_versions workflow_versions_platform_read; Type: POLICY; Schema: public; Owner: -
 --
 
@@ -6293,18 +4428,6 @@ CREATE POLICY workflow_versions_scope ON public.workflow_versions USING ((tenant
 --
 
 ALTER TABLE public.workflows ENABLE ROW LEVEL SECURITY;
-
---
--- Name: workflows workflows_erasure_delete; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY workflows_erasure_delete ON public.workflows AS RESTRICTIVE FOR DELETE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
-
---
--- Name: workflows workflows_erasure_update; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY workflows_erasure_update ON public.workflows AS RESTRICTIVE FOR UPDATE TO dewpoint_retention USING (public.erasure_reached(tenant_id, 80));
 
 --
 -- Name: workflows workflows_platform_read; Type: POLICY; Schema: public; Owner: -
@@ -6330,25 +4453,12 @@ GRANT USAGE ON SCHEMA public TO dewpoint_worker;
 GRANT USAGE ON SCHEMA public TO dewpoint_admin;
 GRANT USAGE ON SCHEMA public TO dewpoint_auditor;
 GRANT USAGE ON SCHEMA public TO dewpoint_retention;
-GRANT USAGE ON SCHEMA public TO dewpoint_start_check;
-
---
--- Name: SCHEMA recovery; Type: ACL; Schema: -; Owner: -
---
-
-GRANT USAGE ON SCHEMA recovery TO dewpoint_recovery;
 
 --
 -- Name: LANGUAGE plpgsql; Type: ACL; Schema: -; Owner: -
 --
 
 REVOKE ALL ON LANGUAGE plpgsql FROM PUBLIC;
-
---
--- Name: FUNCTION admin_session(token text); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.admin_session(token text) FROM PUBLIC;
 
 --
 -- Name: FUNCTION app_tenant_id(); Type: ACL; Schema: public; Owner: -
@@ -6522,57 +4632,6 @@ GRANT ALL ON FUNCTION public.end_unstarted_run(run uuid) TO dewpoint_admin;
 GRANT ALL ON FUNCTION public.end_unstarted_run(run uuid) TO dewpoint_retention;
 
 --
--- Name: FUNCTION erasure_proven(tenant uuid); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.erasure_proven(tenant uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.erasure_proven(tenant uuid) TO dewpoint_retention;
-GRANT ALL ON FUNCTION public.erasure_proven(tenant uuid) TO dewpoint_api;
-
---
--- Name: FUNCTION erasure_reached(tenant uuid, stage integer); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.erasure_reached(tenant uuid, stage integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.erasure_reached(tenant uuid, stage integer) TO dewpoint_retention;
-
---
--- Name: FUNCTION erasure_unresolved(tenant uuid); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.erasure_unresolved(tenant uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.erasure_unresolved(tenant uuid) TO dewpoint_retention;
-GRANT ALL ON FUNCTION public.erasure_unresolved(tenant uuid) TO dewpoint_api;
-
---
--- Name: FUNCTION erasures_completed(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.erasures_completed() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.erasures_completed() TO dewpoint_retention;
-
---
--- Name: FUNCTION erasures_due(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.erasures_due() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.erasures_due() TO dewpoint_retention;
-
---
--- Name: FUNCTION erasures_rechecked(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.erasures_rechecked() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.erasures_rechecked() TO dewpoint_retention;
-
---
--- Name: FUNCTION erasures_unfinished(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.erasures_unfinished() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.erasures_unfinished() TO dewpoint_retention;
-
---
 -- Name: FUNCTION event_candidates(max_events integer); Type: ACL; Schema: public; Owner: -
 --
 
@@ -6585,13 +4644,6 @@ GRANT ALL ON FUNCTION public.event_candidates(max_events integer) TO dewpoint_di
 
 REVOKE ALL ON FUNCTION public.event_candidates(max_events integer, busy_endpoints uuid[], busy_tenants uuid[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.event_candidates(max_events integer, busy_endpoints uuid[], busy_tenants uuid[]) TO dewpoint_dispatch;
-
---
--- Name: FUNCTION execution_evidence_due(max_rows integer); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.execution_evidence_due(max_rows integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.execution_evidence_due(max_rows integer) TO dewpoint_dispatch;
 
 --
 -- Name: FUNCTION gen_random_bytes(integer); Type: ACL; Schema: public; Owner: -
@@ -6719,52 +4771,11 @@ REVOKE ALL ON FUNCTION public.ingress_started() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.ingress_tenant_gone() FROM PUBLIC;
 
 --
--- Name: FUNCTION namespace_boundaries_listed(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.namespace_boundaries_listed() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.namespace_boundaries_listed() TO dewpoint_api;
-
---
--- Name: FUNCTION operator_command_canonical(command_id uuid); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.operator_command_canonical(command_id uuid) FROM PUBLIC;
-
---
--- Name: FUNCTION operator_command_digest(command_id uuid); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.operator_command_digest(command_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.operator_command_digest(command_id uuid) TO dewpoint_dispatch;
-
---
--- Name: FUNCTION operator_command_holds_shown(command_id uuid); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.operator_command_holds_shown(command_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.operator_command_holds_shown(command_id uuid) TO dewpoint_api;
-
---
--- Name: FUNCTION operator_command_holds_snapshot(command_id uuid); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.operator_command_holds_snapshot(command_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.operator_command_holds_snapshot(command_id uuid) TO dewpoint_api;
-
---
 -- Name: FUNCTION orphan_subruns(grace interval, max_rows integer); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.orphan_subruns(grace interval, max_rows integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.orphan_subruns(grace interval, max_rows integer) TO dewpoint_dispatch;
-
---
--- Name: FUNCTION pending_commands(max_rows integer); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.pending_commands(max_rows integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.pending_commands(max_rows integer) TO dewpoint_dispatch;
 
 --
 -- Name: FUNCTION pgp_armor_headers(text, OUT key text, OUT value text); Type: ACL; Schema: public; Owner: -
@@ -6887,13 +4898,6 @@ REVOKE ALL ON FUNCTION public.pgp_sym_encrypt_bytea(bytea, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.pgp_sym_encrypt_bytea(bytea, text, text) FROM PUBLIC;
 
 --
--- Name: FUNCTION platform_admin_active(actor uuid); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.platform_admin_active(actor uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.platform_admin_active(actor uuid) TO dewpoint_dispatch;
-
---
 -- Name: FUNCTION platform_settings_recorded_once(); Type: ACL; Schema: public; Owner: -
 --
 
@@ -6928,32 +4932,11 @@ REVOKE ALL ON FUNCTION public.record_inbound_events(p_endpoint uuid, p_refusal t
 GRANT ALL ON FUNCTION public.record_inbound_events(p_endpoint uuid, p_refusal text, p_bytes_read bigint, p_ids uuid[], p_sealed bytea[], p_key_versions integer[], p_dedupe bytea[], p_digests bytea[]) TO dewpoint_ingress;
 
 --
--- Name: FUNCTION record_namespace_boundary(p_name text, p_namespace text, p_namespace_id text, p_server_build text, p_proof_digest text, p_attestation text, p_actor uuid); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.record_namespace_boundary(p_name text, p_namespace text, p_namespace_id text, p_server_build text, p_proof_digest text, p_attestation text, p_actor uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.record_namespace_boundary(p_name text, p_namespace text, p_namespace_id text, p_server_build text, p_proof_digest text, p_attestation text, p_actor uuid) TO dewpoint_api;
-
---
 -- Name: FUNCTION recount_candidates(max_tenants integer); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.recount_candidates(max_tenants integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.recount_candidates(max_tenants integer) TO dewpoint_dispatch;
-
---
--- Name: FUNCTION recovery_items_clear(names text[], tenants uuid[], items uuid[]); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.recovery_items_clear(names text[], tenants uuid[], items uuid[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.recovery_items_clear(names text[], tenants uuid[], items uuid[]) TO dewpoint_dispatch;
-
---
--- Name: FUNCTION recovery_items_listed(max_rows integer); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.recovery_items_listed(max_rows integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.recovery_items_listed(max_rows integer) TO dewpoint_api;
 
 --
 -- Name: FUNCTION resolve_webhook_endpoint(p_endpoint uuid); Type: ACL; Schema: public; Owner: -
@@ -6975,18 +4958,6 @@ GRANT ALL ON FUNCTION public.retention_sweep_summary(p_sweep bigint, OUT tenants
 
 REVOKE ALL ON FUNCTION public.retention_sweep_unaudited(p_sweep bigint) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.retention_sweep_unaudited(p_sweep bigint) TO dewpoint_retention;
-
---
--- Name: FUNCTION run_requests_send_recorded(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.run_requests_send_recorded() FROM PUBLIC;
-
---
--- Name: FUNCTION runs_evidence(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.runs_evidence() FROM PUBLIC;
 
 --
 -- Name: FUNCTION runs_set_root(); Type: ACL; Schema: public; Owner: -
@@ -7049,13 +5020,6 @@ REVOKE ALL ON FUNCTION public.set_ingress_capacity(patch jsonb) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.set_ingress_capacity(patch jsonb) TO dewpoint_api;
 
 --
--- Name: FUNCTION start_permitted(p_workflow_id text, p_request_id text); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.start_permitted(p_workflow_id text, p_request_id text) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.start_permitted(p_workflow_id text, p_request_id text) TO dewpoint_start_check;
-
---
 -- Name: FUNCTION stray_incarnations(max_rows integer); Type: ACL; Schema: public; Owner: -
 --
 
@@ -7063,63 +5027,11 @@ REVOKE ALL ON FUNCTION public.stray_incarnations(max_rows integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.stray_incarnations(max_rows integer) TO dewpoint_dispatch;
 
 --
--- Name: FUNCTION tenant_insert_fence(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.tenant_insert_fence() FROM PUBLIC;
-
---
--- Name: FUNCTION tenant_status(tenant uuid); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.tenant_status(tenant uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.tenant_status(tenant uuid) TO dewpoint_api;
-GRANT ALL ON FUNCTION public.tenant_status(tenant uuid) TO dewpoint_dispatch;
-GRANT ALL ON FUNCTION public.tenant_status(tenant uuid) TO dewpoint_worker;
-GRANT ALL ON FUNCTION public.tenant_status(tenant uuid) TO dewpoint_admin;
-GRANT ALL ON FUNCTION public.tenant_status(tenant uuid) TO dewpoint_ingress;
-GRANT ALL ON FUNCTION public.tenant_status(tenant uuid) TO dewpoint_retention;
-
---
--- Name: FUNCTION unresolved_sends_counts(token text); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.unresolved_sends_counts(token text) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.unresolved_sends_counts(token text) TO dewpoint_api;
-
---
 -- Name: FUNCTION work_failures_clear(names text[], tenants uuid[], items uuid[]); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.work_failures_clear(names text[], tenants uuid[], items uuid[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.work_failures_clear(names text[], tenants uuid[], items uuid[]) TO dewpoint_dispatch;
-
---
--- Name: FUNCTION work_failures_held(max_rows integer); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.work_failures_held(max_rows integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.work_failures_held(max_rows integer) TO dewpoint_api;
-
---
--- Name: FUNCTION work_failures_held_count(held_kind text, held_before timestamp with time zone); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.work_failures_held_count(held_kind text, held_before timestamp with time zone) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.work_failures_held_count(held_kind text, held_before timestamp with time zone) TO dewpoint_api;
-
---
--- Name: FUNCTION work_failures_hold_id(); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.work_failures_hold_id() FROM PUBLIC;
-
---
--- Name: FUNCTION work_failures_release_exact(command_id uuid); Type: ACL; Schema: public; Owner: -
---
-
-REVOKE ALL ON FUNCTION public.work_failures_release_exact(command_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.work_failures_release_exact(command_id uuid) TO dewpoint_dispatch;
 
 --
 -- Name: FUNCTION work_settled_clear(max_rows integer); Type: ACL; Schema: public; Owner: -
@@ -7133,27 +5045,6 @@ GRANT ALL ON FUNCTION public.work_settled_clear(max_rows integer) TO dewpoint_di
 --
 
 REVOKE ALL ON FUNCTION public.workflow_versions_immutable() FROM PUBLIC;
-
---
--- Name: FUNCTION operator_command_confirm(command_id uuid, digest bytea); Type: ACL; Schema: recovery; Owner: -
---
-
-REVOKE ALL ON FUNCTION recovery.operator_command_confirm(command_id uuid, digest bytea) FROM PUBLIC;
-GRANT ALL ON FUNCTION recovery.operator_command_confirm(command_id uuid, digest bytea) TO dewpoint_recovery;
-
---
--- Name: FUNCTION operator_command_show(command_id uuid); Type: ACL; Schema: recovery; Owner: -
---
-
-REVOKE ALL ON FUNCTION recovery.operator_command_show(command_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION recovery.operator_command_show(command_id uuid) TO dewpoint_recovery;
-
---
--- Name: FUNCTION unresolved_send_reveal(command_id uuid); Type: ACL; Schema: recovery; Owner: -
---
-
-REVOKE ALL ON FUNCTION recovery.unresolved_send_reveal(command_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION recovery.unresolved_send_reveal(command_id uuid) TO dewpoint_recovery;
 
 --
 -- Name: TABLE audit_anchors; Type: ACL; Schema: public; Owner: -
@@ -7213,19 +5104,6 @@ GRANT SELECT,DELETE ON TABLE public.claim_grants TO dewpoint_retention;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.connections TO dewpoint_api;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.connections TO dewpoint_admin;
 GRANT SELECT ON TABLE public.connections TO dewpoint_worker;
-GRANT DELETE ON TABLE public.connections TO dewpoint_retention;
-
---
--- Name: COLUMN connections.id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(id) ON TABLE public.connections TO dewpoint_retention;
-
---
--- Name: COLUMN connections.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.connections TO dewpoint_retention;
 
 --
 -- Name: TABLE csv_mappings; Type: ACL; Schema: public; Owner: -
@@ -7233,19 +5111,6 @@ GRANT SELECT(tenant_id) ON TABLE public.connections TO dewpoint_retention;
 
 GRANT SELECT,INSERT,UPDATE ON TABLE public.csv_mappings TO dewpoint_api;
 GRANT SELECT ON TABLE public.csv_mappings TO dewpoint_admin;
-GRANT DELETE ON TABLE public.csv_mappings TO dewpoint_retention;
-
---
--- Name: COLUMN csv_mappings.workflow_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(workflow_id) ON TABLE public.csv_mappings TO dewpoint_retention;
-
---
--- Name: COLUMN csv_mappings.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.csv_mappings TO dewpoint_retention;
 
 --
 -- Name: COLUMN csv_mappings.mapping; Type: ACL; Schema: public; Owner: -
@@ -7295,25 +5160,6 @@ GRANT SELECT,INSERT,UPDATE ON TABLE public.data_keys TO dewpoint_api;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.data_keys TO dewpoint_worker;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.data_keys TO dewpoint_admin;
 GRANT SELECT ON TABLE public.data_keys TO dewpoint_dispatch;
-GRANT DELETE ON TABLE public.data_keys TO dewpoint_retention;
-
---
--- Name: COLUMN data_keys.id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(id) ON TABLE public.data_keys TO dewpoint_retention;
-
---
--- Name: COLUMN data_keys.version; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(version) ON TABLE public.data_keys TO dewpoint_retention;
-
---
--- Name: COLUMN data_keys.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.data_keys TO dewpoint_retention;
 
 --
 -- Name: TABLE dispatcher_reports; Type: ACL; Schema: public; Owner: -
@@ -7339,58 +5185,6 @@ GRANT SELECT,DELETE ON TABLE public.draft_snapshots TO dewpoint_retention;
 GRANT SELECT ON TABLE public.egress_allowlist TO dewpoint_api;
 GRANT SELECT ON TABLE public.egress_allowlist TO dewpoint_worker;
 GRANT SELECT,INSERT,DELETE ON TABLE public.egress_allowlist TO dewpoint_admin;
-GRANT DELETE ON TABLE public.egress_allowlist TO dewpoint_retention;
-
---
--- Name: COLUMN egress_allowlist.id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(id) ON TABLE public.egress_allowlist TO dewpoint_retention;
-
---
--- Name: COLUMN egress_allowlist.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.egress_allowlist TO dewpoint_retention;
-
---
--- Name: TABLE execution_evidence; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.execution_evidence TO dewpoint_dispatch;
-GRANT SELECT,DELETE ON TABLE public.execution_evidence TO dewpoint_admin;
-GRANT SELECT,DELETE ON TABLE public.execution_evidence TO dewpoint_api;
-GRANT SELECT,DELETE ON TABLE public.execution_evidence TO dewpoint_retention;
-
---
--- Name: COLUMN execution_evidence.seen_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(seen_at) ON TABLE public.execution_evidence TO dewpoint_admin;
-
---
--- Name: COLUMN execution_evidence.checked_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(checked_at) ON TABLE public.execution_evidence TO dewpoint_admin;
-
---
--- Name: COLUMN execution_evidence.unproven; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(unproven) ON TABLE public.execution_evidence TO dewpoint_api;
-
---
--- Name: COLUMN execution_evidence.lost_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(lost_at) ON TABLE public.execution_evidence TO dewpoint_admin;
-
---
--- Name: SEQUENCE execution_evidence_id_seq; Type: ACL; Schema: public; Owner: -
---
-
-GRANT USAGE ON SEQUENCE public.execution_evidence_id_seq TO dewpoint_dispatch;
 
 --
 -- Name: TABLE inbound_events; Type: ACL; Schema: public; Owner: -
@@ -7449,7 +5243,6 @@ GRANT SELECT(size_bytes) ON TABLE public.inbound_events TO dewpoint_api;
 
 GRANT UPDATE(status) ON TABLE public.inbound_events TO dewpoint_dispatch;
 GRANT SELECT(status),UPDATE(status) ON TABLE public.inbound_events TO dewpoint_api;
-GRANT UPDATE(status) ON TABLE public.inbound_events TO dewpoint_retention;
 
 --
 -- Name: COLUMN inbound_events.reason; Type: ACL; Schema: public; Owner: -
@@ -7457,7 +5250,6 @@ GRANT UPDATE(status) ON TABLE public.inbound_events TO dewpoint_retention;
 
 GRANT UPDATE(reason) ON TABLE public.inbound_events TO dewpoint_dispatch;
 GRANT SELECT(reason),UPDATE(reason) ON TABLE public.inbound_events TO dewpoint_api;
-GRANT UPDATE(reason) ON TABLE public.inbound_events TO dewpoint_retention;
 
 --
 -- Name: COLUMN inbound_events.attempts; Type: ACL; Schema: public; Owner: -
@@ -7492,7 +5284,6 @@ GRANT SELECT(received_at) ON TABLE public.inbound_events TO dewpoint_api;
 
 GRANT UPDATE(ended_at) ON TABLE public.inbound_events TO dewpoint_dispatch;
 GRANT SELECT(ended_at),UPDATE(ended_at) ON TABLE public.inbound_events TO dewpoint_api;
-GRANT UPDATE(ended_at) ON TABLE public.inbound_events TO dewpoint_retention;
 
 --
 -- Name: COLUMN inbound_events.credit; Type: ACL; Schema: public; Owner: -
@@ -7515,38 +5306,6 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.memberships TO dewpoint_api;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.memberships TO dewpoint_admin;
 GRANT SELECT ON TABLE public.memberships TO dewpoint_worker;
 GRANT SELECT ON TABLE public.memberships TO dewpoint_dispatch;
-GRANT DELETE ON TABLE public.memberships TO dewpoint_retention;
-
---
--- Name: COLUMN memberships.id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(id) ON TABLE public.memberships TO dewpoint_retention;
-
---
--- Name: COLUMN memberships.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.memberships TO dewpoint_retention;
-
---
--- Name: COLUMN memberships.user_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(user_id) ON TABLE public.memberships TO dewpoint_retention;
-
---
--- Name: TABLE namespace_boundaries; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.namespace_boundaries TO dewpoint_admin;
-GRANT SELECT ON TABLE public.namespace_boundaries TO dewpoint_retention;
-
---
--- Name: COLUMN namespace_boundaries.lost_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(lost_at) ON TABLE public.namespace_boundaries TO dewpoint_admin;
 
 --
 -- Name: TABLE node_type_versions; Type: ACL; Schema: public; Owner: -
@@ -7556,121 +5315,6 @@ GRANT SELECT ON TABLE public.node_type_versions TO dewpoint_api;
 GRANT SELECT ON TABLE public.node_type_versions TO dewpoint_worker;
 GRANT SELECT ON TABLE public.node_type_versions TO dewpoint_dispatch;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.node_type_versions TO dewpoint_admin;
-
---
--- Name: TABLE operator_commands; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.operator_commands TO dewpoint_dispatch;
-GRANT DELETE ON TABLE public.operator_commands TO dewpoint_retention;
-
---
--- Name: COLUMN operator_commands.id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(id) ON TABLE public.operator_commands TO dewpoint_api;
-GRANT SELECT(id) ON TABLE public.operator_commands TO dewpoint_retention;
-
---
--- Name: COLUMN operator_commands.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id),INSERT(tenant_id) ON TABLE public.operator_commands TO dewpoint_api;
-GRANT SELECT(tenant_id) ON TABLE public.operator_commands TO dewpoint_retention;
-
---
--- Name: COLUMN operator_commands.kind; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(kind),INSERT(kind) ON TABLE public.operator_commands TO dewpoint_api;
-
---
--- Name: COLUMN operator_commands.item_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(item_id),INSERT(item_id) ON TABLE public.operator_commands TO dewpoint_api;
-GRANT SELECT(item_id) ON TABLE public.operator_commands TO dewpoint_retention;
-
---
--- Name: COLUMN operator_commands.reason; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(reason),INSERT(reason) ON TABLE public.operator_commands TO dewpoint_api;
-
---
--- Name: COLUMN operator_commands.incident_since; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(incident_since),INSERT(incident_since) ON TABLE public.operator_commands TO dewpoint_api;
-
---
--- Name: COLUMN operator_commands.actor_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(actor_id),INSERT(actor_id) ON TABLE public.operator_commands TO dewpoint_api;
-
---
--- Name: COLUMN operator_commands.idempotency_key; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(idempotency_key),INSERT(idempotency_key) ON TABLE public.operator_commands TO dewpoint_api;
-
---
--- Name: COLUMN operator_commands.evidence; Type: ACL; Schema: public; Owner: -
---
-
-GRANT INSERT(evidence) ON TABLE public.operator_commands TO dewpoint_api;
-
---
--- Name: COLUMN operator_commands.status; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(status) ON TABLE public.operator_commands TO dewpoint_api;
-GRANT UPDATE(status) ON TABLE public.operator_commands TO dewpoint_dispatch;
-
---
--- Name: COLUMN operator_commands.outcome; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(outcome) ON TABLE public.operator_commands TO dewpoint_api;
-GRANT UPDATE(outcome) ON TABLE public.operator_commands TO dewpoint_dispatch;
-
---
--- Name: COLUMN operator_commands.requested_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(requested_at) ON TABLE public.operator_commands TO dewpoint_api;
-
---
--- Name: COLUMN operator_commands.decided_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(decided_at) ON TABLE public.operator_commands TO dewpoint_api;
-GRANT UPDATE(decided_at) ON TABLE public.operator_commands TO dewpoint_dispatch;
-
---
--- Name: COLUMN operator_commands.work_kind; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(work_kind),INSERT(work_kind) ON TABLE public.operator_commands TO dewpoint_api;
-
---
--- Name: COLUMN operator_commands.held_before; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(held_before),INSERT(held_before) ON TABLE public.operator_commands TO dewpoint_api;
-
---
--- Name: COLUMN operator_commands.max_holds; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(max_holds),INSERT(max_holds) ON TABLE public.operator_commands TO dewpoint_api;
-
---
--- Name: TABLE operator_confirmations; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.operator_confirmations TO dewpoint_dispatch;
 
 --
 -- Name: TABLE platform_keys; Type: ACL; Schema: public; Owner: -
@@ -7696,19 +5340,6 @@ GRANT SELECT ON TABLE public.platform_settings TO dewpoint_retention;
 GRANT SELECT,INSERT,DELETE ON TABLE public.plugin_calls TO dewpoint_api;
 GRANT SELECT ON TABLE public.plugin_calls TO dewpoint_worker;
 GRANT SELECT ON TABLE public.plugin_calls TO dewpoint_admin;
-GRANT DELETE ON TABLE public.plugin_calls TO dewpoint_retention;
-
---
--- Name: COLUMN plugin_calls.id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(id) ON TABLE public.plugin_calls TO dewpoint_retention;
-
---
--- Name: COLUMN plugin_calls.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.plugin_calls TO dewpoint_retention;
 
 --
 -- Name: COLUMN plugin_calls.state; Type: ACL; Schema: public; Owner: -
@@ -7756,19 +5387,6 @@ GRANT SELECT,INSERT,UPDATE ON TABLE public.plugin_manifests TO dewpoint_admin;
 
 GRANT SELECT,INSERT,UPDATE ON TABLE public.rate_buckets TO dewpoint_worker;
 GRANT SELECT ON TABLE public.rate_buckets TO dewpoint_api;
-GRANT DELETE ON TABLE public.rate_buckets TO dewpoint_retention;
-
---
--- Name: COLUMN rate_buckets.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.rate_buckets TO dewpoint_retention;
-
---
--- Name: COLUMN rate_buckets.scope; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(scope) ON TABLE public.rate_buckets TO dewpoint_retention;
 
 --
 -- Name: TABLE rate_scope_keys; Type: ACL; Schema: public; Owner: -
@@ -7777,13 +5395,6 @@ GRANT SELECT(scope) ON TABLE public.rate_buckets TO dewpoint_retention;
 GRANT SELECT,INSERT ON TABLE public.rate_scope_keys TO dewpoint_worker;
 GRANT SELECT ON TABLE public.rate_scope_keys TO dewpoint_api;
 GRANT SELECT ON TABLE public.rate_scope_keys TO dewpoint_admin;
-GRANT DELETE ON TABLE public.rate_scope_keys TO dewpoint_retention;
-
---
--- Name: COLUMN rate_scope_keys.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.rate_scope_keys TO dewpoint_retention;
 
 --
 -- Name: COLUMN rate_scope_keys.sealed; Type: ACL; Schema: public; Owner: -
@@ -7799,43 +5410,10 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.recovery_codes TO dewpoint_api
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.recovery_codes TO dewpoint_admin;
 
 --
--- Name: TABLE recovery_items; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.recovery_items TO dewpoint_api;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.recovery_items TO dewpoint_dispatch;
-GRANT DELETE ON TABLE public.recovery_items TO dewpoint_retention;
-
---
--- Name: COLUMN recovery_items.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.recovery_items TO dewpoint_retention;
-
---
--- Name: COLUMN recovery_items.reason; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(reason) ON TABLE public.recovery_items TO dewpoint_retention;
-
---
--- Name: COLUMN recovery_items.item_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(item_id) ON TABLE public.recovery_items TO dewpoint_retention;
-
---
--- Name: TABLE recovery_operators; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.recovery_operators TO dewpoint_dispatch;
-GRANT SELECT ON TABLE public.recovery_operators TO dewpoint_auditor;
-
---
 -- Name: TABLE retention_sweep_tenants; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.retention_sweep_tenants TO dewpoint_retention;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.retention_sweep_tenants TO dewpoint_retention;
 
 --
 -- Name: TABLE retention_sweeps; Type: ACL; Schema: public; Owner: -
@@ -7889,7 +5467,6 @@ GRANT SELECT,DELETE ON TABLE public.run_requests TO dewpoint_retention;
 
 GRANT UPDATE(status) ON TABLE public.run_requests TO dewpoint_api;
 GRANT UPDATE(status) ON TABLE public.run_requests TO dewpoint_admin;
-GRANT UPDATE(status) ON TABLE public.run_requests TO dewpoint_retention;
 
 --
 -- Name: COLUMN run_requests.reason; Type: ACL; Schema: public; Owner: -
@@ -7897,7 +5474,6 @@ GRANT UPDATE(status) ON TABLE public.run_requests TO dewpoint_retention;
 
 GRANT UPDATE(reason) ON TABLE public.run_requests TO dewpoint_api;
 GRANT UPDATE(reason) ON TABLE public.run_requests TO dewpoint_admin;
-GRANT UPDATE(reason) ON TABLE public.run_requests TO dewpoint_retention;
 
 --
 -- Name: COLUMN run_requests.ended_at; Type: ACL; Schema: public; Owner: -
@@ -7905,14 +5481,12 @@ GRANT UPDATE(reason) ON TABLE public.run_requests TO dewpoint_retention;
 
 GRANT UPDATE(ended_at) ON TABLE public.run_requests TO dewpoint_api;
 GRANT UPDATE(ended_at) ON TABLE public.run_requests TO dewpoint_admin;
-GRANT UPDATE(ended_at) ON TABLE public.run_requests TO dewpoint_retention;
 
 --
 -- Name: COLUMN run_requests.cancel_requested_at; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT UPDATE(cancel_requested_at) ON TABLE public.run_requests TO dewpoint_api;
-GRANT UPDATE(cancel_requested_at) ON TABLE public.run_requests TO dewpoint_retention;
 
 --
 -- Name: TABLE run_secret_index; Type: ACL; Schema: public; Owner: -
@@ -7937,19 +5511,6 @@ GRANT UPDATE(ciphertext) ON TABLE public.run_secret_index TO dewpoint_admin;
 GRANT SELECT ON TABLE public.run_slots TO dewpoint_api;
 GRANT SELECT,INSERT,DELETE ON TABLE public.run_slots TO dewpoint_dispatch;
 GRANT SELECT,DELETE ON TABLE public.run_slots TO dewpoint_worker;
-GRANT DELETE ON TABLE public.run_slots TO dewpoint_retention;
-
---
--- Name: COLUMN run_slots.run_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(run_id) ON TABLE public.run_slots TO dewpoint_retention;
-
---
--- Name: COLUMN run_slots.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.run_slots TO dewpoint_retention;
 
 --
 -- Name: TABLE run_step_connections; Type: ACL; Schema: public; Owner: -
@@ -8012,19 +5573,11 @@ GRANT SELECT ON TABLE public.runs TO dewpoint_admin;
 GRANT SELECT,DELETE ON TABLE public.runs TO dewpoint_retention;
 
 --
--- Name: TABLE schedule_firings; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT,INSERT ON TABLE public.schedule_firings TO dewpoint_dispatch;
-GRANT SELECT,DELETE ON TABLE public.schedule_firings TO dewpoint_retention;
-
---
 -- Name: TABLE schedule_incarnations; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT,INSERT ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.schedule_incarnations TO dewpoint_api;
-GRANT SELECT,DELETE ON TABLE public.schedule_incarnations TO dewpoint_retention;
 
 --
 -- Name: COLUMN schedule_incarnations.misses; Type: ACL; Schema: public; Owner: -
@@ -8104,7 +5657,6 @@ GRANT UPDATE(misses_tried_at) ON TABLE public.schedule_incarnations TO dewpoint_
 
 GRANT SELECT,INSERT ON TABLE public.schedule_intervals TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.schedule_intervals TO dewpoint_api;
-GRANT SELECT,DELETE ON TABLE public.schedule_intervals TO dewpoint_retention;
 
 --
 -- Name: SEQUENCE schedule_intervals_id_seq; Type: ACL; Schema: public; Owner: -
@@ -8261,13 +5813,6 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.sessions TO dewpoint_api;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.sessions TO dewpoint_admin;
 
 --
--- Name: TABLE start_sends; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT,INSERT,UPDATE ON TABLE public.start_sends TO dewpoint_dispatch;
-GRANT SELECT,DELETE,UPDATE ON TABLE public.start_sends TO dewpoint_retention;
-
---
 -- Name: TABLE step_outputs; Type: ACL; Schema: public; Owner: -
 --
 
@@ -8282,117 +5827,11 @@ GRANT SELECT ON TABLE public.step_outputs TO dewpoint_admin;
 GRANT UPDATE(ciphertext) ON TABLE public.step_outputs TO dewpoint_admin;
 
 --
--- Name: TABLE target_namespace_registrations; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.target_namespace_registrations TO dewpoint_retention;
-
---
--- Name: TABLE target_qualification_intervals; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.target_qualification_intervals TO dewpoint_retention;
-
---
--- Name: TABLE tenant_erasure_items; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.tenant_erasure_items TO dewpoint_api;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.tenant_erasure_items TO dewpoint_retention;
-
---
--- Name: SEQUENCE tenant_erasure_items_id_seq; Type: ACL; Schema: public; Owner: -
---
-
-GRANT USAGE ON SEQUENCE public.tenant_erasure_items_id_seq TO dewpoint_retention;
-
---
--- Name: TABLE tenant_erasure_known; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.tenant_erasure_known TO dewpoint_api;
-GRANT SELECT,INSERT ON TABLE public.tenant_erasure_known TO dewpoint_retention;
-
---
--- Name: COLUMN tenant_erasure_known.provenance; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(provenance) ON TABLE public.tenant_erasure_known TO dewpoint_retention;
-
---
--- Name: COLUMN tenant_erasure_known.closed_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(closed_at) ON TABLE public.tenant_erasure_known TO dewpoint_retention;
-
---
--- Name: COLUMN tenant_erasure_known.closed_seen_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(closed_seen_at) ON TABLE public.tenant_erasure_known TO dewpoint_retention;
-
---
--- Name: COLUMN tenant_erasure_known.qualified_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(qualified_at) ON TABLE public.tenant_erasure_known TO dewpoint_retention;
-
---
--- Name: SEQUENCE tenant_erasure_known_id_seq; Type: ACL; Schema: public; Owner: -
---
-
-GRANT USAGE ON SEQUENCE public.tenant_erasure_known_id_seq TO dewpoint_retention;
-
---
--- Name: TABLE tenant_erasures; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT ON TABLE public.tenant_erasures TO dewpoint_api;
-GRANT SELECT,UPDATE ON TABLE public.tenant_erasures TO dewpoint_retention;
-
---
--- Name: COLUMN tenant_erasures.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT INSERT(tenant_id) ON TABLE public.tenant_erasures TO dewpoint_api;
-
---
--- Name: COLUMN tenant_erasures.requested_by; Type: ACL; Schema: public; Owner: -
---
-
-GRANT INSERT(requested_by) ON TABLE public.tenant_erasures TO dewpoint_api;
-
---
--- Name: COLUMN tenant_erasures.stopped_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(stopped_at) ON TABLE public.tenant_erasures TO dewpoint_api;
-
---
--- Name: COLUMN tenant_erasures.stopped_by; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(stopped_by) ON TABLE public.tenant_erasures TO dewpoint_api;
-
---
--- Name: COLUMN tenant_erasures.attempts; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(attempts) ON TABLE public.tenant_erasures TO dewpoint_api;
-
---
--- Name: COLUMN tenant_erasures.next_attempt_at; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(next_attempt_at) ON TABLE public.tenant_erasures TO dewpoint_api;
-
---
 -- Name: TABLE tenant_event_counters; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT,INSERT ON TABLE public.tenant_event_counters TO dewpoint_api;
 GRANT SELECT ON TABLE public.tenant_event_counters TO dewpoint_dispatch;
-GRANT DELETE ON TABLE public.tenant_event_counters TO dewpoint_retention;
 
 --
 -- Name: COLUMN tenant_event_counters.tenant_id; Type: ACL; Schema: public; Owner: -
@@ -8449,21 +5888,18 @@ GRANT UPDATE(recount_tried_at) ON TABLE public.tenant_event_counters TO dewpoint
 GRANT INSERT ON TABLE public.tenant_event_keys TO dewpoint_api;
 GRANT SELECT,INSERT,DELETE ON TABLE public.tenant_event_keys TO dewpoint_admin;
 GRANT SELECT ON TABLE public.tenant_event_keys TO dewpoint_dispatch;
-GRANT DELETE ON TABLE public.tenant_event_keys TO dewpoint_retention;
 
 --
 -- Name: COLUMN tenant_event_keys.tenant_id; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT(tenant_id) ON TABLE public.tenant_event_keys TO dewpoint_api;
-GRANT SELECT(tenant_id) ON TABLE public.tenant_event_keys TO dewpoint_retention;
 
 --
 -- Name: COLUMN tenant_event_keys.version; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT(version) ON TABLE public.tenant_event_keys TO dewpoint_api;
-GRANT SELECT(version) ON TABLE public.tenant_event_keys TO dewpoint_retention;
 
 --
 -- Name: COLUMN tenant_event_keys.public_key; Type: ACL; Schema: public; Owner: -
@@ -8489,7 +5925,7 @@ GRANT SELECT(created_at) ON TABLE public.tenant_event_keys TO dewpoint_api;
 
 GRANT SELECT,INSERT ON TABLE public.tenant_retention TO dewpoint_api;
 GRANT SELECT ON TABLE public.tenant_retention TO dewpoint_dispatch;
-GRANT SELECT,DELETE ON TABLE public.tenant_retention TO dewpoint_retention;
+GRANT SELECT ON TABLE public.tenant_retention TO dewpoint_retention;
 
 --
 -- Name: COLUMN tenant_retention.runs_days; Type: ACL; Schema: public; Owner: -
@@ -8515,13 +5951,6 @@ GRANT UPDATE(updated_at) ON TABLE public.tenant_retention TO dewpoint_api;
 
 GRANT SELECT ON TABLE public.tenant_run_limits TO dewpoint_api;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.tenant_run_limits TO dewpoint_dispatch;
-GRANT DELETE ON TABLE public.tenant_run_limits TO dewpoint_retention;
-
---
--- Name: COLUMN tenant_run_limits.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.tenant_run_limits TO dewpoint_retention;
 
 --
 -- Name: TABLE tenants; Type: ACL; Schema: public; Owner: -
@@ -8539,24 +5968,6 @@ GRANT SELECT ON TABLE public.tenants TO dewpoint_dispatch;
 GRANT SELECT(id) ON TABLE public.tenants TO dewpoint_retention;
 
 --
--- Name: COLUMN tenants.name; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(name) ON TABLE public.tenants TO dewpoint_retention;
-
---
--- Name: COLUMN tenants.slug; Type: ACL; Schema: public; Owner: -
---
-
-GRANT UPDATE(slug) ON TABLE public.tenants TO dewpoint_retention;
-
---
--- Name: COLUMN tenants.status; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(status),UPDATE(status) ON TABLE public.tenants TO dewpoint_retention;
-
---
 -- Name: TABLE tick_cutover; Type: ACL; Schema: public; Owner: -
 --
 
@@ -8568,19 +5979,6 @@ GRANT SELECT,INSERT ON TABLE public.tick_cutover TO dewpoint_admin;
 
 GRANT SELECT,INSERT,DELETE ON TABLE public.trigger_bindings TO dewpoint_api;
 GRANT SELECT ON TABLE public.trigger_bindings TO dewpoint_dispatch;
-GRANT DELETE ON TABLE public.trigger_bindings TO dewpoint_retention;
-
---
--- Name: COLUMN trigger_bindings.id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(id) ON TABLE public.trigger_bindings TO dewpoint_retention;
-
---
--- Name: COLUMN trigger_bindings.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.trigger_bindings TO dewpoint_retention;
 
 --
 -- Name: COLUMN trigger_bindings.filter; Type: ACL; Schema: public; Owner: -
@@ -8593,13 +5991,6 @@ GRANT UPDATE(filter) ON TABLE public.trigger_bindings TO dewpoint_api;
 --
 
 GRANT UPDATE(enabled) ON TABLE public.trigger_bindings TO dewpoint_api;
-
---
--- Name: TABLE unresolved_sends; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.unresolved_sends TO dewpoint_dispatch;
-GRANT SELECT,DELETE,UPDATE ON TABLE public.unresolved_sends TO dewpoint_retention;
 
 --
 -- Name: TABLE user_mfa; Type: ACL; Schema: public; Owner: -
@@ -8635,7 +6026,6 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.webauthn_credentials TO dewpoi
 
 GRANT SELECT,INSERT ON TABLE public.webhook_endpoints TO dewpoint_api;
 GRANT SELECT ON TABLE public.webhook_endpoints TO dewpoint_dispatch;
-GRANT DELETE ON TABLE public.webhook_endpoints TO dewpoint_retention;
 
 --
 -- Name: COLUMN webhook_endpoints.id; Type: ACL; Schema: public; Owner: -
@@ -8794,19 +6184,6 @@ GRANT SELECT,INSERT ON TABLE public.workflow_versions TO dewpoint_api;
 GRANT SELECT ON TABLE public.workflow_versions TO dewpoint_worker;
 GRANT SELECT ON TABLE public.workflow_versions TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.workflow_versions TO dewpoint_admin;
-GRANT DELETE ON TABLE public.workflow_versions TO dewpoint_retention;
-
---
--- Name: COLUMN workflow_versions.id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(id) ON TABLE public.workflow_versions TO dewpoint_retention;
-
---
--- Name: COLUMN workflow_versions.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.workflow_versions TO dewpoint_retention;
 
 --
 -- Name: TABLE workflows; Type: ACL; Schema: public; Owner: -
@@ -8816,25 +6193,6 @@ GRANT SELECT,INSERT,UPDATE ON TABLE public.workflows TO dewpoint_api;
 GRANT SELECT ON TABLE public.workflows TO dewpoint_worker;
 GRANT SELECT ON TABLE public.workflows TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.workflows TO dewpoint_admin;
-GRANT DELETE ON TABLE public.workflows TO dewpoint_retention;
-
---
--- Name: COLUMN workflows.id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(id) ON TABLE public.workflows TO dewpoint_retention;
-
---
--- Name: COLUMN workflows.tenant_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(tenant_id) ON TABLE public.workflows TO dewpoint_retention;
-
---
--- Name: COLUMN workflows.active_version_id; Type: ACL; Schema: public; Owner: -
---
-
-GRANT SELECT(active_version_id),UPDATE(active_version_id) ON TABLE public.workflows TO dewpoint_retention;
 
 --
 -- Name: DEFAULT PRIVILEGES FOR FUNCTIONS; Type: DEFAULT ACL; Schema: -; Owner: -

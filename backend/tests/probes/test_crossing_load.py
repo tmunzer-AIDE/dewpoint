@@ -29,7 +29,7 @@ from dewpoint.apps.worker import main
 from dewpoint.apps.worker.claims import _granted
 from dewpoint.apps.worker.store import DbRunStore
 from dewpoint.core.claims import service
-from dewpoint.core.db import make_sessionmaker
+from dewpoint.core.db import make_engine, make_sessionmaker
 from dewpoint.engine.handles import ClaimRef
 from dewpoint.engine.runtime.activities import CloseBatchInput, ProjectInput, UnconfirmedBatch
 from tests.apps.worker.test_unconfirmed_steps import row
@@ -79,7 +79,8 @@ async def _projecting(store: DbRunStore, runs: list[tuple[uuid.UUID, uuid.UUID]]
 async def test_a_ten_thousand_claim_crossing_beside_a_loaded_worker_and_a_runs_closed_batches(
     pg_url, _test_users, owner_sessionmaker, dispatch_sessionmaker
 ) -> None:  # fmt: skip
-    shared, guards = main.engines(_url_for(pg_url, "dewpoint_worker"))
+    shared = make_engine(_url_for(pg_url, "dewpoint_worker"), pool_size=main.SHARED_POOL,
+                         max_overflow=main.SHARED_OVERFLOW)  # fmt: skip
     store = DbRunStore(make_sessionmaker(shared), FixtureKeys())
     tenant, holder, parent, child = await a_tenant(owner_sessionmaker), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     pad = "x" * CLAIM_BYTES
@@ -135,7 +136,6 @@ async def test_a_ten_thousand_claim_crossing_beside_a_loaded_worker_and_a_runs_c
                             "close_batch_ms": round((time.perf_counter() - begun) * 1000, 1)}  # fmt: skip
     RESULT["unconfirmed_batches"] = grown
     await shared.dispose()
-    await guards.dispose()
     print(json.dumps(RESULT))
     out = os.environ.get("DEWPOINT_PROBE_OUT")
     if out:

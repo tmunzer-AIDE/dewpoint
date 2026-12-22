@@ -120,7 +120,7 @@ async def test_the_resolver_returns_what_ingress_decides_with_and_nothing_for_an
         row = dict(found.one())
         unknown = (await s.execute(text("select * from resolve_webhook_endpoint(:e)"), {"e": uuid.uuid4()})).all()
         environment = (await s.execute(text("select ingress_environment()"))).scalar_one()
-    assert (row["tenant_id"], row["enabled"], row["tenant_active"], row["auth_kind"]) == (tenant, True, True, "bearer")
+    assert (row["tenant_id"], row["enabled"], row["auth_kind"]) == (tenant, True, "bearer")
     assert (row["key_version"], len(row["public_key"]), row["body_limit"], row["id_source"]) == (1, 32, 1048576, "none")
     assert unknown == [] and environment == "development"
 

@@ -1,19 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The retention sweep (engine 2b spec §10.1, §10.3), as `dewpoint_retention`: each active tenant in turn, under its
-scope and its lifecycle lock (shared), in batches that each commit on their own, so a sweep that stops resumes.
+"""The retention sweep (engine 2b spec §10.1, §10.3), as `dewpoint_retention`: each tenant in turn, under its
+scope, in batches that each commit on their own, so a sweep that stops resumes.
 
 What goes, once past the tenant's cutoff: a terminal root's whole tree (its runs and their steps, its claims, grants and
 secret index, and its request with its envelope, together), never while any run of it is running or its request is
 queued or starting; a terminal request that never started, with its inputs; a terminal event, its endpoint's and its
 tenant's retained counters freed under their rows' locks (the lock order: tenant, endpoint, counter, event). Each
-item's failure counts, recovery reason and operator commands go with it (0050). Whatever the cutoff: an expired
-upload, and a schedule's tombstone once the sync recorded Temporal's schedule gone. Not by the cutoff, and not counted:
-a tick's record of its own ids after 31 days (2b-4a M4; identifiers only, the erasure's firing inventory, kept while
-Temporal may keep its execution).
+item's failure counts go with it. Whatever the cutoff: an expired upload, and a schedule's tombstone once the sync
+recorded Temporal's schedule gone.
 
 One sweep runs at a time; were two ever to, a tenant's batches still delete its trees and requests in turn, never in a
 deadlock. Each batch counts what it deleted, in its own transaction, so a sweep that stops loses no count: resumed, it
-audits each active tenant once, with counts only, zero counts included. A sweep is recorded (start, end, success, lag),
+audits each tenant once, with counts only, zero counts included. A sweep is recorded (start, end, success, lag),
 and its records go after 30 days. The cutoff is reckoned on the database's clock."""
 
 import uuid
@@ -27,7 +25,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from dewpoint.core.audit import service as audit
 from dewpoint.core.db import tenant_scope
-from dewpoint.core.ingress.counters import lock_tenant_shared
 from dewpoint.core.models.retention import RetentionSweep
 from dewpoint.core.retention import policy
 from dewpoint.core.workflows import drafts
@@ -52,8 +49,6 @@ _UNSTARTED = text(
     "AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = q.id) ORDER BY q.ended_at, q.id LIMIT :n"
 )
 _CLAIMS = ("claim_grants", "step_outputs", "run_secret_index")  # by the tree's root
-# An item's failures for a kind of work, its recovery reason, an operator's commands on it (0050): gone with the item
-_TRACKING = ("work_failures", "recovery_items", "operator_commands")
 _EVENT_ENDPOINT = text(
     "SELECT endpoint_id FROM inbound_events WHERE status <> 'pending' AND ended_at <= :cutoff "
     "ORDER BY endpoint_id LIMIT 1"
@@ -71,11 +66,6 @@ _TOMBSTONES = text(
     "DELETE FROM schedules WHERE id IN (SELECT id FROM schedules WHERE deleted_at IS NOT NULL "
     "AND synced_generation = generation ORDER BY id LIMIT :n) AND deleted_at IS NOT NULL "
     "AND synced_generation = generation"
-)
-FIRINGS_KEPT = timedelta(days=31)  # the platform's longest namespace retention, and a day
-_FIRINGS = text(
-    "DELETE FROM schedule_firings WHERE (workflow_id, run_id) IN (SELECT workflow_id, run_id FROM schedule_firings "
-    "WHERE recorded_at < statement_timestamp() - cast(:kept as interval) LIMIT :n)"
 )
 _LAG = text(
     "SELECT extract(epoch FROM greatest("
@@ -132,8 +122,8 @@ async def _in_turn(s: AsyncSession, tenant_id: uuid.UUID) -> None:
 
 
 async def _untracked(s: AsyncSession, items: list[uuid.UUID]) -> None:
-    for table in _TRACKING:
-        await s.execute(text(f"DELETE FROM {table} WHERE item_id = ANY(:i)"), {"i": items})  # noqa: S608
+    """An item's failure counts go with it."""
+    await s.execute(text("DELETE FROM work_failures WHERE item_id = ANY(:i)"), {"i": items})
 
 
 async def _trees(s: AsyncSession, tenant_id: uuid.UUID, cutoff: datetime, n: int) -> tuple[int, int]:
@@ -204,14 +194,6 @@ KINDS: tuple[tuple[str, Batch], ...] = (
 COUNTED = tuple(kind for kind, _ in KINDS)
 
 
-async def _active(s: AsyncSession, tenant_id: uuid.UUID) -> bool:
-    """In the tenant's scope, holding its lifecycle lock shared: an erasure, which takes it exclusively, waits."""
-    await tenant_scope(s, tenant_id)
-    await lock_tenant_shared(s, tenant_id)
-    status = (await s.execute(text("SELECT status FROM tenants WHERE id = :t"), {"t": tenant_id})).scalar()
-    return status == "active"
-
-
 async def _counted(s: AsyncSession, sweep_id: int, tenant_id: uuid.UUID, kind: str, n: int) -> None:
     """A batch's deletions added to its tenant's counts for the sweep, in the batch's own transaction."""
     await s.execute(text(f"INSERT INTO retention_sweep_tenants (sweep_id, tenant_id, {kind}) VALUES (:s, :t, :n) "  # noqa: S608
@@ -229,25 +211,16 @@ async def sweep_tenant(
     for kind, delete in KINDS:
         while True:
             async with sessionmaker() as s, s.begin():
-                if not await _active(s, tenant_id):
-                    return swept
+                await tenant_scope(s, tenant_id)
                 chosen, done = await delete(s, tenant_id, await _cutoff(s, tenant_id), batch)
                 if sweep_id is not None and done:
                     await _counted(s, sweep_id, tenant_id, kind, done)
             setattr(swept, kind, getattr(swept, kind) + done)
             if chosen == 0:
                 break
-    while True:
-        async with sessionmaker() as s, s.begin():
-            if not await _active(s, tenant_id):
-                return swept
-            pruned = (await s.execute(_FIRINGS, {"kept": FIRINGS_KEPT, "n": batch})).rowcount  # type: ignore[attr-defined]
-        if pruned < batch:
-            break
     while True:  # draft snapshots nothing names now, the trees that named them gone (B8; the simulation design §6.2)
         async with sessionmaker() as s, s.begin():
-            if not await _active(s, tenant_id):
-                return swept
+            await tenant_scope(s, tenant_id)
             chosen, deleted = await drafts.sweep(s, tenant_id, batch)
         if chosen < batch or deleted == 0:  # the rest of a full batch are held: the next sweep takes them
             break
@@ -287,8 +260,7 @@ async def _audited(sessionmaker: async_sessionmaker[AsyncSession], sweep_id: int
 
 
 async def _leftovers(sessionmaker: async_sessionmaker[AsyncSession], sweep_id: int) -> None:
-    """Counts its batches kept that aren't audited yet, a tenant's no longer active included (erasing, say): audited
-    as they are, nothing more deleted. Not a failure: what retention still owed that tenant is erasure's now."""
+    """Counts its batches kept that aren't audited yet: audited as they are, nothing more deleted."""
     async with sessionmaker() as s:  # ids only, across tenants (M3)
         unaudited = text("SELECT retention_sweep_unaudited(:s)")
         pending: list[uuid.UUID] = list((await s.execute(unaudited, {"s": sweep_id})).scalars())
@@ -324,7 +296,7 @@ async def _sweep(sessionmaker: async_sessionmaker[AsyncSession], batch: int) -> 
             s.add(record)
             await s.flush()
             sweep_id = record.id
-        active = text("SELECT id FROM tenants WHERE status = 'active' ORDER BY id")
+        active = text("SELECT id FROM tenants ORDER BY id")
         tenants: list[uuid.UUID] = list((await s.execute(active)).scalars())
     for stale in unfinished[1:]:  # older still (never under the lock): their kept counts audited, then ended
         await _leftovers(sessionmaker, stale)
@@ -347,7 +319,7 @@ async def _sweep(sessionmaker: async_sessionmaker[AsyncSession], batch: int) -> 
 
 
 async def sweep(sessionmaker: async_sessionmaker[AsyncSession], *, batch: int = BATCH) -> Sweep | None:
-    """Every active tenant swept and the sweep recorded; None when another process is sweeping. One sweep runs at a
+    """Every tenant swept and the sweep recorded; None when another process is sweeping. One sweep runs at a
     time, under a lock its connection holds (a process that dies releases it); a sweep that stopped before its end is
     resumed. A tenant whose sweep fails is logged (its error's type only) and the sweep marked unsuccessful; the others
     are still swept."""

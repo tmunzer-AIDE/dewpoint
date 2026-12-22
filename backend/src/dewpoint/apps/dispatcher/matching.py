@@ -3,9 +3,8 @@
 dispatcher, only while the gate is on.
 
 `event_candidates(n)` picks pending events, ids only and locking nothing, fair across tenants. Each is then matched in
-a transaction of its own, under the one lock order: the gate's lock and the tenant's lifecycle lock, both shared (the
-gate's disable and 2b-4's erasure take them exclusively), with the gate, the recorded environment and the tenant
-rechecked under them; the event's endpoint row; the tenant's counter row; and only then the event row, `FOR UPDATE
+a transaction of its own, under the one lock order: the recorded environment is checked; the event's endpoint row; the
+tenant's counter row; and only then the event row, `FOR UPDATE
 SKIP LOCKED`, rechecked still pending and due (another dispatcher may have finished it). Holding the endpoint's row
 serializes ingress and matching on one endpoint. The endpoint's and the counter's rows are taken `SKIP LOCKED` too (D9):
 one held elsewhere passes the event by, `busy`, never waited on, so a second dispatcher takes other tenants' work. A
@@ -43,7 +42,6 @@ from sqlalchemy.orm import undefer
 
 from dewpoint.apps import admission
 from dewpoint.apps.dispatcher import budget, failures
-from dewpoint.apps.dispatcher.dispatch import tenant_lock
 from dewpoint.core.audit import service as audit
 from dewpoint.core.crypto import events
 from dewpoint.core.crypto.keys import KeySource, key_unreadable
@@ -53,7 +51,6 @@ from dewpoint.core.ingress.counters import release
 from dewpoint.core.ingress.filters import MAX_BINDINGS, matches
 from dewpoint.core.models.ingress import InboundEvent, TenantEventCounters, TriggerBinding, WebhookEndpoint
 from dewpoint.core.models.platform import PlatformSettings
-from dewpoint.core.models.tenancy import Tenant
 from dewpoint.core.plugins import lifecycle
 from dewpoint.engine.runtime.activities import LIVE
 
@@ -62,7 +59,6 @@ BATCH = 50  # events a cycle (§15, provisional)
 WAIT = timedelta(minutes=1)  # a wait that's no fault of the event's: retried after it, its attempts untouched
 SOURCE = "webhook"
 ENVIRONMENT_NOT_RECORDED = "environment_not_recorded"
-TENANT_ERASING = "tenant_erasing"
 SKIPPED = "skipped"
 BUSY = "busy"  # its endpoint's row held elsewhere (ingress, another dispatcher): passed by (D9)
 BUSY_TENANT = "busy_tenant"  # its tenant's counter row held elsewhere: passed by alike
@@ -80,7 +76,7 @@ BACKOFF = timedelta(seconds=30)  # after the first event-specific failure, doubl
 PAGES = 4  # a pass picks this many batches' candidates: one busy (D9) gives its place to the next; a batch is still
 # all it tries
 BUDGET_PAST = "DPB02"  # the database's bound on the ingress budget (0050), refusing a commit adding past the limit
-ROLLED_BACK = (ENVIRONMENT_NOT_RECORDED, TENANT_ERASING, SKIPPED, BUSY, BUSY_TENANT, BACKLOG_FULL)
+ROLLED_BACK = (ENVIRONMENT_NOT_RECORDED, SKIPPED, BUSY, BUSY_TENANT, BACKLOG_FULL)
 ALERTS = "dewpoint.matching.alerts"  # in the session's `info`: alerts logged once its transaction commits
 
 
@@ -113,10 +109,6 @@ def _alert(s: AsyncSession, event: str, **fields: object) -> None:
 def not_recorded(platform: PlatformSettings | None) -> str | None:
     """Why nothing is matched now, or None: the deployment has no record yet."""
     return ENVIRONMENT_NOT_RECORDED if platform is None else None
-
-
-async def _lock(s: AsyncSession, key: str) -> None:
-    await s.execute(text("select pg_advisory_xact_lock_shared(hashtextextended(:k, 0))"), {"k": key})
 
 
 @dataclass
@@ -223,14 +215,10 @@ async def _match(
 ) -> str:  # fmt: skip
     await lifecycle.assert_read_committed(s)
     await tenant_scope(s, tenant_id)
-    await _lock(s, tenant_lock(tenant_id))
     platform = await s.get(PlatformSettings, 1, populate_existing=True)
     waiting = not_recorded(platform)
     if waiting is not None or platform is None:
         return waiting or ENVIRONMENT_NOT_RECORDED
-    tenant = await s.get(Tenant, tenant_id, populate_existing=True)
-    if tenant is None or tenant.status != "active":
-        return TENANT_ERASING
     # D9: the endpoint's row, then the tenant's counter row, `SKIP LOCKED`: one held elsewhere (ingress recording an
     # event, another dispatcher matching one) is passed by, `busy`, never waited on, so dispatchers scale
     endpoint = (

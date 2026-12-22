@@ -4,19 +4,13 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
-    BigInteger,
-    Boolean,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
-    Identity,
-    Index,
     Integer,
-    LargeBinary,
     String,
     Text,
     UniqueConstraint,
-    false,
     func,
     text,
 )
@@ -125,42 +119,3 @@ class RunStepConnection(Base):
     revision: Mapped[int] = mapped_column(Integer, primary_key=True)  # each revision an attempt opened
     context: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))  # its non-secret config
     opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class ExecutionEvidence(Base):
-    """What Temporal may still hold of a run execution (the owner's M3 rulings), kept until Temporal shows it gone,
-    whatever retention deletes from `runs`. A root's is written with each start attempt, before Temporal is asked
-    (`run_id` none: its chain not yet read); an attempt Temporal may have taken leaves it `unproven`. The dispatcher's
-    leader records each run of its chain and each child it started, from their histories (`read_at`). One whose
-    history went before it was read is `lost_at`: what it started is unknown."""
-
-    __tablename__ = "execution_evidence"
-    __table_args__ = (
-        Index("execution_evidence_root", "workflow_id", unique=True, postgresql_where=text("run_id IS NULL")),
-        Index(
-            "execution_evidence_run", "workflow_id", "run_id", unique=True, postgresql_where=text("run_id IS NOT NULL")
-        ),  # fmt: skip
-        Index("execution_evidence_due", "next_check_at", postgresql_where=text("lost_at IS NULL")),
-        Index("execution_evidence_tenant", "tenant_id", "started_at"),
-    )
-    id: Mapped[int] = mapped_column(BigInteger, Identity(always=False), primary_key=True)
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id"))
-    workflow_id: Mapped[str] = mapped_column(Text)
-    run_id: Mapped[str | None] = mapped_column(Text)
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # Temporal first showed it
-    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # Temporal last asked about it
-    unproven: Mapped[bool] = mapped_column(Boolean, server_default=false())  # an attempt Temporal may have taken
-    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    lost_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    next_check_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    # A read under way (migration 0048): Temporal's next-page token, the run read, the children initiated on the pages
-    # read and not yet started, the latest event's time
-    read_token: Mapped[bytes | None] = mapped_column(LargeBinary)
-    read_run: Mapped[str | None] = mapped_column(Text)
-    read_pending: Mapped[dict[str, list[str]] | None] = mapped_column(JSONB)
-    read_last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # Temporal's close of that exact run, from a describe of it or its history's close event, and when it was seen
-    # (0063, 2b-4b M4 recovery task 15): what `retained_out` rests on, copied into the erasure's known row
-    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    closed_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What `dewpoint temporal check` reads in Temporal's own description of the namespace (2b-4b M4, DW.4; M6's
-readiness calls it): a retention of at most 30 days (D3g), archival disabled for history and visibility (erasure
-requires it), and a connection whose TLS was verified, never plaintext. The authorizer on D12's server keeps the
-namespace so; this reads that it is."""
+"""What `dewpoint temporal check` reads in Temporal's own description of the namespace: a retention of at most 30
+days and archival disabled for history and visibility (a retired key's payload floor counts on histories going with
+the retention), and a connection whose TLS was verified, never plaintext."""
 
 from temporalio.api.enums.v1 import ArchivalState
 from temporalio.api.workflowservice.v1 import DescribeNamespaceResponse
@@ -22,7 +21,7 @@ def problems(answer: DescribeNamespaceResponse, *, plaintext: bool) -> list[str]
         if not 0 <= ttl.nanos <= 999_999_999:  # Temporal stores them unchecked and reads more as seconds
             found.append("malformed retention (nanos beyond a second)")
         elif ttl.seconds > MAX_RETENTION_S:
-            found.append(f"retention of {ttl.seconds // 86400} days, above 30 (D3g)")
+            found.append(f"retention of {ttl.seconds // 86400} days, above 30")
         elif ttl.seconds == MAX_RETENTION_S and ttl.nanos > 0:
             found.append("retention above 30 days (by a fraction of a second)")
     for name, state in (("history", config.history_archival_state),

@@ -160,17 +160,6 @@ async def test_an_events_request_names_the_endpoint_it_came_through(
     assert (row.status, row.rerun_of, row.trigger_id) == ("queued" if enabled else "refused", None, dev.endpoint_id)
 
 
-@pytest.mark.parametrize("status", ["erasing", "erased"])  # erased: a retained tombstone (2b-4a M4)
-async def test_an_erasing_tenants_events_wait(dev, owner_sessionmaker, ingress_sessionmaker,
-                                              dispatch_sessionmaker, status: str) -> None:  # fmt: skip
-    await bind(owner_sessionmaker, dev)
-    [event_id] = await send(ingress_sessionmaker, dev, ALARM)
-    async with owner_sessionmaker() as s, s.begin():
-        await s.execute(text("update tenants set status = :s where id = :t"), {"s": status, "t": dev.tenant_id})
-    assert await matched(dispatch_sessionmaker, dev, event_id) == "tenant_erasing"
-    assert (await event_state(owner_sessionmaker, event_id))["status"] == "pending"
-
-
 async def test_more_bindings_than_the_cap_wait_with_an_alert_and_admit_nothing(
     dev, owner_sessionmaker, ingress_sessionmaker, dispatch_sessionmaker
 ) -> None:
@@ -300,43 +289,6 @@ async def test_a_duplicate_recorded_first_passes_the_matcher_by_until_it_commits
         assert await asyncio.wait_for(matched(dispatch_sessionmaker, dev, event_id), 5) == matching.BUSY
     assert await matched(dispatch_sessionmaker, dev, event_id) == "matched"
     assert len(await requests_of(owner_sessionmaker, event_id)) == 1
-
-
-async def test_a_tenant_marked_erasing_first_is_never_matched(dev, owner_sessionmaker, ingress_sessionmaker,
-                                                              dispatch_sessionmaker) -> None:  # fmt: skip
-    """2b-4's erasure takes the tenant's lifecycle lock exclusively: the matcher waits for it, then sees `erasing`."""
-    await bind(owner_sessionmaker, dev)
-    [event_id] = await send(ingress_sessionmaker, dev, ALARM)
-    async with owner_sessionmaker() as s, s.begin():
-        await s.execute(text("select pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-                        {"k": f"dewpoint:tenant:{dev.tenant_id}"})  # fmt: skip
-        await s.execute(text("update tenants set status = 'erasing' where id = :t"), {"t": dev.tenant_id})
-        matcher = asyncio.create_task(matched(dispatch_sessionmaker, dev, event_id))
-        await _waiting(owner_sessionmaker)
-    assert await matcher == "tenant_erasing"
-    assert (await event_state(owner_sessionmaker, event_id))["status"] == "pending"
-
-
-async def test_an_erasure_waits_for_a_match_in_flight(dev, owner_sessionmaker, ingress_sessionmaker,
-                                                      dispatch_sessionmaker, monkeypatch) -> None:  # fmt: skip
-    await bind(owner_sessionmaker, dev)
-    [event_id] = await send(ingress_sessionmaker, dev, ALARM)
-    reached, release = await _held(monkeypatch)
-    matcher = asyncio.create_task(matched(dispatch_sessionmaker, dev, event_id))
-    await reached.wait()
-
-    async def erase() -> None:
-        async with owner_sessionmaker() as s, s.begin():
-            await s.execute(text("select pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-                            {"k": f"dewpoint:tenant:{dev.tenant_id}"})  # fmt: skip
-            await s.execute(text("update tenants set status = 'erasing' where id = :t"), {"t": dev.tenant_id})
-
-    erasure = asyncio.create_task(erase())
-    await _waiting(owner_sessionmaker)
-    assert not erasure.done()
-    release.set()
-    assert await matcher == "matched"
-    await erasure
 
 
 async def send_raw(ingress: Any, inbound: Any, payload: object, key: bytes) -> dict[str, Any]:

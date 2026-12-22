@@ -70,7 +70,7 @@ def cost() -> None:
     from dewpoint.core.crypto import events
 
     _, public = events.generate_keypair()
-    base = Endpoint(id=uuid.uuid4(), tenant_id=uuid.uuid4(), enabled=True, tenant_active=True, auth_kind="bearer",
+    base = Endpoint(id=uuid.uuid4(), tenant_id=uuid.uuid4(), enabled=True, auth_kind="bearer",
                     bearer_digest=b"", hmac_secret=None, signature_header=None, timestamp_header=None, tolerance_s=300,
                     allowlist=(), body_limit=5 * MIB, id_source="none", id_pointer=None, id_header=None,
                     events_pointer=None, dedupe_key=b"", key_version=1, public_key=public)  # fmt: skip

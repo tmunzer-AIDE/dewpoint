@@ -33,7 +33,7 @@ from dewpoint.core.crypto.ingress import (
     new_hmac_secret,
 )
 from dewpoint.core.crypto.keyring import Keyring
-from dewpoint.core.ingress.counters import lock_tenant_shared, release
+from dewpoint.core.ingress.counters import release
 from dewpoint.core.ingress.filters import MAX_BINDINGS, FilterError, validated
 from dewpoint.core.ingress.keys import ensure_event_key
 from dewpoint.core.models.ingress import InboundEvent, TenantEventCounters, TriggerBinding, WebhookEndpoint
@@ -309,9 +309,7 @@ async def dead_events(s: AsyncSession, *, kept_after: Cutoff) -> list[InboundEve
 
 
 async def _locked(s: AsyncSession, tenant_id: uuid.UUID, endpoint_id: uuid.UUID) -> None:
-    """The lock order's first steps for a cancel: the tenant's lifecycle lock shared, the endpoint's row, the
-    tenant's counter row."""
-    await lock_tenant_shared(s, tenant_id)
+    """The lock order's first steps for a cancel: the endpoint's row, then the tenant's counter row."""
     await found_endpoint(s, endpoint_id, lock=True)
     await s.execute(select(TenantEventCounters.tenant_id).where(TenantEventCounters.tenant_id == tenant_id)
                     .with_for_update())  # fmt: skip

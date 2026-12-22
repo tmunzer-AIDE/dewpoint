@@ -303,7 +303,7 @@ async def test_bindings_disabled_before_matching_release_the_credit_they_took(
 async def test_a_tenants_counters_deleted_take_its_work_and_its_place_with_them(
     stack, owner_sessionmaker, ingress_sessionmaker
 ) -> None:  # fmt: skip
-    """An erasure deletes a tenant's rows in whatever order: the deployment's counters end as if it never was."""
+    """A tenant's rows deleted in whatever order: the deployment's counters end as if it never was."""
     gone, kept = await a_tenant(stack, 5), await a_tenant(stack, 1)
     await deliver(ingress_sessionmaker, gone, 2)
     await deliver(ingress_sessionmaker, kept)

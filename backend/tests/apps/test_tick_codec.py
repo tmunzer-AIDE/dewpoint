@@ -42,7 +42,7 @@ def _codecs() -> list[TenantCodec]:
 
 
 @pytest.mark.parametrize("value", ["queued", "recorded", "refused", "refused:schedule_paused",
-                                   "refused:workflow_disabled", "skipped:tenant_erasing", INPUT])  # fmt: skip
+                                   "refused:workflow_disabled", INPUT])  # fmt: skip
 async def test_what_a_tick_may_carry_is_written_unsealed_under_its_own_marker(value: object) -> None:
     for codec in _codecs():
         [written] = await codec.encode([_payload(value)])
@@ -149,7 +149,6 @@ def test_every_refusal_admission_or_a_tick_can_record_is_a_tick_outcome() -> Non
     reasons |= {tick.SCHEDULE_PAUSED, tick.SCHEDULE_DELETED, tick.SCHEDULE_CATCHUP_EXPIRED, inputs.INPUT_INVALID,
                 inputs.SECRET_INDEX_LIMIT}  # fmt: skip
     assert {f"refused:{r}" for r in reasons} <= tick_contract.OUTCOMES
-    assert f"skipped:{admission.TENANT_ERASING}" in tick_contract.OUTCOMES
     assert {tick.TICK_IDENTITY, tick.SCHEDULE_UNKNOWN} <= tick_contract.FAILURES
     assert tick_contract.outcome("refused:a code added later") == "refused"
     assert tick_contract.outcome("an unknown status") == "other"

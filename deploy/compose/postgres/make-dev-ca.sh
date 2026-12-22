@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# A development authority, and the server certificate it signs for Compose's PostgreSQL (2b-4b M4 recovery, task 17):
+# A development authority, and the server certificate it signs for Compose's PostgreSQL:
 # evaluation and CI only. A deployment uses its own private authority's certificate instead, in
 # DEWPOINT_POSTGRES_TLS_DIR (docs/operations/deployment.md).
 #
@@ -8,8 +8,8 @@
 #
 # Writes ca.crt, ca.key, server.crt and server.key into the directory (deploy/compose/postgres/tls by default, which
 # git ignores: never committed). The server certificate names postgres, localhost, 127.0.0.1 and any extra names. A
-# rerun leaves existing files as they are: delete the directory to start over. Recovery tools trust ca.crt alone
-# (sslrootcert=..., sslmode=verify-full).
+# rerun leaves existing files as they are: delete the directory to start over. A client that verifies the server trusts
+# ca.crt alone (sslrootcert=..., sslmode=verify-full).
 set -eu
 
 dir=${1:-$(dirname "$0")/tls}

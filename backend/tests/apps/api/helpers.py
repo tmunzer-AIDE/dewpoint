@@ -2,6 +2,7 @@
 """Shared API test helpers."""
 
 import uuid
+from typing import Any
 
 import httpx
 from sqlalchemy import text
@@ -69,3 +70,20 @@ async def member_client(app, owner_sessionmaker, api_settings, tenant_id: uuid.U
         headers={"X-Dewpoint-Client": "web", "X-CSRF-Token": sess.csrf_token},
     )
     return c, u.id
+
+
+async def admin_of(app: Any, owner: Any, settings: Any, *, fresh: bool = True) -> tuple[Any, uuid.UUID]:
+    """A platform admin's client (on a tenant of its own), its second factor proven now."""
+    client, _ = await session_client(app, owner, settings, None, platform_admin=True)
+    async with owner() as s, s.begin():
+        user_id = (await s.execute(text("select user_id from sessions order by created_at desc limit 1"))).scalar_one()
+        if fresh:
+            await s.execute(text("update sessions set reauth_at = now() where user_id = :u"), {"u": user_id})
+    return client, user_id
+
+
+async def audited(owner: Any, action: str) -> list[tuple[Any, ...]]:
+    async with owner() as s:
+        found = await s.execute(text("select actor_id, target_id, details from audit_log where action = :a "
+                                     "order by seq"), {"a": action})  # fmt: skip
+        return [tuple(r) for r in found]

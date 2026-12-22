@@ -22,7 +22,7 @@ function Input({ tenantId, run }: { tenantId: string; run: Run }) {
   if (read.isError) return <p className="text-small text-muted">Its input couldn&apos;t be read.</p>;
   const { read_back: kept, input, seeds, names = {} } = read.data;
   if (kept === "absent") return <p className="text-small">Its input isn&apos;t kept any more. The run&apos;s steps and results still are.</p>;
-  if (kept === "unreadable") return <p className="text-small">Its input can&apos;t be read back: it doesn&apos;t open, or the tenant&apos;s key is gone during an erasure.</p>;
+  if (kept === "unreadable") return <p className="text-small">Its input can&apos;t be read back: it doesn&apos;t open, or the tenant&apos;s key is gone.</p>;
   return (
     <>
       <p className="text-small text-muted">As the run&apos;s request stored it. Sensitive values are redacted.</p>

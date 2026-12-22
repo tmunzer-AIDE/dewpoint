@@ -677,7 +677,7 @@ describe("runs that didn't run, and others (§5.4; the RunOther board)", () => {
       show();
       await screen.findByRole("complementary", { name: "notify_noc" });
       await userEvent.click(start());
-      expect(await screen.findByText("Its input can't be read back: it doesn't open, or the tenant's key is gone during an erasure.")).toBeTruthy();
+      expect(await screen.findByText("Its input can't be read back: it doesn't open, or the tenant's key is gone.")).toBeTruthy();
     });
 
     it("shows a CSV run's file: the rows read, run and skipped, why each was skipped, and its columns", async () => {

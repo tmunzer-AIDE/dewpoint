@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Compose's PostgreSQL admission file and TLS (2b-4b M4 recovery, task 17; design revision 9 §3, revision 11 §1): a
-lint of `deploy/compose/postgres/pg_hba.conf` read as the server reads it (the first matching line decides), and of
-the files around it. No server: a real connection's admission is the target qualification's (task 18).
+"""Compose's PostgreSQL admission file and TLS: a lint of `deploy/compose/postgres/pg_hba.conf` read as the server
+reads it (the first matching line decides), and of the files around it. No server.
 
-- A recovery login (named `rcv_...`, a member of `dewpoint_recovery`) is admitted on one path alone: over SSL, to
-  `dewpoint`, from the operators' addresses, by SCRAM. Every other path rejects it explicitly, before any broader line:
-  TCP with or without SSL, the Unix socket, another database, replication; by its group and by its name.
-- A service's login still connects as before (TCP, its password), and the socket keeps the image's own rule.
+- A service's login connects over TCP by its password, and the socket keeps the image's own rule.
 - Compose serves TLS with the deployment's certificate (`make-dev-ca.sh` makes a development authority's, never
   committed) and uses this file; CI makes that authority before Compose starts."""
 
@@ -24,7 +20,6 @@ from tests.deploy.test_compose import service
 ROOT = Path(__file__).parents[3]
 POSTGRES = ROOT / "deploy" / "compose" / "postgres"
 HBA = POSTGRES / "pg_hba.conf"
-RECOVERY_GROUP = "dewpoint_recovery"
 
 
 @dataclass(frozen=True)
@@ -95,61 +90,6 @@ def decided(c: Connection) -> str:
                 line, c):  # fmt: skip
             return line.method
     return "reject"
-
-
-def _operator_address() -> str:
-    allowed = lines()[0]
-    assert allowed.address is not None
-    return str(next(ipaddress.ip_network(allowed.address).hosts()))
-
-
-def recovery(kind: str, *, ssl: bool = True, database: str = "dewpoint", address: str | None = None,
-             member: bool = True) -> Connection:  # fmt: skip
-    return Connection(kind, ssl, database, "rcv_alice", frozenset({RECOVERY_GROUP} if member else ()),
-                      None if kind == "local" else (address or _operator_address()))  # fmt: skip
-
-
-def test_the_allowed_recovery_line_comes_first_ssl_to_dewpoint_by_scram() -> None:
-    first = lines()[0]
-    assert (first.kind, first.databases, first.users) == ("hostssl", ("dewpoint",), (f"+{RECOVERY_GROUP}",))
-    assert first.method == "scram-sha-256"
-    assert first.address is not None and ipaddress.ip_network(first.address).num_addresses > 0
-
-
-def test_every_reject_line_is_there_for_the_group_and_the_name_and_before_any_broader_line() -> None:
-    rules = lines()
-    rejects = {(r.kind, r.databases, r.users) for r in rules if r.method == "reject"}
-    for users in ((f"+{RECOVERY_GROUP}",), ("/^rcv_",)):
-        for kind in ("host", "local"):
-            for database in ("all", "replication"):
-                assert (kind, (database,), users) in rejects, (kind, database, users)
-    first_other = next(n for n, r in enumerate(rules) if n > 0 and r.method != "reject")
-    assert all(r.method == "reject" for r in rules[1:first_other]) and len(rules[1:first_other]) == 8
-    assert not any(r.method == "reject" for r in rules[first_other:])
-
-
-def test_a_recovery_login_is_admitted_on_one_path_alone() -> None:
-    assert decided(recovery("tcp")) == "scram-sha-256"
-    refused = {
-        "another address": recovery("tcp", address="10.20.30.40"),
-        "TCP without SSL": recovery("tcp", ssl=False),
-        "the Unix socket": recovery("local"),
-        "another database": recovery("tcp", database="postgres"),
-        "a replication connection": recovery("tcp", database="replication"),
-        "replication on the socket": recovery("local", database="replication"),
-        "a revoked login, by name": recovery("tcp", address="10.20.30.40", member=False),
-        "a revoked login on the socket": recovery("local", member=False),
-        "a revoked login to another database": recovery("tcp", database="postgres", member=False),
-    }
-    assert {why: decided(c) for why, c in refused.items()} == {why: "reject" for why in refused}
-
-
-def test_no_line_a_recovery_login_could_reach_trusts_it() -> None:
-    databases = ("dewpoint", "postgres", "replication")
-    paths = [recovery(kind, ssl=ssl, database=database, address=address, member=member)
-             for kind in ("tcp", "local") for ssl in (True, False) for database in databases
-             for address in (None, "10.20.30.40", "127.0.0.1") for member in (True, False)]  # fmt: skip
-    assert {decided(c) for c in paths} <= {"reject", "scram-sha-256"}
 
 
 def test_a_services_login_still_connects_by_its_password_and_the_socket_keeps_the_images_rule() -> None:

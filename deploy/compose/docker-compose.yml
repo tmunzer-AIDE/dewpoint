@@ -24,10 +24,9 @@ x-app: &app
 services:
   postgres:
     image: postgres:16-alpine
-    # TLS and the admission file (2b-4b M4 recovery): the server's certificate and key from DEWPOINT_POSTGRES_TLS_DIR
+    # TLS and the admission file: the server's certificate and key from DEWPOINT_POSTGRES_TLS_DIR
     # (./postgres/make-dev-ca.sh writes a development authority's into ./postgres/tls; a deployment puts its own
-    # authority's there), the key copied for the server's own user first; recovery logins admitted on one path alone
-    # (./postgres/pg_hba.conf, docs/operations/deployment.md).
+    # authority's there), the key copied for the server's own user first; connections admitted by ./postgres/pg_hba.conf.
     entrypoint:
       - sh
       - -c
@@ -61,8 +60,6 @@ services:
     # Everything a start or an upgrade needs before the services run: the schema, then the deployment's Temporal
     # namespace, recorded once (every process that talks to Temporal checks its own against it); then, as the key
     # admin, this build's node types and a data key for any tenant without one.
-    # With DEWPOINT_AUDIT_S3_BUCKET set, `dewpoint deployment migrate` also records its intent and outcome there,
-    # under database-administration/, with this step's own put-only credentials.
     command:
       - sh
       - -c
@@ -73,14 +70,7 @@ services:
     environment:
       <<: *appenv
       DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_owner:${POSTGRES_PASSWORD}@postgres/dewpoint
-      # Optional: the bucket where `dewpoint deployment migrate` records its intent and outcome, with this step's own
-      # identity, put-only on <prefix>database-administration/ and given to no other service.
-      DEWPOINT_AUDIT_S3_BUCKET: ${DEWPOINT_AUDIT_S3_BUCKET:-}
-      DEWPOINT_AUDIT_S3_PREFIX: ${DEWPOINT_AUDIT_S3_PREFIX:-dewpoint/}
-      DEWPOINT_AUDIT_S3_ENDPOINT_URL: ${DEWPOINT_AUDIT_S3_ENDPOINT_URL:-}
-      DEWPOINT_AUDIT_S3_REGION: ${DEWPOINT_AUDIT_S3_REGION:-}
-      AWS_ACCESS_KEY_ID: ${DEWPOINT_ADMINISTRATION_AWS_ACCESS_KEY_ID:-}
-      AWS_SECRET_ACCESS_KEY: ${DEWPOINT_ADMINISTRATION_AWS_SECRET_ACCESS_KEY:-}
+      DEWPOINT_ADMIN_DATABASE_URL: postgresql+asyncpg://dewpoint_admin_login:${DEWPOINT_ADMIN_DB_PASSWORD}@postgres/dewpoint
     depends_on: { postgres: { condition: service_healthy } }
     restart: "no"
 
@@ -253,16 +243,11 @@ services:
     command: ["dewpoint", "retention"]
     environment:
       DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_retention_login:${DEWPOINT_RETENTION_DB_PASSWORD}@postgres/dewpoint
-      # It carries tenant erasures on too (docs/operations/erasure.md), through Temporal, decoding no payload.
-      DEWPOINT_TEMPORAL_ADDRESS: temporal:7233
-      DEWPOINT_TEMPORAL_NAMESPACE: ${DEWPOINT_TEMPORAL_NAMESPACE:-default}
-      DEWPOINT_TEMPORAL_PLAINTEXT: ${DEWPOINT_TEMPORAL_PLAINTEXT:-true}
-    # SIGTERM: the step in hand ends, and it exits 0; a sweep still running after this is cut, and resumes
+    # SIGTERM: the sweep in hand ends, and it exits 0; a sweep still running after this is cut, and resumes
     stop_grace_period: 10s
     restart: unless-stopped  # the SLO needs a successful sweep a day: one that ends comes back
     depends_on:
       migrate: { condition: service_completed_successfully }
-      temporal-namespace: { condition: service_completed_successfully }
 
   cel-evaluator:
     image: ${DEWPOINT_CEL_EVALUATOR_IMAGE:-dewpoint-cel-evaluator:dev}

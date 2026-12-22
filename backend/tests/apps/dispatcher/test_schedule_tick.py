@@ -3,7 +3,7 @@
 role, under the tick key `sched:<schedule_id>:<nominal time>`, so every retry of a tick finds what the first recorded.
 No tick is silently dropped: an enabled schedule's is a request (queued, or refused as admission refuses a durable
 source); a schedule disabled before its pause reached Temporal gives a `refused` request (`schedule_paused`), a deleted
-one's tombstone one (`schedule_deleted`); an `erasing` tenant's is an audited skip, never a request."""
+one's tombstone one (`schedule_deleted`)."""
 
 import asyncio
 import uuid
@@ -134,21 +134,6 @@ async def test_an_input_the_active_version_no_longer_takes_is_a_refused_request(
                | {"settings": {"input_schema": stricter}})  # fmt: skip
     assert (await publish(api_sessionmaker, ctx, wf, api_settings)).version is not None
     assert await ticked(dispatch_sessionmaker, ctx, schedule_id) == "refused:input_invalid"
-
-
-@pytest.mark.parametrize("status", ["erasing", "erased"])  # erased: a retained tombstone (2b-4a M4)
-async def test_an_erasing_tenants_tick_is_an_audited_skip(
-    ready, owner_sessionmaker, dispatch_sessionmaker, status: str
-) -> None:
-    ctx, _, schedule_id = ready
-    async with owner_sessionmaker() as s, s.begin():
-        await s.execute(text("update tenants set status = :s where id = :t"), {"s": status, "t": ctx.tenant_id})
-    assert await ticked(dispatch_sessionmaker, ctx, schedule_id) == "skipped:tenant_erasing"
-    assert await count(owner_sessionmaker, "run_requests") == 0
-    async with owner_sessionmaker() as s:
-        details = (await s.execute(text("select details from audit_log where action = 'schedule.tick_skipped'"))
-                   ).scalar_one()  # fmt: skip
-    assert details == {"schedule_id": str(schedule_id), "tick": key(schedule_id), "reason": "tenant_erasing"}
 
 
 async def lock_waiters(owner: Any) -> int:

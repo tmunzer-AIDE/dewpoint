@@ -24,7 +24,7 @@ from dewpoint.apps.worker.store import DbRunStore
 from dewpoint.engine.runtime.activities import ENGINE_QUEUE, ProjectInput, RunSummary
 from dewpoint.engine.runtime.ids import run_workflow_id
 from dewpoint.engine.runtime.workflow import RunGraph
-from tests.apps.dispatcher.support import begin, reasons, state
+from tests.apps.dispatcher.support import begin, state
 from tests.apps.test_admission import KEYS
 from tests.apps.test_runs import rpc
 from tests.apps.worker.harness import workers
@@ -158,23 +158,37 @@ async def test_an_absence_that_cant_be_trusted_keeps_the_start_unresolved(
     after = await state(owner_sessionmaker, request.id)
     assert after["request"] == ("starting", None, 0) and after["slot"] == 1
     assert await once(dispatch_sessionmaker, client, api_settings) == {}  # checked: not again before RECHECK
-    assert await reasons(owner_sessionmaker, request.id) == {}  # not yet past ALERT_AFTER: nothing to recover
 
 
-async def test_a_start_unresolved_past_its_alert_is_recorded_for_an_operator(
+async def test_a_start_whose_outcome_cant_be_read_ends_failed_start_unknown(
     queued, owner_sessionmaker, dispatch_sessionmaker, api_settings
 ) -> None:
-    """2b-4b M3: the error a start still unresolved after ALERT_AFTER raises is recorded, as the reason an operator's
-    command acts on."""
+    """A start Temporal still can't show once it has been `starting` for GIVE_UP: its request `dead`, its run `failed`,
+    both `start_unknown`, its slot released, audited. Before GIVE_UP it's only left unresolved."""
     _, _, request = queued
     await starting(dispatch_sessionmaker, request, api_settings)
+    unreadable = DescribeFails(rpc(RPCStatusCode.UNAVAILABLE))
+    await aged(owner_sessionmaker, request.id, reconcile.GIVE_UP - timedelta(minutes=1))
+    assert await once(dispatch_sessionmaker, unreadable, api_settings) == {"unresolved": 1}
+    assert (await state(owner_sessionmaker, request.id))["request"][0] == "starting"
     async with owner_sessionmaker() as s, s.begin():
-        await s.execute(text("update run_requests set starting_at = now() - interval '11 minutes' where id = :i"),
-                        {"i": request.id})  # fmt: skip
-    assert await once(dispatch_sessionmaker, DescribeFails(rpc(RPCStatusCode.UNAVAILABLE)), api_settings) == {
-        "unresolved": 1
-    }
-    assert await reasons(owner_sessionmaker, request.id) == {"start_unresolved": False}
+        late = text("update run_requests set starting_at = now() - cast(:d as interval), checked_at = null "
+                    "where id = :i")  # fmt: skip
+        await s.execute(late, {"i": request.id, "d": reconcile.GIVE_UP + timedelta(minutes=1)})
+    with structlog.testing.capture_logs() as seen:
+        assert await once(dispatch_sessionmaker, unreadable, api_settings) == {"start_unknown": 1}
+    after = await state(owner_sessionmaker, request.id)
+    assert after["request"][:2] == ("dead", "start_unknown") and after["slot"] == 0
+    assert after["run"][0] == "failed"
+    async with owner_sessionmaker() as s:
+        ended = text("select error_code, error_message from runs where id = :i")
+        row = (await s.execute(ended, {"i": request.id})).one()
+        audited = (await s.execute(text("select details from audit_log where action = 'run.request.dead' "
+                                        "and target_id = :i"), {"i": str(request.id)})).scalar_one()  # fmt: skip
+    assert row.error_code == "start_unknown" and "unknown" in row.error_message
+    assert audited == {"reason": "start_unknown"}
+    assert any(e["event"] == "start_unknown" and e["log_level"] == "error" for e in seen)
+    assert await once(dispatch_sessionmaker, unreadable, api_settings) == {}  # settled: nothing left to ask about
 
 
 @pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "from_before_0052"])
@@ -236,7 +250,8 @@ async def test_a_lost_reply_whose_run_already_ended_is_still_reconciled(
 ) -> None:
     """The owner's M3 checkpoints: a start accepted, its reply lost, and the run so quick that its end write (recorded,
     or refused) released the slot while the request was still `starting`. The reconciler finds it by when it entered
-    `starting`, never by a slot it no longer has; with its history unavailable it's never queued or started again."""
+    `starting`, never by a slot it no longer has; with its history unavailable it's never queued or started again: its
+    request is `started`, and a row its refused end write left `running` ends `history_missing`."""
     ctx, _, request = queued
     monkeypatch.setattr(reconcile, "GRACE", timedelta(0))  # its grace period over at once
     store = DbRunStore if end_write == "recorded" else RefusedEndWrite
@@ -249,23 +264,13 @@ async def test_a_lost_reply_whose_run_already_ended_is_still_reconciled(
     row = "succeeded" if end_write == "recorded" else "running"
     assert (before["request"][0], before["slot"], before["run"][0]) == ("starting", 0, row)
     # Its history unavailable (NOT_FOUND from a namespace that answers), and its slot gone: its end write ran, so a
-    # start did happen. Never back in the queue, never started again: unresolved, with an alert, for an operator.
-    with structlog.testing.capture_logs() as seen:
-        assert await once(dispatch_sessionmaker, DescribeFails(rpc(RPCStatusCode.NOT_FOUND)), api_settings) == {
-            "unresolved": 1
-        }
-    assert await state(owner_sessionmaker, request.id) == before
-    assert any(e["event"] == "start_history_missing" and e["log_level"] == "error" for e in seen)
-    assert await reasons(owner_sessionmaker, request.id) == {"start_history_missing": False}  # kept (2b-4b M3)
-    assert await begin(dispatch_sessionmaker, request, api_settings) is None  # not due: it isn't queued
-    async with owner_sessionmaker() as s, s.begin():  # its history back: asked again without waiting for RECHECK
-        await s.execute(text("update run_requests set checked_at = null where id = :i"), {"i": request.id})
-    assert await once(dispatch_sessionmaker, env.client, api_settings) == {"started": 1}
-    assert await reasons(owner_sessionmaker, request.id) == {}  # it resolved on its own
+    # start did happen. Never back in the queue, never started again: its request is `started`.
+    gone = DescribeFails(rpc(RPCStatusCode.NOT_FOUND))
+    assert await once(dispatch_sessionmaker, gone, api_settings) == {"ended": 1}
     after = await state(owner_sessionmaker, request.id)
-    assert (after["request"][0], after["slot"]) == ("started", 0)
-    assert after["run"][1] is not None  # its started_at, from the execution's own start
-    # A recorded end leaves nothing to settle; a refused one leaves a running row, ended from Temporal's result (§7.6).
+    assert (after["request"][0], after["slot"], after["run"][0]) == ("started", 0, row)
+    assert await begin(dispatch_sessionmaker, request, api_settings) is None  # not due: it isn't queued
+    # A recorded end leaves nothing to settle; a refused one leaves a running row, ended from Temporal's result.
     assert await once(dispatch_sessionmaker, env.client, api_settings) == (
         {} if end_write == "recorded" else {"ended": 1}
     )
@@ -303,8 +308,8 @@ async def test_an_end_write_in_flight_is_waited_for_before_an_absence_requeues(
         )
         await until_someone_waits(owner_sessionmaker)
         assert not settling.done()
-    assert await settling == "history_missing"
-    assert (await state(owner_sessionmaker, request.id))["request"][0] == "starting"
+    assert await settling == "ended"
+    assert (await state(owner_sessionmaker, request.id))["request"][0] == "started"
 
 
 async def test_a_refused_end_write_keeps_its_row_locked_until_its_slot_is_released(
@@ -338,41 +343,36 @@ async def test_a_refused_end_write_keeps_its_row_locked_until_its_slot_is_releas
     finally:
         go.set()
         await writing
-    assert await settling == "history_missing"
+    assert await settling == "ended"
     after = await state(owner_sessionmaker, request.id)
-    assert (after["request"][0], after["slot"], after["run"][0]) == ("starting", 0, "running")
+    assert (after["request"][0], after["slot"], after["run"][0]) == ("started", 0, "running")
 
 
 async def test_a_queued_request_whose_run_already_ended_is_never_started_again(
     queued, owner_sessionmaker, dispatch_sessionmaker, api_settings, env
 ) -> None:
     """An end write that lands only after an absence requeued its request (Temporal said NOT_FOUND for an execution
-    that was in fact live): the dispatcher never starts it again. It goes back to `starting`, without a slot, with an
-    alert, for the reconciler to verify or leave for an operator."""
+    that was in fact live): the dispatcher never starts it again. Its request is `started`, as its run's row says, with
+    an alert."""
     ctx, _, request = queued
     lost = await starting(dispatch_sessionmaker, request, api_settings)
     assert await dispatch.settle(dispatch_sessionmaker, lost, dispatch.Outcome("absent")) == "absent"
     async with owner_sessionmaker() as s, s.begin():  # the late end write
         await s.execute(text("update runs set status = 'succeeded', ended_at = now() where id = :i"), {"i": request.id})
     with structlog.testing.capture_logs() as seen:
-        assert await begin(dispatch_sessionmaker, request, api_settings) == dispatch.Held("run_ended")
+        assert await begin(dispatch_sessionmaker, request, api_settings) == dispatch.Ran()
     after = await state(owner_sessionmaker, request.id)
-    assert (after["request"][0], after["slot"], after["run"][0]) == ("starting", 0, "succeeded")
+    assert (after["request"][0], after["slot"], after["run"][0]) == ("started", 0, "succeeded")
     assert any(e["event"] == "start_after_end" and e["log_level"] == "error" for e in seen)
-    assert await reasons(owner_sessionmaker, request.id) == {"start_after_end": False}
-    async with owner_sessionmaker() as s, s.begin():
-        await s.execute(text("update run_requests set starting_at = now() - interval '1 hour' where id = :i"),
-                        {"i": request.id})  # fmt: skip
     gone = DescribeFails(rpc(RPCStatusCode.NOT_FOUND))
-    assert await once(dispatch_sessionmaker, gone, api_settings) == {"unresolved": 1}  # never back in the queue
-    assert await reasons(owner_sessionmaker, request.id) == {"start_after_end": False, "start_history_missing": False}
+    assert await once(dispatch_sessionmaker, gone, api_settings) == {}  # settled: never back in the queue
 
 
-async def test_a_leaked_slot_whose_history_is_gone_is_kept_with_an_alert(
+async def test_a_leaked_slot_whose_history_is_gone_is_released_with_an_alert(
     queued, owner_sessionmaker, dispatch_sessionmaker, api_settings
 ) -> None:
-    """The owner's ruling: a slot is never released solely because Temporal no longer has the run's history; it's left
-    unresolved, with an alert, for an operator."""
+    """A slot whose run's row has ended and whose history Temporal no longer has: nothing is left to run under it, so
+    it's released, with an alert."""
     _, _, request = queued
     found = await starting(dispatch_sessionmaker, request, api_settings)
     assert await dispatch.settle(dispatch_sessionmaker, found, dispatch.Outcome("started")) == "started"
@@ -380,17 +380,12 @@ async def test_a_leaked_slot_whose_history_is_gone_is_kept_with_an_alert(
         await s.execute(text("update runs set status = 'failed', ended_at = now() where id = :i"), {"i": request.id})
     with structlog.testing.capture_logs() as seen:
         assert await once(dispatch_sessionmaker, DescribeFails(rpc(RPCStatusCode.NOT_FOUND)), api_settings) == {
-            "unresolved": 1
+            "released": 1
         }
-    assert (await state(owner_sessionmaker, request.id))["slot"] == 1
+    assert (await state(owner_sessionmaker, request.id))["slot"] == 0
     assert {"event": "slot_history_missing", "log_level": "error"}.items() <= next(
         e for e in seen if e["event"] == "slot_history_missing"
     ).items()
-    assert await reasons(owner_sessionmaker, request.id) == {"slot_history_missing": False}
-    async with owner_sessionmaker() as s, s.begin():  # seen again, its first time kept
-        await s.execute(text("update run_requests set checked_at = null where id = :i"), {"i": request.id})
-    await once(dispatch_sessionmaker, DescribeFails(rpc(RPCStatusCode.NOT_FOUND)), api_settings)
-    assert await reasons(owner_sessionmaker, request.id) == {"slot_history_missing": True}
 
 
 async def test_a_starting_request_always_says_when_it_became_starting(queued, owner_sessionmaker) -> None:

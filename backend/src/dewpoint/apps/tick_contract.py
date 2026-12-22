@@ -25,12 +25,12 @@ WORKFLOW = "ScheduleTick"
 IDENTITY = "dewpoint-tick-contract/1"
 _REFUSALS = (
     "schedule_paused", "schedule_deleted", "schedule_catchup_expired",  # the tick's own
-    "tenant_erasing", "environment_not_recorded", "workflow_disabled", "not_active",
+    "environment_not_recorded", "workflow_disabled", "not_active",
     "no_current_build", "version_unusable", "node_type_retired", "cel_profile_retired", "csv_not_declared",
     "csv_mapping_invalid", "upload_not_found", "upload_expired", "upload_consumed", "input_invalid",
     "secret_index_limit",  # admission's
 )  # fmt: skip
-OUTCOMES = frozenset({"queued", "recorded", "refused", "skipped", "other", "skipped:tenant_erasing",
+OUTCOMES = frozenset({"queued", "recorded", "refused", "skipped", "other",
                       *(f"refused:{reason}" for reason in _REFUSALS)})  # fmt: skip
 TICK_IDENTITY = "tick_identity"
 SCHEDULE_UNKNOWN = "schedule_unknown"

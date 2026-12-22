@@ -7,8 +7,8 @@ In §7.2's order:
 1. the idempotency key is looked up first: an existing request is compared, with its own stored key version, and an
    exact retry returns it as it is now, whatever changed since (a rotation, the gate, the active version, a disable);
    another request under the key is a conflict;
-2. a new key passes the mutable checks: the tenant is active (not erasing, nor erased); the gate, for an interactive
-   source; the workflow's admission lock, enabled, its active version, the current build's ABI (as the dispatcher last
+2. a new key passes the mutable checks: the deployment's environment is recorded, for an interactive source; the
+   workflow's admission lock, enabled, its active version, the current build's ABI (as the dispatcher last
    recorded it: a missing or stale record fails closed), the closure executable under the lifecycle locks; the input
    schema;
 3. it's digested with the tenant's active key version, its trigger claimed, the secret index seeded, its envelope
@@ -64,7 +64,6 @@ from dewpoint.core.models.workflows import Workflow, WorkflowVersion
 from dewpoint.core.platform.service import NOT_RECORDED, recorded
 from dewpoint.core.plugins import lifecycle
 from dewpoint.core.requests import digest as digests
-from dewpoint.core.tenancy import lifecycle as tenant_lifecycle
 from dewpoint.core.workflows import drafts
 from dewpoint.core.workflows.service import DraftConflictError, lock_for_admission, other_abi
 from dewpoint.engine.graph import seeds
@@ -78,7 +77,6 @@ DURABLE = ("schedule", "webhook")  # recorded while the gate is off (§2.5); a r
 # transaction's start: a caller that admits several requests in one long transaction sees it go stale.
 BUILD_STALE = timedelta(minutes=2)
 
-TENANT_ERASING = "tenant_erasing"
 ENVIRONMENT_NOT_RECORDED = "environment_not_recorded"
 WORKFLOW_DISABLED = "workflow_disabled"
 NOT_ACTIVE = "not_active"
@@ -596,14 +594,10 @@ def _seeded(contract: seeds.SeedContract) -> dict[str, Any]:
 
 
 async def _open(s: AsyncSession, tenant_id: uuid.UUID, fields: dict[str, Any]) -> None:
-    """The tenant starts runs: it's active (an erasure's step 1 waits for this request, or this one sees `erasing`),
-    and, for an interactive source, the gate is open."""
-    await tenant_lifecycle.hold_shared(s, tenant_id)
+    """The tenant exists and, for an interactive source, the deployment's environment is recorded."""
     tenant = await s.get(Tenant, tenant_id, populate_existing=True)
     if tenant is None:
         raise WorkflowNotFoundError(str(fields["workflow_id"]))
-    if tenant.status != "active":  # erasing, or erased: a retained tombstone is never eligible again
-        raise _Refused(TENANT_ERASING, ["This tenant is being erased: it starts no run."])
     if fields["source"] in INTERACTIVE:
         platform = await recorded(s)
         if platform is None:

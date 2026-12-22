@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The dispatcher process (engine 2b spec §7.3), role `dewpoint_dispatch`. It checks the deployment's environment
-before it connects to Temporal (§2.1), encrypts every start with the tenant's key (§6.2), and each cycle observes the
-current build, dispatches what's due, matches inbound events (§8.3), and reports; the one that leads the reconciler
-(§7.6) also settles what starts left uncertain, and reports that apart."""
+"""The dispatcher process, role `dewpoint_dispatch`. It checks the deployment's environment before it connects to
+Temporal, encrypts every start with the tenant's key, and each cycle observes the current build, dispatches what's
+due, matches inbound events, and reports; the one that leads the reconciler also settles what starts left uncertain,
+and reports that apart."""
 
 import asyncio
 import os
@@ -19,9 +19,8 @@ from temporalio.worker import Worker
 
 from dewpoint.apps import stopping, tick_contract
 from dewpoint.apps.codec import KeyringKeys, data_converter
-from dewpoint.apps.dispatcher import budget, evidence, matching, recovery, start_call
+from dewpoint.apps.dispatcher import budget, failures, matching, start_call
 from dewpoint.apps.dispatcher.cancels import send_cancels
-from dewpoint.apps.dispatcher.commands import commands_once
 from dewpoint.apps.dispatcher.dispatch import Rotation, dispatch_once
 from dewpoint.apps.dispatcher.matching import Verified, match_once
 from dewpoint.apps.dispatcher.observe import observe, report
@@ -69,17 +68,14 @@ async def current_build(client: Client) -> str | None:
 async def cycle(
     sessionmaker: async_sessionmaker[AsyncSession], client: Client, keys: KeySource, settings: Settings, *,
     instance: uuid.UUID, reconciler: uuid.UUID, leader: Leader, rotation: Rotation, verified: Verified | None = None,
-    retention: evidence.Retention | None = None, pages: matching.Busy | None = None, drift: Drift | None = None,
+    pages: matching.Busy | None = None, drift: Drift | None = None,
 ) -> None:  # fmt: skip
     """One cycle: observe the current build, dispatch what's due, match inbound events, report; the leader also
-    reconciles, sends cancels, carries out the operator's commands and clears settled items' failure counts and
-    recovery reasons (2b-4b M3), keeps the Temporal Schedules in step
-    with their rows, reads their missed firings, reads the run executions' histories their evidence is due
-    (`evidence`), recounts the inbound-event counters due a recount and checks the ingress budget (2b-4b M3). An
-    observation that fails (Temporal, or the
-    database, briefly unavailable) dispatches and matches nothing this cycle, and the next one asks again: admission
-    would refuse a matched event's requests for good without a fresh record of the build (§7.2), which ages out
-    meanwhile."""
+    reconciles, sends cancels, clears settled items' failure counts, keeps the Temporal Schedules in step with their
+    rows, reads their missed firings, recounts the inbound-event counters due a recount and checks the ingress budget.
+    An observation that fails (Temporal, or the database, briefly unavailable) dispatches and matches nothing this
+    cycle, and the next one asks again: admission would refuse a matched event's requests for good without a fresh
+    record of the build, which ages out meanwhile."""
     try:
         build = await observe(sessionmaker, await current_build(client))
     except Exception as e:
@@ -96,15 +92,11 @@ async def cycle(
         settled = await reconcile_once(sessionmaker, client, keys, settings)
         settled.update({f"subrun_{k}": v for k, v in (await reconcile_subruns(sessionmaker, client)).items()})
         settled.update({f"cancel_{k}": v for k, v in (await send_cancels(sessionmaker, client)).items()})
-        settled.update({f"command_{k}": v for k, v in (await commands_once(sessionmaker, client)).items()})
-        if cleared := await recovery.settled(sessionmaker):  # settled items' counts, holds and reasons (2b-4b M3)
+        if cleared := await failures.settled(sessionmaker):  # settled items' failure counts and holds
             settled["settled_entries_cleared"] = cleared
         settled.update({f"schedule_{k}": v for k, v in (await sync_schedules(sessionmaker, client, leader)).items()})
         settled.update({f"misses_{k}": v for k, v in (await check_misses(sessionmaker, client)).items()})
         settled.update({f"strays_{k}": v for k, v in (await check_strays(sessionmaker, client)).items()})
-        kept = await (retention or evidence.Retention())(client)
-        checked = await evidence.check_evidence(sessionmaker, client, retention=kept)
-        settled.update({f"evidence_{k}": v for k, v in checked.items()})
         settled.update({f"recount_{k}": v for k, v in (await recount_once(sessionmaker)).items()})
         settled.update({f"budget_{k}": v for k, v in (await check_budget(sessionmaker, drift or Drift())).items()})
         await report(sessionmaker, reconciler, build_id, {**settled}, kind="reconciler")
@@ -188,13 +180,12 @@ async def _dispatch(
     instance = uuid.uuid4()
     reconciler, leader = uuid.uuid5(instance, "reconciler"), Leader(engine)
     log.info("dispatcher_started", instance=str(instance), build=this_build())
-    rotation, verified, retention, pages = Rotation(), Verified(), evidence.Retention(), matching.Busy()
+    rotation, verified, pages = Rotation(), Verified(), matching.Busy()
     drift = Drift()
 
     async def one() -> None:
         await cycle(sessionmaker, client, keys, settings, instance=instance, reconciler=reconciler, leader=leader,
-                    rotation=rotation, verified=verified, retention=retention, pages=pages,
-                    drift=drift)  # fmt: skip
+                    rotation=rotation, verified=verified, pages=pages, drift=drift)  # fmt: skip
 
     try:
         async with admission_worker(client, sessionmaker, keys):  # ends the process if it fails: Compose restarts it

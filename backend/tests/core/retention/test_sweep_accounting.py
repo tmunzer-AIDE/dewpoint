@@ -255,33 +255,3 @@ async def test_a_tenant_that_failed_keeps_the_sweep_unsuccessful_across_a_crash(
     assert resumed is not None and not resumed.succeeded
     assert [e[0] for e in await _entries(owner_sessionmaker, broken["t"])] == [str(resumed.id)]
     assert [e[0] for e in await _entries(owner_sessionmaker, fine["t"])] == [str(resumed.id)]
-
-
-async def test_a_tenant_erased_after_a_crash_has_its_counts_audited_and_nothing_more_deleted(
-    monkeypatch, owner_sessionmaker, retention_sessionmaker
-) -> None:
-    """The owner's second M2 review: counts kept by batches that committed are audited even once the tenant is no
-    longer active; recovery deletes nothing more of it (erasure's to sweep)."""
-    ctx = await tenant(owner_sessionmaker)
-    await tree(owner_sessionmaker, ctx, OLD)
-    await tree(owner_sessionmaker, ctx, OLD)
-    real = sweep._audit
-
-    async def dying(*args: Any, **kwargs: Any) -> None:
-        raise Died
-
-    monkeypatch.setattr(sweep, "_audit", dying)
-    with pytest.raises(Died):
-        await sweep.sweep(retention_sessionmaker, batch=1)
-    monkeypatch.setattr(sweep, "_audit", real)
-    await sql(owner_sessionmaker, "update tenants set status = 'erasing' where id = :t", t=ctx["t"])
-    later = await tree(owner_sessionmaker, ctx, OLD)  # past the cutoff, but its tenant is being erased
-    resumed = await sweep.sweep(retention_sessionmaker)
-    assert resumed is not None and resumed.succeeded
-    assert await _entries(owner_sessionmaker, ctx["t"]) == [(str(resumed.id), ZERO | {"runs": 2})]
-    assert await count(owner_sessionmaker, TREE_ROWS, r=later["root"]) > 0
-    async with owner_sessionmaker() as s:
-        open_rows = (
-            await s.execute(text("select count(*) from retention_sweep_tenants where audited_at is null"))
-        ).scalar()
-    assert open_rows == 0

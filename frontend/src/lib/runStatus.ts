@@ -55,7 +55,6 @@ export const runId = (id: string) => id.slice(0, 8);
 // (4e-1a ruling 4), so the code is worded here. A code from a later server has no words: its code is shown alone.
 const REASONS: Record<string, string> = {
   input_invalid: "Its input didn't fit the workflow's input.",
-  tenant_erasing: "The tenant is being erased: it starts no run.",
   environment_not_recorded: "This deployment isn't recorded yet, so it starts no live run.",
   workflow_disabled: "The workflow is disabled.",
   not_active: "The workflow has no published version.",
@@ -75,11 +74,13 @@ const REASONS: Record<string, string> = {
   schedule_catchup_expired: "Its tick was past its schedule's catch-up window.",
   envelope_unreadable: "Its input couldn't be opened to start it.",
   id_collision: "Another run held its id.",
-  start_check_unavailable: "Its start couldn't be checked: an infrastructure failure.",
   start_throttled: "Too many runs were starting at once.",
   start_refused: "Its start was refused.",
-  start_abandoned: "An operator ended it before it started.",
+  start_unknown: "Whether it started is unknown: Temporal never showed it. Run it again if it didn't run.",
 };
 
 /** Why a request didn't start, in words; null for no code, or one these words don't know. */
 export const reasonWords = (code: string | null): string | null => (code !== null && Object.hasOwn(REASONS, code) ? REASONS[code]! : null);
+
+/** What follows a reason's words: that nothing ran, except where the reason is that nobody knows (`start_unknown`). */
+export const afterReason = (code: string | null): string => (code === "start_unknown" ? "" : "Nothing ran.");

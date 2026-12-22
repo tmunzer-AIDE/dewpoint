@@ -22,9 +22,7 @@ from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
 from temporalio.client import Client
 
 from dewpoint.apps import admission, dev_run, stopping
-from dewpoint.apps.cli.recovery import recovery_cli
 from dewpoint.apps.codec import KeyringKeys, data_converter
-from dewpoint.apps.dispatcher import evidence
 from dewpoint.apps.environment import verify_environment
 from dewpoint.apps.plugin_loader import PluginLoadError, installed_plugins, prepare
 from dewpoint.apps.worker.deployment import Deployment, describe, set_current, this_build
@@ -32,9 +30,8 @@ from dewpoint.apps.worker.health import WorkerUnhealthyError
 from dewpoint.apps.worker.main import run as run_worker
 from dewpoint.core import logs
 from dewpoint.core.audit import service as audit_log
-from dewpoint.core.audit.administration import ADMINISTRATION, read_records
 from dewpoint.core.audit.anchor import AnchorSink, FileAnchorSink, anchor_all, anchor_freshness, verify_anchors
-from dewpoint.core.audit.monitor import Catalog, Login, Roster, Scope, drift, watch
+from dewpoint.core.audit.monitor import Roster, Scope, watch
 from dewpoint.core.audit.s3 import S3AnchorSink, bucket_problems, read_anchors
 from dewpoint.core.auth.sessions import SESSION_COOKIE
 from dewpoint.core.auth.users import (
@@ -56,7 +53,6 @@ from dewpoint.core.ingress import secrets_reseal
 from dewpoint.core.ingress.keys import retire_event_keys, rotate_event_key
 from dewpoint.core.models.identity import User
 from dewpoint.core.models.tenancy import Tenant
-from dewpoint.core.platform.boundary import ProofRefusedError, proof_evidence
 from dewpoint.core.platform.service import (
     EnvironmentMismatchError,
     EnvironmentNotRecordedError,
@@ -75,7 +71,6 @@ from dewpoint.core.plugins.registry import (
 from dewpoint.core.temporal_check import problems as temporal_problems
 from dewpoint.core.temporal_connect import TemporalConfigError
 from dewpoint.core.temporal_connect import connect as temporal_connect
-from dewpoint.core.tenancy import lifecycle as tenant_lifecycle
 from dewpoint.core.tenancy.service import NotKeyAdminError, ensure_tenant_event_keys, ensure_tenant_keys
 from dewpoint.engine.cel.profile import CURRENT_CEL_PROFILE
 from dewpoint.sdk import ManifestError
@@ -113,9 +108,8 @@ egress_cli = typer.Typer(
 platform_cli.add_typer(egress_cli, name="egress")
 api_cli = typer.Typer(no_args_is_help=True)
 app.add_typer(api_cli, name="api")
-temporal_cli = typer.Typer(help="Temporal, as this deployment reaches it (2b-4b M4).", no_args_is_help=True)
+temporal_cli = typer.Typer(help="Temporal, as this deployment reaches it.", no_args_is_help=True)
 app.add_typer(temporal_cli, name="temporal")
-app.add_typer(recovery_cli, name="recovery")  # an operator's, under their own recovery login
 
 
 async def _init(email: str, password: str) -> None:
@@ -364,22 +358,6 @@ _SCOPES = text(
     " kept group by scope"
 )
 _UNANCHORED = text("select min(created_at) from audit_log where scope = :s and seq > :after")
-# The database's administration, as the auditor reads it (task 7): the recovery group's members, the mappings, every
-# recovery login's attributes, the schema's revision
-_MEMBERS = text("select m.rolname from pg_auth_members a join pg_roles g on g.oid = a.roleid "
-                "join pg_roles m on m.oid = a.member where g.rolname = 'dewpoint_recovery'")  # fmt: skip
-_MAPPINGS = text("select login, revoked_at is not null from recovery_operators")
-_LOGINS = text(r"select rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls "
-               r"from pg_roles where rolname like 'rcv\_%' or rolname = any(:names)")  # fmt: skip
-_REVISION = text("select version_num from alembic_version")
-
-
-async def _catalog(s: AsyncSession) -> Catalog:
-    members = frozenset(str(row[0]) for row in (await s.execute(_MEMBERS)).all())
-    mappings = {str(login): bool(gone) for login, gone in (await s.execute(_MAPPINGS)).all()}
-    found = await s.execute(_LOGINS, {"names": sorted(members | mappings.keys())})
-    logins = {str(row[0]): Login(*(bool(v) for v in row[1:])) for row in found.all()}
-    return Catalog(members, mappings, logins, (await s.execute(_REVISION)).scalar())
 
 
 @audit.command("monitor")
@@ -416,24 +394,19 @@ def audit_monitor(
         newest[str(entry["scope"])] = max(newest.get(str(entry["scope"]), 0), int(entry["seq"]))
     keys = _public_keys(settings)
 
-    records = read_records(client, settings.audit_s3_bucket, settings.audit_s3_prefix + ADMINISTRATION)
-
-    async def _run() -> tuple[list[str], dict[str, Scope], datetime, Catalog]:
+    async def _run() -> tuple[list[str], dict[str, Scope], datetime]:
         async with _auditing() as s:
             problems = await verify_anchors(s, listing.entries, keys)
-            catalog = await _catalog(s)
             now: datetime = (await s.execute(text("select statement_timestamp()"))).scalar_one()  # the entries' clock
             database: dict[str, Scope] = {}
             for scope, top in (await s.execute(_SCOPES)).all():
                 oldest = (await s.execute(_UNANCHORED, {"s": scope, "after": newest.get(scope, 0)})).scalar()
                 database[str(scope)] = Scope(newest=int(top), oldest_unanchored=oldest)
-            return problems, database, now, catalog
+            return problems, database, now
 
-    problems, database, now, catalog = asyncio.run(_run())
+    problems, database, now = asyncio.run(_run())
     alerts, updated = watch(rostered, marks, database, newest, now, init=init)
     alerts = [("audit_verify_failed", "", problem) for problem in found + problems] + alerts
-    alerts += [("admin_record_problem", "", problem) for problem in records.problems]
-    alerts += drift(records.entries, catalog)  # the administration no record off the host explains
     if marks is not None or init:  # a lost state isn't made afresh: it stays alerted on until set up knowingly (--init)
         written = state.with_name(state.name + ".new")
         written.write_text(json.dumps(updated, sort_keys=True))
@@ -505,6 +478,10 @@ def keys_rewrap(batch_size: int = typer.Option(100, min=1, max=1000)) -> None:
     typer.echo(f"rewrapped {asyncio.run(_in_session(_run))} data key(s)")
 
 
+class _NoSuchTenantError(Exception):
+    """A key command's `--tenant` names no tenant."""
+
+
 @keys.command("rotate-dek")
 def keys_rotate_dek(tenant: str | None = typer.Option(None), platform: bool = typer.Option(False)) -> None:
     """Rotate one scope's data key. Existing ciphertext stays readable; new writes use the new version."""
@@ -520,14 +497,14 @@ def keys_rotate_dek(tenant: str | None = typer.Option(None), platform: bool = ty
 
     async def _run(s: AsyncSession) -> int:
         async with s.begin():
-            if tenant_id is not None:  # in the transaction that writes the key (the 2b-4 outline's fencing)
-                await tenant_lifecycle.require_active(s, tenant_id)
+            if tenant_id is not None and await s.get(Tenant, tenant_id) is None:
+                raise _NoSuchTenantError
             return await keyring.rotate(s, tenant_id)
 
     try:
         typer.echo(f"active data key version: {asyncio.run(_in_session(_run))}")
-    except tenant_lifecycle.TenantNotActiveError as e:
-        typer.echo(f"ERROR: {e} (or no such tenant)")
+    except _NoSuchTenantError:
+        typer.echo("ERROR: no such tenant")
         raise typer.Exit(1) from None
 
 
@@ -585,13 +562,14 @@ def keys_rotate_event_key(tenant: str = typer.Option(..., help="the tenant whose
     async def _run(s: AsyncSession) -> int:
         async with s.begin():
             await tenant_scope(s, tenant_id)
-            await tenant_lifecycle.require_active(s, tenant_id)
+            if await s.get(Tenant, tenant_id) is None:
+                raise _NoSuchTenantError
             return await rotate_event_key(s, keyring, tenant_id)
 
     try:
         typer.echo(f"inbound keypair version: {asyncio.run(_in_session(_run))}")
-    except tenant_lifecycle.TenantNotActiveError as e:
-        typer.echo(f"ERROR: {e} (or no such tenant)")
+    except _NoSuchTenantError:
+        typer.echo("ERROR: no such tenant")
         raise typer.Exit(1) from None
 
 
@@ -680,8 +658,8 @@ def _refused(e: TemporalConfigError) -> typer.Exit:
 
 @temporal_cli.command("check")
 def temporal_check() -> None:
-    """Read-only: Temporal's namespace as it reports itself, reached with this deployment's §10.4 settings: TLS
-    verified, a retention of at most 30 days (D3g), archival disabled. Exit 1 on a problem or when Temporal can't be
+    """Read-only: Temporal's namespace as it reports itself, reached with this deployment's settings: TLS
+    verified, a retention of at most 30 days, archival disabled. Exit 1 on a problem or when Temporal can't be
     asked; 2 when the settings are refused or the namespace isn't the deployment's recorded one."""
     settings = get_settings()
 
@@ -710,7 +688,7 @@ def temporal_check() -> None:
         typer.echo(f"PROBLEM: {problem}")
     if found:
         raise typer.Exit(1)
-    typer.echo("tls: verified; the namespace is within D3g's rules")
+    typer.echo("tls: verified; retention and archival are as required")
 
 
 async def _namespace_retention(settings: Settings) -> timedelta | None:
@@ -730,21 +708,6 @@ async def _namespace_retention(settings: Settings) -> timedelta | None:
     return timedelta(seconds=ttl.seconds, microseconds=ttl.nanos // 1000)
 
 
-async def _run_histories(settings: Settings, s: AsyncSession, tenant_id: uuid.UUID, version: int,
-                         *, record: bool) -> retire.RunProof | None:  # fmt: skip
-    """What Temporal shows of the tenant's run executions that could hold `version` (the owner's M3 rulings), in the
-    caller's transaction (`record`: whether to record what it shows); None when Temporal can't be asked."""
-    try:
-        client = await temporal_connect(settings)
-        before = await retire.candidates_before(s, tenant_id, version)
-        return await evidence.prove(s, client, tenant_id, before=before, record=record)
-    except TemporalConfigError as e:
-        raise _refused(e) from None
-    except Exception as e:  # unreachable, refused: unknown, never assumed
-        typer.echo(f"WARNING: the run executions couldn't be asked about ({type(e).__name__})")
-        return None
-
-
 @keys.command("retire")
 def keys_retire(
     version: int = typer.Option(..., min=1, help="the data-key version to retire"),
@@ -754,7 +717,7 @@ def keys_retire(
 ) -> None:
     """Retire a data-key version nothing needs (engine 2b spec §6.4): print every check, and with --confirm delete the
     version, audited, if all pass. Exit 1 when a dry run finds a check failing, 4 when --confirm does. A tenant's
-    version reads the Temporal namespace's retention, and asks Temporal about each run execution that could hold it.
+    version reads the Temporal namespace's retention.
     Exit 2 when no Temporal namespace is recorded or the configured one isn't it, before any connection. Run as
     dewpoint_admin."""
     if (tenant is None) != platform:
@@ -772,18 +735,13 @@ def keys_retire(
             await _verified_namespace(s, settings)
         retention = await _namespace_retention(settings) if tenant_id else None
         async with s.begin():
-            if not confirm:  # a dry run changes nothing, what it reads of Temporal included (the final review's I1)
+            if not confirm:  # a dry run changes nothing
                 await s.execute(text("SET TRANSACTION READ ONLY"))
             await tenant_scope(s, tenant_id)
-            histories = (await _run_histories(settings, s, tenant_id, version, record=confirm)
-                         if tenant_id else None)  # fmt: skip
             if not confirm:
-                found = await retire.checks(s, tenant_id, version, namespace_retention=retention,
-                                            run_histories=histories)  # fmt: skip
-                return found, False
+                return await retire.checks(s, tenant_id, version, namespace_retention=retention), False
             try:
-                return await retire.retire(s, tenant_id, version, namespace_retention=retention,
-                                           run_histories=histories), True  # fmt: skip
+                return await retire.retire(s, tenant_id, version, namespace_retention=retention), True
             except retire.NotRetiredError as e:
                 return e.checks, False
 
@@ -1108,16 +1066,6 @@ async def capacity_via_api(
                                     body={**change, "attestation": attestation})  # fmt: skip
 
 
-async def boundary_via_api(
-    client: httpx.AsyncClient, *, email: str, password: str, code: str, evidence: dict[str, str]
-) -> dict[str, object]:
-    """A namespace boundary recorded through the platform admin's API (D11, the owner's ruling on the 2b-4b M4
-    design). The row as the API shows it."""
-    return await _as_platform_admin(client, email=email, password=password, code=code, method="POST",
-                                    path="/api/v1/admin/platform/namespace-boundaries",
-                                    body=dict(evidence))  # fmt: skip
-
-
 async def _as_platform_admin(
     client: httpx.AsyncClient, *, email: str, password: str, code: str, method: str, path: str,
     body: dict[str, object],
@@ -1154,70 +1102,6 @@ async def _as_platform_admin(
             await call("POST", "/api/v1/auth/logout")
         except (CapacityApiError, httpx.HTTPError):
             pass
-
-
-@platform_cli.command("record-namespace-boundary")
-def platform_record_namespace_boundary(
-    api: str = typer.Option(..., "--api", envvar="DEWPOINT_API_URL", help="the API's origin, as the web reaches it"),
-    email: str = typer.Option(..., "--email", help="the platform admin's email: you sign in as them"),
-    proof: str = typer.Option(..., "--proof", help="D12's proof record (the JSON lines DEWPOINT_PROOF_OUT wrote)"),
-    name: str = typer.Option(..., "--name", help="the boundary's name, kept while the boundary holds: a rebuilt "
-                             "server recorded under the same name doesn't strand an erasure relying on it"),
-    attestation: str = typer.Option(..., "--attestation", help="where and how D12 was proven, kept with the row and "
-                                    "in the audit"),
-) -> None:  # fmt: skip
-    """Record this deployment's namespace boundary (D3g) through the platform admin's API (D11), tied to D12's proof
-    and to the server and namespace it holds for (2b-4b M4). First the proof record: a whole pass, both
-    configurations' inventories naming one server build. Then Temporal, with this deployment's own settings: the
-    namespace's id, its TLS verified, its retention at most 30 days, its archival disabled. Then you sign in with your
-    password and your authenticator's code. A development deployment's boundary only: production's waits for
-    real-target qualification. Exit 2 on a refused proof or setting, 1 on what Temporal shows."""
-    try:
-        evidence = proof_evidence(Path(proof).read_bytes())
-    except (OSError, ProofRefusedError) as e:
-        typer.echo(f"ERROR: the proof record is refused: {e if isinstance(e, ProofRefusedError) else type(e).__name__}")
-        raise typer.Exit(2) from None
-    settings = get_settings()
-
-    async def _described(s: AsyncSession) -> Any:
-        await _verified_namespace(s, settings)
-        try:
-            client = await temporal_connect(settings)
-            return await client.workflow_service.describe_namespace(
-                DescribeNamespaceRequest(namespace=settings.temporal_namespace)
-            )
-        except TemporalConfigError as e:
-            raise _refused(e) from None
-        except Exception as e:  # unreachable, refused: nothing recorded on an unknown
-            typer.echo(f"PROBLEM: Temporal couldn't be asked ({type(e).__name__})")
-            raise typer.Exit(1) from None
-
-    answer = asyncio.run(_in_session(_described))
-    problems = temporal_problems(answer, plaintext=settings.temporal_plaintext)
-    for problem in problems:
-        typer.echo(f"PROBLEM: {problem}")
-    if problems:
-        raise typer.Exit(1)
-    recorded = {"name": name, "namespace": settings.temporal_namespace, "namespace_id": answer.namespace_info.id,
-                "server_build": evidence.server_build, "proof_digest": evidence.digest,
-                "attestation": attestation}  # fmt: skip
-    password = typer.prompt("Password", hide_input=True)
-    code = typer.prompt("Authenticator code")
-
-    async def _go() -> dict[str, object]:
-        async with _api_client(api) as client:
-            return await boundary_via_api(client, email=email, password=password, code=code, evidence=recorded)
-
-    try:
-        shown = asyncio.run(_go())
-    except (CapacityApiError, httpx.HTTPError) as e:
-        typer.echo(f"ERROR: the API refused it: {e}" if isinstance(e, CapacityApiError) else "ERROR: the API is "
-                   f"unreachable ({type(e).__name__})")  # fmt: skip
-        raise typer.Exit(2) from None
-    typer.echo(
-        f"namespace boundary {shown['id']} recorded: {name}, namespace {recorded['namespace']} "
-        f"({recorded['namespace_id']}), server {evidence.server_build}, proof {evidence.digest}"
-    )
 
 
 @platform_cli.command("set-ingress-capacity")

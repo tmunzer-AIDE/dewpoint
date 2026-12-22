@@ -39,7 +39,7 @@ from temporalio.client import (
 from temporalio.testing import WorkflowEnvironment
 
 from dewpoint.apps import schedules
-from dewpoint.apps.dispatcher import budget, cancels, dispatch, evidence, matching, reconcile, schedule_sync
+from dewpoint.apps.dispatcher import budget, cancels, dispatch, matching, reconcile, schedule_sync
 from dewpoint.apps.dispatcher.recount import recount_once
 from dewpoint.core.db import tenant_scope
 from dewpoint.engine.runtime.ids import run_workflow_id
@@ -59,7 +59,6 @@ pytestmark = [
 SIZES = (1, 10, 50)
 QUEUE = "probe-nowhere"  # no worker polls it: an execution started there stays as the probe leaves it
 TIMING = {"cron": None, "every_s": 3600, "offset_s": 0, "time_zone": "UTC", "catchup_window_s": 600}
-RETENTION = timedelta(days=1)
 RESULTS: list[dict[str, Any]] = []
 
 
@@ -252,56 +251,6 @@ async def test_strays(n, server, owner_sessionmaker, dispatch_sessionmaker) -> N
 # --- run evidence and its proof ---------------------------------------------------------------------------------------
 
 
-async def _evidence(owner: Any, client: Client, n: int, *, signals: int = 0) -> dict[str, Any]:
-    ctx = await tenant(owner)
-    for _ in range(n):
-        workflow_id = run_workflow_id(str(ctx["t"]), str(uuid.uuid4()))
-        await target(client, workflow_id, closed=True, signals=signals)
-        await sql(owner, "insert into execution_evidence (tenant_id, workflow_id, started_at) "
-                  "values (:t, :w, now() - interval '1 hour')", t=ctx["t"], w=workflow_id)  # fmt: skip
-    return ctx
-
-
-@pytest.mark.parametrize("n", SIZES)
-async def test_run_evidence(n, server, owner_sessionmaker, dispatch_sessionmaker) -> None:
-    """Due rows, each a closed execution: a describe, then its whole history."""
-    await _evidence(owner_sessionmaker, server.client, n)
-    await measured(
-        "run_evidence",
-        n,
-        server.client,
-        lambda: evidence.check_evidence(dispatch_sessionmaker, server.client, retention=RETENTION),
-    )
-
-
-@pytest.mark.parametrize("n", (10, 100, 1_000))
-async def test_keys_retire_proof(n, server, owner_sessionmaker, admin_sessionmaker) -> None:
-    """`keys retire`'s proof over a tenant's executions with evidence (a dry run: nothing recorded)."""
-    ctx = await _evidence(owner_sessionmaker, server.client, n)
-
-    async def prove() -> Any:
-        async with admin_sessionmaker() as s, s.begin():
-            await tenant_scope(s, ctx["t"])
-            found = await evidence.prove(s, server.client, ctx["t"], before=None, record=False)
-            return {"retained": found.retained, "unread": found.unread, "lost": found.lost, "pending": found.pending}
-
-    await measured("keys_retire_proof", n, server.client, prove)
-
-
-@pytest.mark.parametrize("events", (1_000, 5_000))
-async def test_history_read(events, server) -> None:
-    """A closed execution's whole history, read page by page, at `events` signals."""
-    workflow_id = run_workflow_id(str(uuid.uuid4()), str(uuid.uuid4()))  # a tenant's: the codec seals its signals
-    await target(server.client, workflow_id, closed=True, signals=events)
-    described = await server.client.get_workflow_handle(workflow_id).describe()
-
-    async def read() -> dict[str, Any]:
-        found = await evidence._history(server.client, workflow_id, described.run_id)
-        return {"children": len(found.children)}
-
-    await measured("history_read", events, server.client, read)
-
-
 # --- each item's worst shapes (the owner's D16 ruling) ----------------------------------------------------------------
 
 
@@ -317,27 +266,6 @@ async def _visits(name: str, client: Client, run_visit: Callable[[], Awaitable[A
                     "max_seconds": max(v["seconds"] for v in visits),
                     "seconds": round(sum(v["seconds"] for v in visits), 3)})  # fmt: skip
     return visits
-
-
-@pytest.mark.parametrize("events", (1_000, 5_000))
-async def test_run_evidence_long_histories(events, server, owner_sessionmaker, dispatch_sessionmaker) -> None:
-    """Five due rows, each a closed execution of `events` events (250 a page): each pass reads at most `PAGES` pages of
-    each, its first describing it, until every one is read."""
-    await _evidence(owner_sessionmaker, server.client, 5, signals=events)
-    await _visits(f"run_evidence_{events}_events", server.client,
-                  lambda: evidence.check_evidence(dispatch_sessionmaker, server.client, retention=RETENTION),
-                  lambda outcome: "reading" not in outcome)  # fmt: skip
-
-
-async def test_run_evidence_near_temporals_limit(server, owner_sessionmaker, dispatch_sessionmaker) -> None:
-    """One closed execution of 50,000 events (Temporal's limit is 51,200), read `PAGES` pages a visit to its end."""
-    ctx = await _evidence(owner_sessionmaker, server.client, 1, signals=50_000)
-    async with owner_sessionmaker() as s:
-        query = text("select id from execution_evidence where tenant_id = :t")
-        row = (await s.execute(query, {"t": ctx["t"]})).scalar_one()
-    await _visits("run_evidence_50000_events", server.client,
-                  lambda: evidence._check(dispatch_sessionmaker, server.client, ctx["t"], row, RETENTION),
-                  lambda outcome: outcome != "reading")  # fmt: skip
 
 
 async def _incarnated(k: int, owner: Any, api: Any, admin: Any, dispatch: Any, settings: Any, client: Client, *,
@@ -475,7 +403,6 @@ async def test_whole_cycle(
     await _cancellable(owner_sessionmaker, server.client, full)
     await _schedules(full, owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker,
                      api_settings)  # fmt: skip
-    await _evidence(owner_sessionmaker, server.client, full)
 
     async def cycle() -> dict[str, Any]:
         done: dict[str, Any] = {}
@@ -486,7 +413,6 @@ async def test_whole_cycle(
             ("sync", lambda: schedule_sync.sync_schedules(dispatch_sessionmaker, server.client, Leading())),
             ("misses", lambda: schedule_sync.check_misses(dispatch_sessionmaker, server.client)),
             ("strays", lambda: schedule_sync.check_strays(dispatch_sessionmaker, server.client)),
-            ("evidence", lambda: evidence.check_evidence(dispatch_sessionmaker, server.client, retention=RETENTION)),
         ):
             t0 = time.monotonic()
             outcome = await step()
@@ -525,15 +451,12 @@ async def _worst_shapes(
         _, tombstone = await _incarnated(6, owner_sessionmaker, api_sessionmaker, admin_sessionmaker,
                                          dispatch_sessionmaker, api_settings, server.client, landed=5)  # fmt: skip
         await _tombstoned(owner_sessionmaker, tombstone)
-    long = await _evidence(owner_sessionmaker, server.client, full, signals=2_000)
     # Only these due: the misses of the incarnations of the 5-incarnation schedules, the strays found in Temporal (not
-    # the other schedules' earlier incarnations), the evidence of the long histories (not that of the runs made above)
+    # the other schedules' earlier incarnations)
     await sql(owner_sessionmaker, "update schedule_incarnations set misses_checked_at = case when schedule_id = "
               "any(:ids) then null else now() end", ids=incarnated)  # fmt: skip
     await sql(owner_sessionmaker, "update schedule_incarnations set checked_at = now() where schedule_id = any(:ids)",
               ids=incarnated)  # fmt: skip
-    await sql(owner_sessionmaker, "update execution_evidence set next_check_at = now() + interval '1 day' "
-              "where tenant_id <> :t", t=long["t"])  # fmt: skip
     await workers(owner_sessionmaker)  # recorded afresh: the setup outlasts their readiness
 
 
@@ -552,8 +475,6 @@ def _cycle(server: Any, dispatch_sessionmaker: Any, api_settings: Any, latency: 
             ("sync", lambda: schedule_sync.sync_schedules(dispatch_sessionmaker, server.client, Leading())),
             ("misses", lambda: schedule_sync.check_misses(dispatch_sessionmaker, server.client)),
             ("strays", lambda: schedule_sync.check_strays(dispatch_sessionmaker, server.client)),
-            ("retention", lambda: evidence.Retention()(server.client)),
-            ("evidence", lambda: evidence.check_evidence(dispatch_sessionmaker, server.client, retention=RETENTION)),
             ("recount", lambda: recount_once(dispatch_sessionmaker)),
         ):  # fmt: skip
             calls = Calls(latency)

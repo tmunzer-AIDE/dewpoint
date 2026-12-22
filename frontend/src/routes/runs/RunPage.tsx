@@ -18,7 +18,7 @@ import { ApiError } from "../../lib/client";
 import { START, findNode, idKey, nodesOf, portsOf, sameId } from "../../lib/graph";
 import { canStart } from "../../lib/runForm";
 import { canCancel, isEnded, runInstancesQuery, type Run, type RunStepSummary } from "../../lib/runs";
-import { reasonWords, runId } from "../../lib/runStatus";
+import { afterReason, reasonWords, runId } from "../../lib/runStatus";
 import { draftSnapshotQuery } from "../../lib/simulations";
 import { useDocumentTitle } from "../../lib/title";
 import { versionQuery } from "../../lib/triggers";
@@ -42,7 +42,7 @@ import { triggerOf, triggerWords } from "./trigger";
 import { useCancel } from "./useCancel";
 import { useRunReads } from "./useRunReads";
 
-/** Why a run couldn't be read: gone, the tenant's key gone during an erasure, or the read failed. */
+/** Why a run couldn't be read: gone, or the read failed. */
 function Unread({ tenantId, id, error, retry }: { tenantId: string; id: string; error: Error; retry: () => void }) {
   if (error instanceof ApiError && error.status === 404) {
     return (
@@ -67,7 +67,7 @@ function Unread({ tenantId, id, error, retry }: { tenantId: string; id: string; 
 }
 
 /** What a request that never started says in place of a run's banner (§5.4): waiting, cancelled before it started, or
- * why it couldn't start or was refused, by its code and words. Nothing ran. */
+ * why it couldn't start or was refused, by its code and words, and that nothing ran (unless that is unknown). */
 function Unstarted({ run }: { run: Run }) {
   if (run.status === "refused" || run.status === "dead") {
     const code = run.request?.reason ?? null;
@@ -75,7 +75,7 @@ function Unstarted({ run }: { run: Run }) {
     return (
       <p className="rounded-lg border border-danger bg-danger-bg px-3 py-2 text-small">
         {code && <span className="font-mono text-danger">{code}</span>}
-        {`${code ? " · " : ""}${words ? `${words} ` : ""}Nothing ran.`}
+        {`${code ? " · " : ""}${words ? `${words} ` : ""}${afterReason(code)}`.trimEnd()}
       </p>
     );
   }

@@ -21,9 +21,7 @@ ROLES = (
     "dewpoint_auditor",
     "dewpoint_dispatch",
     "dewpoint_ingress",
-    "dewpoint_recovery",
     "dewpoint_retention",
-    "dewpoint_start_check",
     "dewpoint_worker",
 )
 BASELINE = Path(__file__).parents[1] / "baseline.sql"

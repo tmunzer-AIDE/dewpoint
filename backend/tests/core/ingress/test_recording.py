@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 
 from dewpoint.core.crypto import events
 from dewpoint.core.ingress import identity
-from tests.core.ingress.support import digest, endpoint, events_of, key, record, sealed_layout, state, tenant_state
+from tests.core.ingress.support import digest, endpoint, events_of, key, record, state, tenant_state
 
 pytestmark = pytest.mark.usefixtures("development_deployment")
 
@@ -175,15 +175,10 @@ async def test_the_function_checks_the_batch_itself_whatever_its_caller_says(
     assert (await events_of(owner_sessionmaker, endpoint_id))[0]["size_bytes"] == 900
 
 
-@pytest.mark.parametrize("change", ["update webhook_endpoints set enabled = false where id = :e",
-                                    "update tenants set status = 'erasing' where id = :t",
-                                    "update tenants set status = 'erased' where id = :t"])  # fmt: skip
-async def test_a_disabled_endpoint_or_an_erasing_tenant_records_and_spends_nothing(
-    owner_sessionmaker, ingress_sessionmaker, change: str
-) -> None:
-    tenant, endpoint_id = await endpoint(owner_sessionmaker)
+async def test_a_disabled_endpoint_records_and_spends_nothing(owner_sessionmaker, ingress_sessionmaker) -> None:
+    _, endpoint_id = await endpoint(owner_sessionmaker)
     async with owner_sessionmaker() as s, s.begin():
-        await s.execute(text(change), {"e": endpoint_id, "t": tenant})
+        await s.execute(text("update webhook_endpoints set enabled = false where id = :e"), {"e": endpoint_id})
     before = await state(owner_sessionmaker, endpoint_id)
     assert await record(ingress_sessionmaker, endpoint_id, [(key(1), digest(1), b"one")]) == {"outcome": "unknown"}
     assert (await state(owner_sessionmaker, endpoint_id))["request_tokens"] == before["request_tokens"]
@@ -194,47 +189,6 @@ async def lock_waiters(owner) -> int:
     async with owner() as s:
         return int((await s.execute(text("select count(*) from pg_stat_activity where wait_event_type = 'Lock'"))
                     ).scalar_one())  # fmt: skip
-
-
-async def test_a_tenant_marked_erasing_first_is_refused_by_a_recording_that_waited(
-    owner_sessionmaker, ingress_sessionmaker
-) -> None:
-    """The owner's second review: ingress holds the tenant's lifecycle lock shared while it records, so marking a tenant
-    `erasing` (2b-4's transition takes that lock exclusively) can't commit between ingress's check and its insert."""
-    tenant, endpoint_id = await endpoint(owner_sessionmaker)
-    async with owner_sessionmaker() as s, s.begin():
-        await s.execute(
-            text("select pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"dewpoint:tenant:{tenant}"}
-        )
-        await s.execute(text("update tenants set status = 'erasing' where id = :t"), {"t": tenant})
-        pending = asyncio.create_task(record(ingress_sessionmaker, endpoint_id, [(key(1), digest(1), b"one")]))
-        for _ in range(300):
-            if await lock_waiters(owner_sessionmaker):
-                break
-            await asyncio.sleep(0.01)
-        else:
-            raise AssertionError("the recording didn't wait for the tenant's lock")
-    assert await pending == {"outcome": "unknown"}
-    assert await events_of(owner_sessionmaker, endpoint_id) == []
-
-
-async def test_a_recording_holds_the_tenants_lock_until_it_commits(owner_sessionmaker, ingress_sessionmaker) -> None:
-    tenant, endpoint_id = await endpoint(owner_sessionmaker)
-    lock = text("select pg_advisory_xact_lock(hashtextextended(:k, 0))")
-    async with ingress_sessionmaker() as s, s.begin():
-        from tests.core.ingress.support import RECORD
-
-        params = {"e": endpoint_id, "refusal": None, "read": 0, "ids": [uuid.uuid4()],
-                  "sealed": [sealed_layout(b"one", 1)], "versions": [1], "dedupe": [key(1)],
-                  "digests": [digest(1)]}  # fmt: skip
-        assert dict((await s.execute(RECORD, params)).scalar_one())["outcome"] == "recorded"
-        with pytest.raises(Exception, match="lock timeout|canceling statement"):
-            async with owner_sessionmaker() as other, other.begin():
-                await other.execute(text("set local lock_timeout = '200ms'"))
-                await other.execute(lock, {"k": f"dewpoint:tenant:{tenant}"})
-    async with owner_sessionmaker() as other, other.begin():  # committed: erasure may proceed, after the insert
-        await other.execute(lock, {"k": f"dewpoint:tenant:{tenant}"})
-    assert len(await events_of(owner_sessionmaker, endpoint_id)) == 1
 
 
 MIB = 1024 * 1024

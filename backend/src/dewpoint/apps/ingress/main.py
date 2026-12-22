@@ -173,7 +173,6 @@ def create_app(settings: IngressSettings | None = None, *, clock: Callable[[], f
         if (
             endpoint is None
             or not endpoint.enabled
-            or not endpoint.tenant_active
             or not _allowed(address, endpoint.allowlist)
             or not authenticate(endpoint, request.headers, body, clock(), key)
         ):

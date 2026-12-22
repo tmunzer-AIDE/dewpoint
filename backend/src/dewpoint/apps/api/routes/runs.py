@@ -362,7 +362,7 @@ async def run_input(
 ) -> dict[str, object]:
     """What a run was admitted with, read back from its request's own envelope, redacted, never recomputed (the runs
     design §4.3): a step test's seeds, or the workflow's input, a CSV start's rows (or a re-run's of one) left out. A
-    tenant's key gone (an erasure) reads as `unreadable`, never an error. Beside the input, the names its start form
+    tenant's key gone reads as `unreadable`, never an error. Beside the input, the names its start form
     picked, each for the value read back here (the 4f-3 design §4.1)."""
     await _ran(db, ctx, run_id)
     request = await db.get(RunRequest, run_id)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The recount of inbound-event counters (engine 2b spec §8.3; "Retained storage" in the 2b-3b outline), by the
 leader. Each tenant `recount_candidates()` picks (at most every 10 minutes) is recounted in one transaction, under the
-one lock order: the tenant's lifecycle lock shared, its endpoint rows in id order, its counter row, all held **before**
+one lock order: its endpoint rows in id order, its counter row, all held **before**
 it counts, so no insert or match in flight is overwritten by a stale total. Every pending and retained counter that
 drifted from what the events say is corrected and warned about. The leader also checks the deployment's ingress
 budget against what's outstanding (the owner's ruling on 2b-4b's M3 checkpoint 4), alerting on any difference."""
@@ -15,7 +15,6 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from dewpoint.apps.dispatcher import budget
-from dewpoint.apps.dispatcher.dispatch import tenant_lock
 from dewpoint.core.db import tenant_scope
 from dewpoint.core.models.ingress import InboundEvent, TenantEventCounters, WebhookEndpoint
 
@@ -103,8 +102,6 @@ async def recount_tenant(sessionmaker: async_sessionmaker[AsyncSession], tenant_
 
 async def _recount(s: AsyncSession, tenant_id: uuid.UUID, drifts: list[dict[str, object]]) -> int:
     await tenant_scope(s, tenant_id)
-    await s.execute(text("select pg_advisory_xact_lock_shared(hashtextextended(:k, 0))"),
-                    {"k": tenant_lock(tenant_id)})  # fmt: skip
     endpoints = (
         await s.execute(
             select(WebhookEndpoint).where(WebhookEndpoint.tenant_id == tenant_id).order_by(WebhookEndpoint.id)
