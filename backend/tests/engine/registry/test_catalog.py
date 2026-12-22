@@ -139,11 +139,11 @@ def test_manifest_schemas_must_use_resolvable_local_refs() -> None:
     assert any("must name an entry" in p for p in validate_plugin_manifest(m))
 
 
-def test_catalog_lookup_and_states() -> None:
-    cat = Catalog(spec_from_manifest(n, "deprecated") for n in TESTKIT.manifest()["nodes"])
+def test_catalog_lookup() -> None:
+    cat = Catalog(spec_from_manifest(n) for n in TESTKIT.manifest()["nodes"])
     spec = cat.get("testkit.echo@1")
-    assert spec is not None and spec.state == "deprecated" and spec.ref == "testkit.echo@1"
+    assert spec is not None and spec.ref == "testkit.echo@1"
     assert cat.get("testkit.echo@2") is None
-    both = catalog(PLUGIN, TESTKIT, states={"flow.if@1": "retired"})
+    both = catalog(PLUGIN, TESTKIT)
     if_spec = both.get("flow.if@1")
-    assert if_spec is not None and if_spec.state == "retired" and if_spec.ports == ("true", "false")
+    assert if_spec is not None and if_spec.ports == ("true", "false")

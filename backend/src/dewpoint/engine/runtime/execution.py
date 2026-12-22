@@ -159,7 +159,6 @@ CANCELLED = Failure("cancelled", "The run was cancelled.")
 AMBIGUOUS = "ambiguous"  # a manifest's side_effect: the request may have been sent
 CONTINUE = "continue"  # `_drive`'s answer when the execution continues-as-new
 YIELD_TIMER_S = 0.001  # the durable timer that ends a workflow task once its budget is spent (spec §5.6)
-CANCEL_PENDING_YIELD = "cancel-pending-yield"  # the patch that cancels it as an execution closes (#16, ENGINE_ABI 8)
 CLAIM_REFUSED = "A claim this run may not read, or that doesn't exist."
 INPUT_INVALID = "input_invalid"  # a sub-flow's input that doesn't match its schema, found where it's resolved
 SPILLS = uuid.UUID("2b1b5e11-0000-4000-8000-000000000522")  # spilled values' claim ids: from where they were spilled
@@ -1386,11 +1385,10 @@ class Execution:
         """The execution closes in this workflow task (its result, its continue-as-new or its failure goes out), and
         yields no more: a yield timer still pending is cancelled with it. Units share that timer and race it, so one's
         result can win and the execution carry on to its close, the timer never awaited; were it to fire while the
-        closing task is in flight, Temporal would refuse the close (UNHANDLED_COMMAND, #16's extra failure), and a
-        cancel in the same completion drops the fire. Versioned (`workflow.patched`): a history recorded without the
-        cancel replays as it ran (ENGINE_ABI 8)."""
+        closing task is in flight, Temporal would refuse the close (UNHANDLED_COMMAND), and a cancel in the same
+        completion drops the fire."""
         timer = self._yield_timer
-        if timer is not None and not timer.done() and workflow.patched(CANCEL_PENDING_YIELD):
+        if timer is not None and not timer.done():
             timer.cancel()
 
     def _charge_sent(self, value: Any) -> None:

@@ -104,7 +104,7 @@ async def test_an_input_that_doesnt_open_is_unreadable_its_key_gone_included(
                         {"junk": b"\x00" * 48, "r": broken.id})  # fmt: skip
     unreadable = {"read_back": "unreadable", "input": None, "seeds": None, "names": {}}
     assert await read(keyed_app, owner_sessionmaker, api_settings, ctx, broken.id) == unreadable
-    keyed_app.state.keys = FixtureKeys(missing={str(ctx.tenant_id)})  # an erasure took the tenant's key
+    keyed_app.state.keys = FixtureKeys(missing={str(ctx.tenant_id)})  # the tenant's key is gone
     assert await read(keyed_app, owner_sessionmaker, api_settings, ctx, kept.id) == unreadable
 
 

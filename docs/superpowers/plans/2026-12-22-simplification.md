@@ -142,13 +142,15 @@ them. Erasure (2.2) goes before recovery (2.3) because it imports the evidence a
 
 ### 2.1 One baseline migration
 
-- **Goes:** the 69 revisions, `migrations/online.py`, `migrations/equivalents.py`, `core/platform/inventory.py` (a cutover for databases from
+- **Goes:** the 75 revisions, `migrations/online.py`, `migrations/equivalents.py`, `core/platform/inventory.py` (a cutover for databases from
   before old migration 0040), `expected_0053.json`,
   `snapshot_0053.sql`, `backend/tests/migrations/` (except a test that the baseline applies and matches the models),
   `dewpoint deployment migrate`'s recording of intent and outcome, `DEWPOINT_EXPECTED_DATABASE`,
-  `DEWPOINT_UPGRADE_SETTINGS_ATTESTED`, and the upgrade sections of `docs/operations/deployment.md`.
+  `DEWPOINT_UPGRADE_SETTINGS_ATTESTED`, the `keys tick-cutover` and `schedules inventory-cutover` commands (the
+  baseline records both cutovers), and the upgrade sections of `docs/operations/deployment.md`.
 - **Replaces it:** one revision, `0001_baseline`, that executes `migrations/baseline.sql`: a schema-only dump of a
-  database migrated to today's head, with its functions, policies and grants.
+  database migrated to today's head, with its functions, policies and grants, and the rows a new database starts
+  with. `tests/core/test_baseline.py` checks that it applies and matches the models.
 - **Lost:** upgrading a database created by an earlier commit.
 - **Done when:** a schema dump of a database built from the old chain equals one built from the baseline (checked
   once, in the pull request), and the whole suite passes on the baseline.
@@ -172,11 +174,13 @@ them. Erasure (2.2) goes before recovery (2.3) because it imports the evidence a
   `apps/api/routes/namespace_boundaries.py`; the roles `dewpoint_recovery` and `dewpoint_start_check`;
   `deploy/temporal/` (the Go server and authorizer); `backend/tests/proofs/`, `backend/tests/qualification/`;
   `docs/operations/temporal-certificates.md` where it concerns them; `core/crypto/retire.py`'s dependence on
-  evidence (key retirement then needs only "no row still uses this key").
+  evidence (its `run_histories` check; the payload floor, open runs, records, digests and schedule checks stay).
 - **Kept:** `apps/dispatcher/observe.py` (the current build, which admission reads), `failures.py` (bounded
   retry) and `budget.py` (a pass's time budget).
-- **Replaces it:** in `apps/dispatcher/reconcile.py`, a start whose outcome can't be read from Temporal after its
-  retries is marked `failed` with reason `start_unknown`. An admin re-runs it from the Runs page.
+- **Replaces it:** in `apps/dispatcher/reconcile.py`, a start whose outcome can't be read from Temporal for 10
+  minutes is marked `failed` with reason `start_unknown`, and a run whose history Temporal no longer has, `failed`
+  with `history_missing`. An admin re-runs it from the Runs page. A held item is released by deleting its
+  `work_failures` row.
 - **Lost:** proof that a run whose history was lost never executed anything. Rare; the run page says the outcome
   is unknown.
 - **Done when:** the reconciler test for an unreadable start ends in `failed / start_unknown`, and a search for
@@ -202,7 +206,7 @@ them. Erasure (2.2) goes before recovery (2.3) because it imports the evidence a
   `apps/dispatcher/dispatch.py`, `core/workflows/service.py`), and `docs/operations/plugin-lifecycle.md`'s
   deprecation and retirement sections (including the config-migration sentence, which describes nothing built).
 - **Kept:** `plugins sync`, the contract hash, and the loader's `version_unusable` refusal of a version whose node
-  type the build lacks.
+  type the build lacks. `plugins sync` now warns about registered node types the build lacks.
 - **Lost:** removing a node type's code in an orderly way while runs use it. Until then a node type is removed by
   a release note.
 - **Done when:** publish, activate and start take no advisory lock on node types, and their tests pass.
@@ -211,7 +215,8 @@ them. Erasure (2.2) goes before recovery (2.3) because it imports the evidence a
 
 - **Goes:** `core/audit/s3.py`, `monitor.py`, `administration.py`, `prune.py`, their settings
   (`DEWPOINT_AUDIT_S3_*`, the administration credentials) and CLI commands.
-- **Kept:** the hash chain, the signed anchor file, `dewpoint audit verify`, `audit freshness`.
+- **Kept:** the hash chain, the signed anchor file, `dewpoint audit verify`, `audit freshness`, and `audit anchor`
+  as one pass by hand.
 - **Adds to the UI:** nothing here; the audit log page is phase 4.
 - **Lost:** a built-in off-host anchor. The README says to copy the anchor file off the host.
 - **Done when:** `audit verify` passes in the Compose run and no setting names S3.
@@ -220,24 +225,29 @@ them. Erasure (2.2) goes before recovery (2.3) because it imports the evidence a
 
 - **Roles:** `dewpoint_api`; `dewpoint_engine` (today's worker, dispatch and retention); `dewpoint_ingress`
   (unchanged: three functions, no table); `dewpoint_admin` (today's admin and auditor). Grants in the baseline are
-  merged accordingly; `deploy/compose/initdb/10-roles.sh` and `pg_hba.conf` follow.
+  merged accordingly; `deploy/compose/initdb/10-roles.sh` follows. `pg_hba.conf`, `make-dev-ca.sh` and TLS between
+  the services and Compose's PostgreSQL go.
 - **Containers:** the retention loop and the audit-anchor loop become periodic tasks of the dispatcher process
-  (`apps/dispatcher/main.py`); the `retention` and `audit-anchor` services go. The anchor's health is part of the
-  dispatcher's health check.
-- **Result:** `.env` needs 4 database passwords instead of 7; Compose runs postgres, temporal, api, worker,
-  dispatcher, cel-evaluator, ingress, web.
+  (`apps/dispatcher/periodic.py`); the `retention` and `audit-anchor` services go, and `dewpoint retention` and
+  `dewpoint audit anchor` run one pass by hand. The anchor's health is the dispatcher's health check.
+- **Result:** `.env` needs 4 database passwords instead of 7, beside the owner's and Temporal's; Compose runs
+  postgres, temporal (with its schema, namespace and UI services), api, worker, dispatcher, cel-evaluator, ingress,
+  web.
 - **Lost:** a smaller blast radius per process, and retention or anchoring surviving a dispatcher that is down.
 - **Done when:** the role × endpoint and row-level-security tests pass with four roles, and the SIGTERM check
   covers the merged loops.
 
 ### 2.8 One ABI's histories, and the documents
 
-- **Goes:** `backend/tests/engine/replay/dewpoint-0.1.0+abi1` to `+abi10` (20 MB), the "never rewritten" rule in
-  `tests/engine/replay/gate.py` and its CI step, the `workflow.patched("cancel-pending-yield")` branch in
-  `engine/runtime/execution.py`, and the changelog comment in `engine/__init__.py`.
-- **Kept:** `test_replay.py` over the current histories, re-recorded with `record.py` when the engine changes.
+- **Goes:** `backend/tests/engine/replay/dewpoint-0.1.0+abi1` to `+abi10` (20 MB), `tests/engine/replay/gate.py`
+  (the "never rewritten" rule was all it did) with its tests and its CI step, the
+  `workflow.patched("cancel-pending-yield")` branch in `engine/runtime/execution.py` (the cancel is now
+  unconditional), and the changelog comment in `engine/__init__.py`.
+- **Kept:** `test_replay.py` over the current histories, re-recorded with `record.py` when the engine changes. The
+  abi11 histories were re-recorded in place; none held the patch's marker.
 - **Documents:** `docs/operations/` reduced to what still exists (deployment, runs, key rotation, audit, egress,
-  ingress, retention, CEL evaluator), each rewritten to what an operator does. O2 decided here.
+  ingress, retention, CEL evaluator), each rewritten to what an operator does; `temporal-certificates.md` goes, its
+  part on an external Temporal folded into `deployment.md`. O2 is left open: `docs/superpowers/` is untouched.
 - **Done when:** the replay test passes, and no runbook mentions a removed command.
 
 ## Phase 3: inside the engine

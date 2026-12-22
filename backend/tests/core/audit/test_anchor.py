@@ -94,19 +94,25 @@ async def test_lag_is_judged_on_the_database_clock(
         assert await anchor_freshness(s, timedelta(0), now=datetime(2000, 1, 1, tzinfo=UTC)) == []
 
 
-async def test_auditor_role_is_narrow(auditor_sessionmaker) -> None:
+async def test_the_roles_that_anchor_never_write_the_chain_or_change_an_anchor(
+    admin_sessionmaker, dispatch_sessionmaker
+) -> None:
+    """An admin login and the dispatcher's read the chain whole and add anchors: neither writes a row of the chain but
+    through `audit_append`, nor changes or deletes an anchor."""
     import pytest
     from sqlalchemy.exc import DBAPIError
 
-    for stmt in (
-        "select 1 from users",
-        "select 1 from connections",
-        "select 1 from data_keys",
-        "insert into audit_log(scope,action,prev_hash,hash,created_at) values ('x','y','\\x00','\\x00',now())",
-    ):
-        with pytest.raises(DBAPIError, match="permission denied"):
-            async with auditor_sessionmaker() as s, s.begin():
-                await s.execute(text(stmt))
+    for maker in (admin_sessionmaker, dispatch_sessionmaker):
+        for stmt in (
+            "insert into audit_log(scope,action,prev_hash,hash,created_at) values ('x','y','\\x00','\\x00',now())",
+            "update audit_log set action = 'z'",
+            "delete from audit_log",
+            "update audit_anchors set seq = 0",
+            "delete from audit_anchors",
+        ):
+            with pytest.raises(DBAPIError, match="permission denied"):
+                async with maker() as s, s.begin():
+                    await s.execute(text(stmt))
 
 
 async def test_anchor_freshness_flags_unanchored_rows(tmp_path, api_sessionmaker, auditor_sessionmaker) -> None:
@@ -139,7 +145,7 @@ async def test_a_run_cut_before_its_commit_is_written_again_and_still_verifies(
 ) -> None:
     """Compose's SIGKILL at the end of the anchor job's grace can cut a run after the file's write and before its
     transaction commits: the database records nothing, so the next run signs the same head again. The file then holds
-    two signed lines for it, and verification accepts both (the S3 sink refuses the second: test_s3_anchors)."""
+    two signed lines for it, and verification accepts both."""
     key = Ed25519PrivateKey.generate()
     sink = FileAnchorSink(tmp_path / "anchors.jsonl", key)
     async with api_sessionmaker() as s, s.begin():
@@ -184,30 +190,3 @@ async def test_an_anchor_signs_no_row_its_synchronous_standby_lacks(
     assert await asyncio.wait_for(anchored, 30) >= 1
     assert signed_meanwhile == []
     assert [e for e in sink.entries() if e["scope"] == "platform" and e["seq"] == seq]
-
-
-async def test_anchors_verify_by_their_key_ids_across_a_rotation(api_sessionmaker, auditor_sessionmaker) -> None:
-    """D6: each anchor names its key's id, signed into it; verifying keeps every id's public key (rotation), and an
-    anchor whose id isn't known, or whose id was swapped, fails."""
-    from dewpoint.core.audit.s3 import S3AnchorSink, read_anchors
-    from tests.core.audit.fake_s3 import FakeS3
-
-    old, new, bucket = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate(), FakeS3()
-    for key, kid in ((old, "audit-1"), (new, "audit-2")):
-        async with api_sessionmaker() as s, s.begin():
-            await record(s, tenant_id=None, actor_id=None, action="auth.login")
-        async with auditor_sessionmaker() as s, s.begin():
-            assert await anchor_all(s, S3AnchorSink(bucket, "b", "p/", key, kid)) == 1  # type: ignore[arg-type]
-    entries = read_anchors(bucket, "b", "p/", kept=timedelta(days=435)).entries  # type: ignore[arg-type]
-    both = {"audit-1": old.public_key(), "audit-2": new.public_key()}
-    async with auditor_sessionmaker() as s:
-        assert await verify_anchors(s, entries, both, max_lag=timedelta(0)) == []
-        rotated_away = await verify_anchors(s, entries, {"audit-2": new.public_key()}, max_lag=timedelta(0))
-        assert "platform:1: anchor signed with an unknown key (audit-1)" in rotated_away
-        wrong = await verify_anchors(s, entries, {"audit-1": new.public_key(), "audit-2": new.public_key()},
-                                     max_lag=timedelta(0))  # fmt: skip
-        assert "platform:1: bad anchor signature" in wrong
-        # the id is signed: relabelled, even to an id under the same key, the anchor fails
-        swapped = [dict(e, kid="audit-2") if e["seq"] == 1 else e for e in entries]
-        same = {"audit-1": old.public_key(), "audit-2": old.public_key()}
-        assert "platform:1: bad anchor signature" in await verify_anchors(s, swapped, same, max_lag=timedelta(0))

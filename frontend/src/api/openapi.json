@@ -1,70 +1,6 @@
 {
   "components": {
     "schemas": {
-      "AbandonEvidence": {
-        "description": "An abandonment's evidence (task 10): the identifiers (the leader checks each against the record), the Temporal\nresponse its operator saw, their rationale, and a visibility result if any (recorded, never proof).",
-        "properties": {
-          "rationale": {
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Rationale",
-            "type": "string"
-          },
-          "request_id": {
-            "format": "uuid",
-            "title": "Request Id",
-            "type": "string"
-          },
-          "start_request_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Start Request Id"
-          },
-          "temporal_response": {
-            "$ref": "#/components/schemas/TemporalResponse"
-          },
-          "tenant_id": {
-            "format": "uuid",
-            "title": "Tenant Id",
-            "type": "string"
-          },
-          "visibility": {
-            "anyOf": [
-              {
-                "maxLength": 1000,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Visibility"
-          },
-          "workflow_id": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Workflow Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "tenant_id",
-          "request_id",
-          "workflow_id",
-          "start_request_id",
-          "temporal_response",
-          "rationale"
-        ],
-        "title": "AbandonEvidence",
-        "type": "object"
-      },
       "ActivateIn": {
         "properties": {
           "version_id": {
@@ -89,19 +25,11 @@
           "number": {
             "title": "Number",
             "type": "integer"
-          },
-          "warnings": {
-            "items": {
-              "$ref": "#/components/schemas/DiagnosticOut"
-            },
-            "title": "Warnings",
-            "type": "array"
           }
         },
         "required": [
           "active_version_id",
-          "number",
-          "warnings"
+          "number"
         ],
         "title": "ActivatedOut",
         "type": "object"
@@ -323,54 +251,6 @@
         "title": "BindingSite",
         "type": "object"
       },
-      "BoundaryIn": {
-        "properties": {
-          "attestation": {
-            "maxLength": 500,
-            "minLength": 1,
-            "title": "Attestation",
-            "type": "string"
-          },
-          "name": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
-          },
-          "namespace": {
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Namespace",
-            "type": "string"
-          },
-          "namespace_id": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Namespace Id",
-            "type": "string"
-          },
-          "proof_digest": {
-            "pattern": "^sha256:[0-9a-f]{64}$",
-            "title": "Proof Digest",
-            "type": "string"
-          },
-          "server_build": {
-            "pattern": "^sha256:[0-9a-f]{64}$",
-            "title": "Server Build",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "namespace",
-          "namespace_id",
-          "server_build",
-          "proof_digest",
-          "attestation"
-        ],
-        "title": "BoundaryIn",
-        "type": "object"
-      },
       "CancelOut": {
         "additionalProperties": false,
         "description": "A cancel (engine 2b spec \u00a77.4): `cancelled` (200), the request hadn't started; `requested` (202), recorded for\nthe dispatcher to apply.",
@@ -394,64 +274,6 @@
         "title": "CancelOut",
         "type": "object"
       },
-      "CapacityIn": {
-        "description": "The values to change, each `null` to unset it, or `unset` for all three; and how the starts were measured.",
-        "properties": {
-          "attestation": {
-            "maxLength": 500,
-            "minLength": 1,
-            "title": "Attestation",
-            "type": "string"
-          },
-          "headroom": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "maximum": 1.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Headroom"
-          },
-          "queue_wait_s": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Queue Wait S"
-          },
-          "starts_per_s": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Starts Per S"
-          },
-          "unset": {
-            "default": false,
-            "title": "Unset",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "attestation"
-        ],
-        "title": "CapacityIn",
-        "type": "object"
-      },
       "CodeIn": {
         "properties": {
           "code": {
@@ -465,56 +287,6 @@
           "code"
         ],
         "title": "CodeIn",
-        "type": "object"
-      },
-      "CommandIn": {
-        "properties": {
-          "abandon": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/AbandonEvidence"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "evidence": {
-            "default": "",
-            "maxLength": 500,
-            "title": "Evidence",
-            "type": "string"
-          },
-          "idempotency_key": {
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Idempotency Key",
-            "type": "string"
-          },
-          "item_id": {
-            "format": "uuid",
-            "title": "Item Id",
-            "type": "string"
-          },
-          "kind": {
-            "enum": [
-              "record_lost_run",
-              "record_lost_subrun",
-              "release_lost_slot",
-              "settle_ended",
-              "inspect_unresolved_send",
-              "abandon_start"
-            ],
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "item_id",
-          "idempotency_key"
-        ],
-        "title": "CommandIn",
         "type": "object"
       },
       "ConnectionCreateIn": {
@@ -2410,21 +2182,6 @@
         "title": "EndpointsOut",
         "type": "object"
       },
-      "ErasureStartIn": {
-        "properties": {
-          "confirm": {
-            "maxLength": 63,
-            "minLength": 1,
-            "title": "Confirm",
-            "type": "string"
-          }
-        },
-        "required": [
-          "confirm"
-        ],
-        "title": "ErasureStartIn",
-        "type": "object"
-      },
       "ExpressionOut": {
         "additionalProperties": false,
         "description": "How one CEL value runs (engine-core \u00a75.10): \"local\" inline, \"activity\" as a separate step, with why.",
@@ -2902,7 +2659,7 @@
       },
       "NodeTypeOut": {
         "additionalProperties": false,
-        "description": "A node type the editor may place (active) or still draws (deprecated), and how a step of it runs (B5): what it\nmay change, the connection types it takes, what it may reach, and its retry and timeout defaults.",
+        "description": "A node type the editor may place, and how a step of it runs: what it\nmay change, the connection types it takes, what it may reach, and its retry and timeout defaults.",
         "properties": {
           "capabilities": {
             "items": {
@@ -2994,14 +2751,6 @@
             "title": "Side Effect",
             "type": "string"
           },
-          "state": {
-            "enum": [
-              "active",
-              "deprecated"
-            ],
-            "title": "State",
-            "type": "string"
-          },
           "timeout_s": {
             "title": "Timeout S",
             "type": "number"
@@ -3024,7 +2773,6 @@
           "type",
           "version",
           "kind",
-          "state",
           "title",
           "description",
           "icon",
@@ -3406,96 +3154,6 @@
         "title": "RecoveryCodesOut",
         "type": "object"
       },
-      "ReleaseIn": {
-        "properties": {
-          "idempotency_key": {
-            "anyOf": [
-              {
-                "maxLength": 100,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idempotency Key"
-          },
-          "item_id": {
-            "format": "uuid",
-            "title": "Item Id",
-            "type": "string"
-          },
-          "kind": {
-            "enum": [
-              "dispatch",
-              "reconcile_starting",
-              "reconcile_open",
-              "reconcile_slot",
-              "cancel",
-              "match",
-              "subrun"
-            ],
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "item_id"
-        ],
-        "title": "ReleaseIn",
-        "type": "object"
-      },
-      "ReleaseManyIn": {
-        "description": "A tenant's held items of one kind, held before `held_before`: `max` of them at most, oldest first.",
-        "properties": {
-          "held_before": {
-            "format": "date-time",
-            "title": "Held Before",
-            "type": "string"
-          },
-          "idempotency_key": {
-            "anyOf": [
-              {
-                "maxLength": 100,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idempotency Key"
-          },
-          "kind": {
-            "enum": [
-              "dispatch",
-              "reconcile_starting",
-              "reconcile_open",
-              "reconcile_slot",
-              "cancel",
-              "match",
-              "subrun"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "max": {
-            "maximum": 1000.0,
-            "minimum": 1.0,
-            "title": "Max",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "kind",
-          "held_before",
-          "max"
-        ],
-        "title": "ReleaseManyIn",
-        "type": "object"
-      },
       "RequestOut": {
         "additionalProperties": false,
         "description": "A run's request as the API shows it (engine 2b spec \u00a77.2): its state and its frozen version, never its input.",
@@ -3835,7 +3493,7 @@
       },
       "RunInputOut": {
         "additionalProperties": false,
-        "description": "What a run was admitted with, read back from its request's own envelope, redacted (the runs design \u00a74.3): its\n`input`, or a step test's `seeds`. `absent`: the request kept none (a refusal admission never froze, or a run from\nbefore 2b-2); `unreadable`: there, but it doesn't open (a broken ciphertext, or the tenant's key gone during an\nerasure). A CSV start's rows are its CSV record's, never repeated here. `names`: what its start form picked, by\nfield, each for the value `input` holds (the 4f-3 design \u00a74.1).",
+        "description": "What a run was admitted with, read back from its request's own envelope, redacted (the runs design \u00a74.3): its\n`input`, or a step test's `seeds`. `absent`: the request kept none (a refusal admission never froze, or a run from\nbefore 2b-2); `unreadable`: there, but it doesn't open (a broken ciphertext, or the tenant's key\ngone). A CSV start's rows are its CSV record's, never repeated here. `names`: what its start form picked, by\nfield, each for the value `input` holds (the 4f-3 design \u00a74.1).",
         "properties": {
           "input": {
             "anyOf": [
@@ -6562,42 +6220,6 @@
         "title": "TargetIn",
         "type": "object"
       },
-      "TemporalResponse": {
-        "description": "The Temporal response an operator saw, exactly, and when.",
-        "properties": {
-          "call": {
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Call",
-            "type": "string"
-          },
-          "message": {
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Message",
-            "type": "string"
-          },
-          "observed_at": {
-            "format": "date-time",
-            "title": "Observed At",
-            "type": "string"
-          },
-          "status": {
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Status",
-            "type": "string"
-          }
-        },
-        "required": [
-          "call",
-          "status",
-          "message",
-          "observed_at"
-        ],
-        "title": "TemporalResponse",
-        "type": "object"
-      },
       "TenantIn": {
         "properties": {
           "name": {
@@ -7043,13 +6665,6 @@
             "title": "Active",
             "type": "boolean"
           },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Blocked By",
-            "type": "array"
-          },
           "cel_profile": {
             "title": "Cel Profile",
             "type": "string"
@@ -7057,10 +6672,6 @@
           "engine_abi": {
             "title": "Engine Abi",
             "type": "integer"
-          },
-          "executable": {
-            "title": "Executable",
-            "type": "boolean"
           },
           "expressions": {
             "items": {
@@ -7122,8 +6733,6 @@
           "engine_abi",
           "node_refs",
           "active",
-          "executable",
-          "blocked_by",
           "graph",
           "expressions"
         ],
@@ -7137,13 +6746,6 @@
             "title": "Active",
             "type": "boolean"
           },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Blocked By",
-            "type": "array"
-          },
           "cel_profile": {
             "title": "Cel Profile",
             "type": "string"
@@ -7151,10 +6753,6 @@
           "engine_abi": {
             "title": "Engine Abi",
             "type": "integer"
-          },
-          "executable": {
-            "title": "Executable",
-            "type": "boolean"
           },
           "graph_hash": {
             "title": "Graph Hash",
@@ -7205,9 +6803,7 @@
           "cel_profile",
           "engine_abi",
           "node_refs",
-          "active",
-          "executable",
-          "blocked_by"
+          "active"
         ],
         "title": "VersionOut",
         "type": "object"
@@ -7387,13 +6983,6 @@
             ],
             "title": "Archived At"
           },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Blocked By",
-            "type": "array"
-          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -7419,17 +7008,6 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
-          },
-          "executable": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Executable"
           },
           "id": {
             "title": "Id",
@@ -7463,7 +7041,6 @@
             "items": {
               "enum": [
                 "last_run_failed",
-                "not_executable",
                 "schedule_sync_failed"
               ],
               "type": "string"
@@ -7494,8 +7071,6 @@
           "draft_revision",
           "active_version_id",
           "active_version_number",
-          "executable",
-          "blocked_by",
           "created_at",
           "updated_at",
           "unpublished_changes",
@@ -7615,13 +7190,6 @@
             ],
             "title": "Archived At"
           },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Blocked By",
-            "type": "array"
-          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -7644,17 +7212,6 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
-          },
-          "executable": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Executable"
           },
           "id": {
             "title": "Id",
@@ -7688,7 +7245,6 @@
             "items": {
               "enum": [
                 "last_run_failed",
-                "not_executable",
                 "schedule_sync_failed"
               ],
               "type": "string"
@@ -7719,8 +7275,6 @@
           "draft_revision",
           "active_version_id",
           "active_version_number",
-          "executable",
-          "blocked_by",
           "created_at",
           "updated_at",
           "unpublished_changes",
@@ -7763,169 +7317,6 @@
         },
         "title": "WorkflowPatchIn",
         "type": "object"
-      },
-      "WorkflowUpdatedOut": {
-        "additionalProperties": false,
-        "properties": {
-          "active_version_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Active Version Id"
-          },
-          "active_version_number": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Active Version Number"
-          },
-          "archived_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Archived At"
-          },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Blocked By",
-            "type": "array"
-          },
-          "created_at": {
-            "title": "Created At",
-            "type": "string"
-          },
-          "draft_graph_hash": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Draft Graph Hash"
-          },
-          "draft_revision": {
-            "title": "Draft Revision",
-            "type": "integer"
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "executable": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Executable"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "last_run": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LastRunOut"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "last_simulation": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LastRunOut"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "needs_attention": {
-            "items": {
-              "enum": [
-                "last_run_failed",
-                "not_executable",
-                "schedule_sync_failed"
-              ],
-              "type": "string"
-            },
-            "title": "Needs Attention",
-            "type": "array"
-          },
-          "runs_24h": {
-            "$ref": "#/components/schemas/RunCountOut"
-          },
-          "triggers": {
-            "$ref": "#/components/schemas/TriggersOut"
-          },
-          "unpublished_changes": {
-            "title": "Unpublished Changes",
-            "type": "boolean"
-          },
-          "updated_at": {
-            "title": "Updated At",
-            "type": "string"
-          },
-          "warnings": {
-            "items": {
-              "$ref": "#/components/schemas/DiagnosticOut"
-            },
-            "title": "Warnings",
-            "type": "array"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "enabled",
-          "archived_at",
-          "draft_revision",
-          "active_version_id",
-          "active_version_number",
-          "executable",
-          "blocked_by",
-          "created_at",
-          "updated_at",
-          "unpublished_changes",
-          "draft_graph_hash",
-          "last_run",
-          "last_simulation",
-          "runs_24h",
-          "triggers",
-          "needs_attention",
-          "warnings"
-        ],
-        "title": "WorkflowUpdatedOut",
-        "type": "object"
       }
     }
   },
@@ -7935,740 +7326,6 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/v1/admin/held": {
-      "get": {
-        "operationId": "held_api_v1_admin_held_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 100,
-              "maximum": 500,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Held Api V1 Admin Held Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Held",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/platform/ingress-capacity": {
-      "get": {
-        "description": "The capacity, the deployment's limit it makes and what's outstanding, and its values still unset (production\nreadiness refuses then).",
-        "operationId": "ingress_capacity_api_v1_admin_platform_ingress_capacity_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Ingress Capacity Api V1 Admin Platform Ingress Capacity Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Ingress Capacity",
-        "tags": [
-          "admin"
-        ]
-      },
-      "patch": {
-        "description": "The capacity changed, audited (`platform.ingress_capacity.set`) with the admin's id, the attestation, what it\nwas and what it is, and its values still unset.",
-        "operationId": "change_ingress_capacity_api_v1_admin_platform_ingress_capacity_patch",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CapacityIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Change Ingress Capacity Api V1 Admin Platform Ingress Capacity Patch",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Change Ingress Capacity",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/platform/namespace-boundaries": {
-      "get": {
-        "description": "Every boundary recorded, newest first; the erasure's bound relies on the newest not lost.",
-        "operationId": "namespace_boundaries_api_v1_admin_platform_namespace_boundaries_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Namespace Boundaries Api V1 Admin Platform Namespace Boundaries Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Namespace Boundaries",
-        "tags": [
-          "admin"
-        ]
-      },
-      "post": {
-        "description": "The boundary recorded, audited (`platform.namespace_boundary.record`) with the admin's id and its evidence.",
-        "operationId": "record_boundary_api_v1_admin_platform_namespace_boundaries_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BoundaryIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Record Boundary Api V1 Admin Platform Namespace Boundaries Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Record Boundary",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/recovery": {
-      "get": {
-        "operationId": "recovery_api_v1_admin_recovery_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 100,
-              "maximum": 500,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Recovery Api V1 Admin Recovery Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Recovery",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/recovery/unresolved-sends/counts": {
-      "get": {
-        "description": "Unresolved sends, counted (task 9): per state, with open sends and the oldest, and the erasures they hold. The\ndatabase checks the caller's session itself (`admin_session`) and returns no identifier.",
-        "operationId": "unresolved_counts_api_v1_admin_recovery_unresolved_sends_counts_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Unresolved Counts Api V1 Admin Recovery Unresolved Sends Counts Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Unresolved Counts",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/tenants/{tenant_id}/commands": {
-      "post": {
-        "operationId": "ask_api_v1_admin_tenants__tenant_id__commands_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CommandIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Ask Api V1 Admin Tenants  Tenant Id  Commands Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Ask",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/tenants/{tenant_id}/commands/{command_id}": {
-      "get": {
-        "operationId": "command_api_v1_admin_tenants__tenant_id__commands__command_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "command_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Command Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Command Api V1 Admin Tenants  Tenant Id  Commands  Command Id  Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Command",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/tenants/{tenant_id}/erasure": {
-      "get": {
-        "operationId": "shown_api_v1_admin_tenants__tenant_id__erasure_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Shown Api V1 Admin Tenants  Tenant Id  Erasure Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Shown",
-        "tags": [
-          "admin"
-        ]
-      },
-      "post": {
-        "operationId": "start_api_v1_admin_tenants__tenant_id__erasure_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ErasureStartIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Start Api V1 Admin Tenants  Tenant Id  Erasure Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Start",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/tenants/{tenant_id}/erasure/retry": {
-      "post": {
-        "operationId": "retry_api_v1_admin_tenants__tenant_id__erasure_retry_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Retry Api V1 Admin Tenants  Tenant Id  Erasure Retry Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Retry",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/tenants/{tenant_id}/erasure/stop": {
-      "post": {
-        "operationId": "stop_api_v1_admin_tenants__tenant_id__erasure_stop_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Stop Api V1 Admin Tenants  Tenant Id  Erasure Stop Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Stop",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/tenants/{tenant_id}/held/count": {
-      "get": {
-        "description": "What a bulk release would free: the tenant's held items of `kind` held before `held_before`.",
-        "operationId": "held_count_api_v1_admin_tenants__tenant_id__held_count_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "kind",
-            "required": true,
-            "schema": {
-              "enum": [
-                "dispatch",
-                "reconcile_starting",
-                "reconcile_open",
-                "reconcile_slot",
-                "cancel",
-                "match",
-                "subrun"
-              ],
-              "title": "Kind",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "held_before",
-            "required": true,
-            "schema": {
-              "format": "date-time",
-              "title": "Held Before",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Held Count Api V1 Admin Tenants  Tenant Id  Held Count Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Held Count",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/tenants/{tenant_id}/held/release": {
-      "post": {
-        "description": "A held item's release, recorded as a command with the hold it shows; released once its operator confirms it.",
-        "operationId": "release_api_v1_admin_tenants__tenant_id__held_release_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReleaseIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Release Api V1 Admin Tenants  Tenant Id  Held Release Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Release",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/v1/admin/tenants/{tenant_id}/held/release-many": {
-      "post": {
-        "description": "A bulk release (the owner's rulings on the M3 checkpoints), bounded by tenant, kind, `held_before` and `max`,\nnever all of them across tenants: recorded as a command with the holds it shows, oldest first, released once its\noperator confirms it, those alone (task 8).",
-        "operationId": "release_many_api_v1_admin_tenants__tenant_id__held_release_many_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReleaseManyIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Release Many Api V1 Admin Tenants  Tenant Id  Held Release Many Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Release Many",
-        "tags": [
-          "admin"
-        ]
-      }
-    },
     "/api/v1/admin/users": {
       "get": {
         "operationId": "list_users_api_v1_admin_users_get",
@@ -8736,7 +7393,7 @@
     },
     "/api/v1/admin/users/{user_id}/password": {
       "post": {
-        "description": "A new password for a user who lost theirs. Every session of theirs ends (the admin's own included, when the\nadmin sets their own here); their second factor is untouched, so the new password alone signs no one in.",
+        "description": "A new password for a user who lost theirs, by an admin who proved a second factor just now. Every session of\nthat user ends. Their second factor is untouched, so the new password alone signs in no one who has enrolled\none; a user who never enrolled is asked to at their next sign-in, as after their account was created. An admin's\nown password changes only where the current one is asked for (`POST /auth/password`).",
         "operationId": "set_user_password_api_v1_admin_users__user_id__password_post",
         "parameters": [
           {
@@ -9389,7 +8046,7 @@
     },
     "/api/v1/node-types": {
       "get": {
-        "description": "The editor's palette: node types that new versions may use (active) or still carry (deprecated). A raw Response\nskips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's\nreview of #60), off the event loop as the compression is: the catalog runs to megabytes.",
+        "description": "The editor's palette: the registered node types. A raw Response\nskips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's\nreview of #60), off the event loop as the compression is: the catalog runs to megabytes.",
         "operationId": "node_types_api_v1_node_types_get",
         "responses": {
           "200": {
@@ -10816,7 +9473,7 @@
     },
     "/api/v1/t/{tenant_id}/runs/{run_id}/input": {
       "get": {
-        "description": "What a run was admitted with, read back from its request's own envelope, redacted, never recomputed (the runs\ndesign \u00a74.3): a step test's seeds, or the workflow's input, a CSV start's rows (or a re-run's of one) left out. A\ntenant's key gone (an erasure) reads as `unreadable`, never an error. Beside the input, the names its start form\npicked, each for the value read back here (the 4f-3 design \u00a74.1).",
+        "description": "What a run was admitted with, read back from its request's own envelope, redacted, never recomputed (the runs\ndesign \u00a74.3): a step test's seeds, or the workflow's input, a CSV start's rows (or a re-run's of one) left out. A\ntenant's key gone reads as `unreadable`, never an error. Beside the input, the names its start form\npicked, each for the value read back here (the 4f-3 design \u00a74.1).",
         "operationId": "run_input_api_v1_t__tenant_id__runs__run_id__input_get",
         "parameters": [
           {
@@ -12126,7 +10783,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WorkflowUpdatedOut"
+                  "$ref": "#/components/schemas/WorkflowOut"
                 }
               }
             },

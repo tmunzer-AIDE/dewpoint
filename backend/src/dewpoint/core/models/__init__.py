@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 from dewpoint.core.models import (
     audit,
-    blockers,
     claims,
     connections,
     egress,
-    erasure,
+    failures,
     identity,
     ingress,
     keys,
     plugins,
-    recovery,
     requests,
     retention,
     runs,
@@ -22,6 +20,6 @@ from dewpoint.core.models import (
 from dewpoint.core.models.base import Base
 
 __all__ = [
-    "Base", "audit", "blockers", "claims", "connections", "egress", "erasure", "identity", "ingress", "keys", "plugins",
-    "recovery", "requests", "retention", "runs", "schedules", "tenancy", "uploads", "workflows",
+    "Base", "audit", "claims", "connections", "egress", "failures", "identity", "ingress", "keys", "plugins",
+    "requests", "retention", "runs", "schedules", "tenancy", "uploads", "workflows",
 ]  # fmt: skip

@@ -50,7 +50,7 @@ vi.mock("../editor/Canvas", async () => {
 
 const RUN: Run = FAILED_RUN;
 const NOW = Date.parse(local(10, 2, 19));
-const VERSION = { id: "v2", number: 2, graph: FAILED_GRAPH, active: true, blocked_by: [], cel_profile: "p", engine_abi: 9, executable: true,
+const VERSION = { id: "v2", number: 2, graph: FAILED_GRAPH, active: true, cel_profile: "p", engine_abi: 9,
   expressions: [], graph_hash: "h", node_refs: [], published_at: local(8, 0, 0), published_by: null, version_hash: "vh" };  // prettier-ignore
 
 let answers: Map<string, (url: URL) => Response>;
@@ -677,7 +677,7 @@ describe("runs that didn't run, and others (§5.4; the RunOther board)", () => {
       show();
       await screen.findByRole("complementary", { name: "notify_noc" });
       await userEvent.click(start());
-      expect(await screen.findByText("Its input can't be read back: it doesn't open, or the tenant's key is gone during an erasure.")).toBeTruthy();
+      expect(await screen.findByText("Its input can't be read back: it doesn't open, or the tenant's key is gone.")).toBeTruthy();
     });
 
     it("shows a CSV run's file: the rows read, run and skipped, why each was skipped, and its columns", async () => {

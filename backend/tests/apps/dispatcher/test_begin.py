@@ -13,11 +13,9 @@ from sqlalchemy import text
 
 from dewpoint.apps.dispatcher import dispatch
 from dewpoint.apps.dispatcher.observe import Build
-from dewpoint.core.plugins import lifecycle
 from dewpoint.engine import ENGINE_ABI
 from tests.apps.dispatcher.support import begin, state, workers
 from tests.apps.test_admission import KEYS, TOKEN, admit
-from tests.apps.test_workflow_ops import update
 from tests.support.keys import FixtureKeys
 
 pytestmark = pytest.mark.usefixtures("development_deployment")
@@ -54,7 +52,7 @@ async def test_a_runs_row_from_an_earlier_attempt_is_reused(
         assert (await s.execute(text("select count(*) from runs"))).scalar_one() == 1
 
 
-@pytest.mark.parametrize("breaks", ["workers_not_ready", "no_slot", "tenant_erasing", "tenant_erased", "key_unusable"])
+@pytest.mark.parametrize("breaks", ["workers_not_ready", "no_slot", "key_unusable"])
 async def test_a_condition_that_doesnt_hold_leaves_the_request_queued_without_an_attempt(
     queued, owner_sessionmaker, dispatch_sessionmaker, api_settings, breaks
 ) -> None:
@@ -68,13 +66,10 @@ async def test_a_condition_that_doesnt_hold_leaves_the_request_queued_without_an
                             {"t": ctx.tenant_id})  # fmt: skip
             await s.execute(text("insert into run_slots (run_id, tenant_id) values (:r, :t)"),
                             {"r": uuid.uuid4(), "t": ctx.tenant_id})  # fmt: skip
-        elif breaks in ("tenant_erasing", "tenant_erased"):
-            await s.execute(text("update tenants set status = :b where id = :t"),
-                            {"b": breaks.removeprefix("tenant_"), "t": ctx.tenant_id})  # fmt: skip
     if breaks == "key_unusable":  # the start is sealed with the tenant's key before anything is written (§2.3)
         keys = FixtureKeys(missing={str(ctx.tenant_id)})
     waiting = await begin(dispatch_sessionmaker, request, api_settings, keys=keys)
-    assert waiting == dispatch.Waiting("tenant_erasing" if breaks == "tenant_erased" else breaks)
+    assert waiting == dispatch.Waiting(breaks)
     assert await state(owner_sessionmaker, request.id) == {"request": ("queued", None, 0), "run": None, "slot": 0}
 
 
@@ -105,32 +100,6 @@ async def test_a_frozen_version_the_current_build_cant_run_is_cancelled_at_dispa
     async with owner_sessionmaker() as s:
         details = (await s.execute(text("select details from audit_log where action = 'run.request.cancel'"))).scalar()
     assert details == {"reason": "engine_abi_changed", "version_abi": ENGINE_ABI, "build_abi": ENGINE_ABI + 1}
-
-
-async def test_a_starting_request_back_in_the_queue_after_its_closure_was_retired_is_cancelled_not_started(
-    queued, owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings
-) -> None:
-    """The owner's M2 condition: a forced retirement leaves a `starting` request alone; if it comes back to the queue
-    (a confirmed refusal), dispatch's defensive check cancels it, audited, and the run's row an earlier attempt wrote
-    becomes terminal with it (§7.8). Nothing starts."""
-    ctx, wf, request = queued
-    starting = await begin(dispatch_sessionmaker, request, api_settings)
-    assert isinstance(starting, dispatch.Starting)
-    await update(api_sessionmaker, ctx, wf, enabled=False)
-    async with admin_sessionmaker() as s, s.begin():
-        assert (await lifecycle.retire(s, lifecycle.Entry("node", "testkit.echo@1"), force=True, confirm=True)).applied
-    assert (await state(owner_sessionmaker, request.id))["request"][0] == "starting"  # left alone
-    # Temporal refused it: back in the queue, one attempt counted, its slot released
-    assert await dispatch.settle(dispatch_sessionmaker, starting, dispatch.Outcome("refused")) == "refused"
-    assert await state(owner_sessionmaker, request.id) == {
-        "request": ("queued", None, 1), "slot": 0, "run": (await state(owner_sessionmaker, request.id))["run"],
-    }  # fmt: skip
-    async with owner_sessionmaker() as s, s.begin():  # its backoff over
-        await s.execute(text("update run_requests set next_attempt_at = now() where id = :i"), {"i": request.id})
-    assert await begin(dispatch_sessionmaker, request, api_settings) == dispatch.Cancelled("node_type_retired")
-    after = await state(owner_sessionmaker, request.id)
-    assert after["request"][:2] == ("cancelled", "node_type_retired") and after["slot"] == 0
-    assert after["run"][0] == "cancelled"
 
 
 async def test_a_request_another_dispatcher_holds_is_skipped(queued, dispatch_sessionmaker, api_settings) -> None:

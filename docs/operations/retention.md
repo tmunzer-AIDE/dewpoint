@@ -1,114 +1,84 @@
-# Retention: a tenant's cutoff, the retention job and audit pruning
+# Retention
 
-Spec: `docs/superpowers/specs/2026-09-29-engine-2b-design.md` §10.1–10.3 (with §2.3 and §14).
-
-Each tenant keeps its runs, requests and events for its retention. Past the cutoff, that data leaves every
-user-facing read at once, and the retention job deletes it within the next sweeps. Retention is described by its
-cutoff, by what reads stop showing and by when deletion happens, never as "exactly N days": backups and Temporal keep
-some of it longer (below).
+Each tenant keeps its runs, run requests and webhook events for its retention period. Past the cutoff, the data
+leaves every read of the API at once, and the retention sweep deletes it within the next passes.
 
 ## A tenant's retention
 
-`runs_days`: 30 unless the tenant's admins set it, from 1 to 365 days.
+`runs_days` is 30 unless the tenant's admins set it, from 1 to 365 days. It is set through the API:
 
 | | |
 |---|---|
-| `GET /api/v1/t/{tenant}/retention` | `{"runs_days": n}`, with `tenant.view` |
-| `PUT /api/v1/t/{tenant}/retention` | `{"runs_days": n}`, with `tenant.manage`; audited (`tenant.retention.update`) with what it was; 422 outside 1 to 365 |
+| `GET /api/v1/t/{tenant}/retention` | `{"runs_days": n}`, with the `tenant.view` permission |
+| `PUT /api/v1/t/{tenant}/retention` | `{"runs_days": n}`, with `tenant.manage`; audited as `tenant.retention.update`; 422 outside 1 to 365 |
 
-**The cutoff**, on the database's clock:
-- a run tree is past it `runs_days` after its root run ended; its sub-runs go with it;
-- a request that ended without starting (cancelled, refused, dead), when it ended;
-- an ended event (matched, unmatched, cancelled, dead), when it ended.
+The cutoff is reckoned on the database's clock:
 
-Nothing that hasn't ended is ever past it: a running tree, a queued or starting request, a pending event.
+- a run and its sub-runs are past it `runs_days` after the root run ended;
+- a request that ended without starting (cancelled, refused, dead), `runs_days` after it ended;
+- a webhook event that ended (matched, unmatched, cancelled, dead), `runs_days` after it ended.
 
-## What reads stop showing
+Nothing that hasn't ended is ever past the cutoff: a running run, a queued or starting request, a pending event.
 
-At the cutoff, whatever is still stored, and the API's own reads only (the engine's own work is unaffected):
+## What the API stops showing
+
+At the cutoff, whether or not the data is deleted yet:
+
 - the runs list leaves out runs and requests past it;
-- a run's, a sub-run's or a request's detail, with its steps, sub-runs and CSV record, answers 404;
-- a request's cancel answers 404: only an ended request can be past the cutoff, so there is nothing to cancel;
-- a re-run with the original input answers 410 `input_not_retained`, even while its claims are still stored; a
-  re-run with new input still works ([runs](runs.md));
-- an endpoint's events, the dead events list and an event's cancel leave out, or answer 404 for, events past it.
+- a run's, a sub-run's or a request's detail answers 404, with its steps and its CSV record;
+- a re-run with the original input answers 410 `input_not_retained`; a re-run with new input still works;
+- an endpoint's events and the dead events list leave out events past it.
 
-A longer retention shows again whatever the job hasn't deleted yet.
+A longer retention shows again whatever the sweep hasn't deleted yet.
 
-**An idempotency key lives as long as its request is stored.** An exact retry of a start or a re-run under its key
-admits nothing new while the request is stored, and shows it only within its cutoff: past it, 410
-`request_not_retained`; `dewpoint dev run` refuses the same way (exit 2). Once the job deletes the request, the key is
-free again, and a retry under it admits a new request: don't retry under a key past the tenant's retention.
+An idempotency key lives as long as its request is stored. A retry of a start under its key admits nothing new
+while the request is stored; past the cutoff it answers 410 `request_not_retained`. Once the sweep deletes the
+request, the key is free and a retry under it admits a new run. Don't retry under a key older than the tenant's
+retention.
 
-## The retention job
+## The sweep
 
-`dewpoint retention` is its own process, with its own database login, `dewpoint_retention_login`, the only login that
-deletes retained data ([deployment](deployment.md#docker-compose-evaluation)). It never decrypts anything, so it holds
-no key; its settings come from its environment only:
+The dispatcher sweeps when it starts and then every `DEWPOINT_RETENTION_INTERVAL_S`. A sweep that fails is logged
+(`retention_failed`, with the error's type) and tried again an interval later.
 
-| Setting | |
-|---|---|
-| `DEWPOINT_DATABASE_URL` | the retention login's |
-| `DEWPOINT_RETENTION_INTERVAL_S` | between sweeps: 3600 by default, from 60 to 21,600 |
-| `DEWPOINT_RETENTION_BATCH` | rows (or run trees) per transaction: 100 by default |
-| `DEWPOINT_ERASURE_INTERVAL_S` | between passes over the tenant erasures under way: 60 by default, from 5 to 3600 |
-| `DEWPOINT_TEMPORAL_ADDRESS`, `DEWPOINT_TEMPORAL_NAMESPACE` | Temporal, for erasures ([erasure](erasure.md)); none: erasures under way are alerted on, never carried on |
+| Setting | Default | |
+|---|---|---|
+| `DEWPOINT_RETENTION_INTERVAL_S` | 3600 | Seconds between sweeps, from 60 to 21,600. |
+| `DEWPOINT_RETENTION_BATCH` | 100 | Rows, or run trees, deleted per transaction, from 1 to 10,000. |
 
-`dewpoint retention --once` sweeps once and exits 0 only if the sweep succeeded (1 if it failed, or if another
-retention process is sweeping). Compose runs the `retention` service, restarting it if it ends. SIGTERM or SIGINT
-stops it once the step in hand ends, exit 0; a sweep still running when Compose's 10 seconds are out is cut, and the
-next process resumes it. The same process
-carries tenant erasures on ([erasure](erasure.md)): a pass every erasure interval, and with every sweep the
-reconciliation of completed erasures.
+One sweep runs at a time, under a database lock. It takes each tenant in turn, in batches that each commit, so a
+sweep that stops resumes where it left. It deletes:
 
-One sweep runs at a time, under a lock its database connection holds: another retention process finds it held and
-makes none, and a process that dies releases it. A sweep takes each active tenant in turn, under its scope and its
-lifecycle lock, in batches that each commit, so a sweep that stops resumes where it left. It deletes:
-- a run tree past the cutoff, whole: its runs and their steps, its claims, grants and secret index, and its request
-  with its envelope, together;
-- a request that ended without starting, with its inputs;
-- a draft snapshot no request or run names any more: a simulation admitted at the same moment keeps it (both take
-  the snapshot's lock);
-- an event that ended, freeing its endpoint's and its tenant's retained counters (so `retained_full` clears);
-- an upload, an hour after it was made, whether a start consumed it or not;
-- a schedule's tombstone, once the dispatcher's sync has recorded its Temporal schedule gone;
-- whatever the cutoff, a tick's record of its own ids (`schedule_firings`, an erasure's firing inventory) after 31
-  days, uncounted: identifiers only, kept while Temporal may keep the tick.
-- with each request, run, sub-run or event it deletes, uncounted: the item's failure counts, its recovery reason and
-  the operator's commands on it.
+- a run tree past the cutoff, whole: its runs and their steps, its stored step values, and its request with its
+  input;
+- a request that ended without starting, with its input;
+- a webhook event that ended, which frees its endpoint's and its tenant's retained-event counters;
+- a draft snapshot no request or run names any more;
+- an uploaded CSV once it expires, whether a start used it or not;
+- a deleted schedule's record, once the dispatcher has removed its Temporal schedule.
 
-Each sweep is recorded in `retention_sweeps`: its start and end, whether every tenant was swept, and its **lag**, how
-far past its cutoff the oldest data still stored is. A run tree held back past its cutoff (a sub-run that never ended)
-counts. Each batch counts what it deleted, in its own transaction (`retention_sweep_tenants`), and every active tenant
-gets one audit entry per sweep, `retention.sweep`, naming the sweep, with counts only, zero counts included. A sweep
-that stops before its end is resumed by the next start, which audits what it had already deleted, once, a tenant's
-no longer active (being erased) included, without deleting anything more of it. A tenant whose sweep fails is logged
-by its error's type, its counts so far are still audited, and its failure is kept with them: the sweep, resumed or
-not, is recorded as unsuccessful, so it never meets the SLO; the other tenants are still swept. Sweep records go after
-30 days.
+Each tenant gets one audit entry per sweep, `retention.sweep`, with counts only. Each sweep is recorded in the
+`retention_sweeps` table: its start and end, whether it succeeded, and its lag (how far past its cutoff the oldest
+data still stored is). A sweep in which one tenant fails still sweeps the others and is recorded as unsuccessful.
+Sweep records are deleted after 30 days.
 
-**The target:** a successful sweep within the last 24 hours, with a lag under 24 hours. Nothing holds runs back when
-it's missed: alert on a sweep older than a few intervals, an unsuccessful one, or a lag approaching a day.
+To sweep by hand, in Compose:
 
-## What a tenant's retention can't reach
+```bash
+docker compose --project-directory deploy/compose exec dispatcher dewpoint retention
+```
 
-- **Temporal** keeps histories (their visible metadata and codec-encrypted payloads) for the namespace's retention: 7
-  days by default, 30 at most. A tenant whose retention is shorter has histories that outlive its data.
-- **Audit records** follow the platform's audit retention (below), not the tenant's.
-- **Run execution evidence** (`execution_evidence`: workflow and run ids and times, nothing more) stays until Temporal
-  shows the execution gone, whatever the tenant's retention: a key's retirement needs it ([key
-  rotation](key-rotation.md)). A tenant's erasure deletes it, with every other row of the tenant.
-- **Backups** keep deleted data until they expire: keep them at most 35 days.
+It exits 0 if the sweep succeeded, and 1 if it failed or another sweep is running.
 
-## Audit pruning
+## What to watch
 
-`dewpoint audit prune`, as the auditor's login, deletes audit entries older than `DEWPOINT_AUDIT_RETENTION_DAYS` (400
-by default, never under 30). For each scope, it first anchors its last entry due to the external anchor sink, records
-it as the scope's checkpoint, then deletes it and every older entry. `dewpoint audit verify` starts a pruned chain from
-its latest checkpoint with no entry at or before it left; that one, and every other checkpoint recorded, must be among
-the signed anchors, and a checkpoint recorded but not pruned through never shortens verification. A scope pruned whole goes on from its checkpoint. Only the
-database function `audit_prune()` can delete audit entries, and only through such a checkpoint.
+- The dispatcher's log for `retention_failed`.
+- The newest row of `retention_sweeps`: alert when it is older than a few intervals, when `succeeded` is false, or
+  when `lag_s` approaches a day.
 
-**Disabled outside a development deployment** until an off-host anchor sink exists (#3): with anchors on the database's
-own host, nothing would show that a privileged operator hadn't pruned, rewritten and re-anchored. In production the
-command refuses (exit 2) before anything is anchored or deleted, and Compose doesn't run it.
+## What retention doesn't reach
+
+- **Temporal** keeps run histories (encrypted payloads, and ids) for its namespace's retention: 7 days as Compose
+  creates the namespace. A tenant whose retention is shorter has histories that outlive its data.
+- **The audit log** is never deleted.
+- **Backups** keep deleted data until they expire.

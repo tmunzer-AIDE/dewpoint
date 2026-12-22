@@ -21,7 +21,6 @@ from dewpoint.core.db import tenant_scope
 from dewpoint.core.http import TenantContext, active_session, get_db, require
 from dewpoint.core.models.connections import Connection
 from dewpoint.core.plugins import asking, calls, registry
-from dewpoint.core.tenancy import lifecycle
 
 router = APIRouter(prefix="/api/v1", tags=["node-types"])
 MAX_OPTIONS, MAX_VALUE, MAX_LABEL = 1000, 1000, 200  # the ruled limits, checked again on the API's side
@@ -82,7 +81,7 @@ NODE_TYPES = TypeAdapter(list[NodeTypeOut])
 
 @router.get("/node-types", dependencies=[Depends(active_session)], response_model=list[NodeTypeOut])
 async def node_types(request: Request, db: AsyncSession = Depends(get_db, scope="function")) -> Response:
-    """The editor's palette: node types that new versions may use (active) or still carry (deprecated). A raw Response
+    """The editor's palette: the registered node types. A raw Response
     skips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's
     review of #60), off the event loop as the compression is: the catalog runs to megabytes."""
     rows = [
@@ -91,7 +90,6 @@ async def node_types(request: Request, db: AsyncSession = Depends(get_db, scope=
             "type": row.type,
             "version": row.version,
             "kind": row.kind,
-            "state": row.state,
             "title": row.manifest["title"],
             "description": row.manifest.get("description", ""),
             "icon": row.manifest.get("icon"),
@@ -170,8 +168,6 @@ async def ask_and_wait(
         raise HTTPException(503, detail={"error": "plugin_calls_busy"}) from None
     except asking.TooManyCallsError:
         raise HTTPException(429, detail={"error": "too_many_plugin_calls"}) from None
-    except lifecycle.TenantNotActiveError:  # an erasure started after the request's check (2b-4a)
-        raise HTTPException(409, detail={"error": "tenant_erasing"}) from None
 
 
 async def still_current(request: Request, tenant_id: uuid.UUID, connection_id: uuid.UUID, revision: int) -> None:
@@ -202,7 +198,7 @@ async def node_options(
         rows = await registry.load_node_types(db, [ref])
     except ValueError:
         rows = []
-    row = next((r for r in rows if r.state != "retired"), None)
+    row = next(iter(rows), None)
     if row is None:
         raise HTTPException(404, detail={"error": "unknown_node_type"})
     if body.field not in row.manifest.get("options", []):

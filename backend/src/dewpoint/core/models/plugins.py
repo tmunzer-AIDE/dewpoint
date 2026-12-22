@@ -27,8 +27,6 @@ class NodeTypeVersion(Base):
     kind: Mapped[str] = mapped_column(String(16))
     manifest: Mapped[dict[str, Any]] = mapped_column(JSONB)
     contract_hash: Mapped[str] = mapped_column(String(64))
-    state: Mapped[str] = mapped_column(String(16), default="active")  # active | deprecated | retired
-    state_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     @property
@@ -39,8 +37,6 @@ class NodeTypeVersion(Base):
 class CelProfile(Base):
     __tablename__ = "cel_profiles"
     profile: Mapped[str] = mapped_column(String(120), primary_key=True)
-    state: Mapped[str] = mapped_column(String(16), default="active")
-    state_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

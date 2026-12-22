@@ -11,8 +11,6 @@ from dewpoint.apps import workflow_ops
 from dewpoint.core.auth.users import create_user
 from dewpoint.core.db import tenant_scope
 from dewpoint.core.http import TenantContext
-from dewpoint.core.plugins import lifecycle
-from dewpoint.core.plugins.lifecycle import Entry
 from dewpoint.core.workflows import service
 from dewpoint.engine import ENGINE_ABI
 from dewpoint.engine.cel.profile import CURRENT_CEL_PROFILE
@@ -24,7 +22,6 @@ from tests.apps.api.helpers import PW
 from tests.support.graphs import G, cel, nid, ref
 from tests.support.registry import sync_test_plugins
 
-ECHO = Entry("node", "testkit.echo@1")
 ECHO_GRAPH = G().node("a", "testkit.echo@1", {"value": 1}).data()
 SENSITIVE_GRAPH = G().node("s", "testkit.sensitive@1").data()
 
@@ -65,21 +62,21 @@ async def publish(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID, s
         return await workflow_ops.publish(s, ctx, wf, expected_revision=wf.draft_revision, settings=settings)
 
 
-async def activate(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID, version_id: uuid.UUID) -> list[Any]:
+async def activate(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID, version_id: uuid.UUID) -> None:
     async with api_sessionmaker() as s, s.begin():
         await tenant_scope(s, ctx.tenant_id)
         wf = await service.get_workflow(s, ctx.tenant_id, wf_id, for_update=True)
         version = await service.get_version(s, wf_id, version_id)
         assert wf is not None and version is not None
-        return await workflow_ops.activate(s, ctx, wf, version)
+        await workflow_ops.activate(s, ctx, wf, version)
 
 
-async def update(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID, **changes: Any) -> list[Any]:
+async def update(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID, **changes: Any) -> None:
     async with api_sessionmaker() as s, s.begin():
         await tenant_scope(s, ctx.tenant_id)
         wf = await service.get_workflow(s, ctx.tenant_id, wf_id, for_update=True)
         assert wf is not None
-        return await workflow_ops.update(s, ctx, wf, name=changes.get("name"), enabled=changes.get("enabled"))
+        await workflow_ops.update(s, ctx, wf, name=changes.get("name"), enabled=changes.get("enabled"))
 
 
 async def archive(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID) -> None:
@@ -88,6 +85,14 @@ async def archive(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID) -
         wf = await service.get_workflow(s, ctx.tenant_id, wf_id, for_update=True)
         assert wf is not None
         await workflow_ops.archive(s, ctx, wf)
+
+
+async def active_version(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID) -> uuid.UUID | None:
+    async with api_sessionmaker() as s, s.begin():
+        await tenant_scope(s, ctx.tenant_id)
+        wf = await service.get_workflow(s, ctx.tenant_id, wf_id)
+        assert wf is not None
+        return wf.active_version_id
 
 
 async def is_enabled(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID) -> bool:
@@ -231,20 +236,6 @@ async def test_cycles_through_subflows_are_refused(
     assert out.version is None and [d.code for d in out.errors] == ["subflow.cycle"]
 
 
-async def test_deprecated_types_block_publish_even_through_subflows(
-    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
-) -> None:
-    await sync_test_plugins(admin_sessionmaker)
-    ctx = await actor(owner_sessionmaker)
-    child = await create(api_sessionmaker, ctx, ECHO_GRAPH, name="child")
-    await publish(api_sessionmaker, ctx, child, api_settings)
-    parent = await create(api_sessionmaker, ctx, runs(child), name="parent")
-    async with admin_sessionmaker() as s, s.begin():
-        await lifecycle.deprecate(s, ECHO, actor_id=None)
-    out = await publish(api_sessionmaker, ctx, parent, api_settings)
-    assert out.version is None and [d.code for d in out.errors] == ["lifecycle.deprecated"]
-
-
 async def test_rollback_to_a_superseded_version(
     owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
 ) -> None:
@@ -255,13 +246,10 @@ async def test_rollback_to_a_superseded_version(
     await save(api_sessionmaker, ctx, wf, SENSITIVE_GRAPH)
     v2 = (await publish(api_sessionmaker, ctx, wf, api_settings)).version
     assert v1 is not None and v2 is not None and v2.number == 2
-    assert await activate(api_sessionmaker, ctx, wf, v1.id) == []  # superseded, still activatable
-    async with admin_sessionmaker() as s, s.begin():
-        await lifecycle.retire(s, ECHO, force=True, confirm=True)
-    assert await activate(api_sessionmaker, ctx, wf, v2.id) == []
-    with pytest.raises(workflow_ops.NotActivatableError) as e:
-        await activate(api_sessionmaker, ctx, wf, v1.id)
-    assert [d.code for d in e.value.errors] == ["lifecycle.retired"]
+    await activate(api_sessionmaker, ctx, wf, v1.id)  # superseded, still activatable
+    assert await active_version(api_sessionmaker, ctx, wf) == v1.id
+    await activate(api_sessionmaker, ctx, wf, v2.id)
+    assert await active_version(api_sessionmaker, ctx, wf) == v2.id
 
 
 async def published_by_the_previous_build(
@@ -305,59 +293,6 @@ async def test_publish_refuses_to_pin_a_sub_flow_or_failure_handler_of_another_a
     assert (await publish(api_sessionmaker, ctx, child, api_settings)).version is not None  # the child, again
     for parent in parents:
         assert (await publish(api_sessionmaker, ctx, parent, api_settings)).version is not None
-
-
-async def test_retiring_a_subflow_type_blocks_its_parents(
-    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
-) -> None:
-    await sync_test_plugins(admin_sessionmaker)
-    ctx = await actor(owner_sessionmaker)
-    child = await create(api_sessionmaker, ctx, ECHO_GRAPH, name="child")
-    await publish(api_sessionmaker, ctx, child, api_settings)
-    parent = await create(api_sessionmaker, ctx, runs(child), name="parent")
-    await publish(api_sessionmaker, ctx, parent, api_settings)
-    async with admin_sessionmaker() as s, s.begin():
-        preview = await lifecycle.retire(s, ECHO, force=True)
-    assert {r.workflow_id for r in preview.active_refs} == {child, parent}  # parent reaches echo only via child
-    async with admin_sessionmaker() as s, s.begin():
-        await lifecycle.retire(s, ECHO, force=True, confirm=True)
-    async with api_sessionmaker() as s, s.begin():
-        await tenant_scope(s, ctx.tenant_id)
-        wf = await service.get_workflow(s, ctx.tenant_id, parent)
-        assert wf is not None and wf.active_version_id is not None
-        version = await service.get_version(s, parent, wf.active_version_id)
-        assert version is not None and await service.blocked_by(s, version) == ["testkit.echo@1"]
-
-
-async def test_reenabling_rechecks_the_active_closure(
-    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
-) -> None:
-    await sync_test_plugins(admin_sessionmaker)
-    ctx = await actor(owner_sessionmaker)
-    wf = await create(api_sessionmaker, ctx, ECHO_GRAPH)
-    await publish(api_sessionmaker, ctx, wf, api_settings)
-    assert await update(api_sessionmaker, ctx, wf, enabled=False) == []
-    async with admin_sessionmaker() as s, s.begin():
-        assert (await lifecycle.retire(s, ECHO)).applied  # normal path: the only user is disabled
-    with pytest.raises(workflow_ops.NotActivatableError) as e:
-        await update(api_sessionmaker, ctx, wf, enabled=True)
-    assert [d.code for d in e.value.errors] == ["lifecycle.retired"]
-    assert not await is_enabled(api_sessionmaker, ctx, wf)
-    assert await update(api_sessionmaker, ctx, wf, name="Renamed") == []  # renaming needs no lifecycle check
-
-
-async def test_reenabling_warns_about_deprecated_types(
-    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
-) -> None:
-    await sync_test_plugins(admin_sessionmaker)
-    ctx = await actor(owner_sessionmaker)
-    wf = await create(api_sessionmaker, ctx, ECHO_GRAPH)
-    await publish(api_sessionmaker, ctx, wf, api_settings)
-    await update(api_sessionmaker, ctx, wf, enabled=False)
-    async with admin_sessionmaker() as s, s.begin():
-        await lifecycle.deprecate(s, ECHO, actor_id=None)
-    warnings = await update(api_sessionmaker, ctx, wf, enabled=True)
-    assert [d.code for d in warnings] == ["lifecycle.deprecated"] and await is_enabled(api_sessionmaker, ctx, wf)
 
 
 async def test_validation_runs_off_the_event_loop(

@@ -8,8 +8,7 @@ import { WorkflowsPage } from "./Workflows";
 
 const NOW = Date.parse("2026-10-06T12:00:00Z");
 const row = (over: Record<string, unknown>) => ({
-  id: "w1", name: "Nightly", enabled: true, draft_revision: 3, active_version_id: "v2", active_version_number: 2,
-  executable: true, blocked_by: [], created_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-06T10:00:00Z",
+  id: "w1", name: "Nightly", enabled: true, draft_revision: 3, active_version_id: "v2", active_version_number: 2, created_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-06T10:00:00Z",
   unpublished_changes: false, last_run: { id: "run-nightly", status: "succeeded", at: "2026-10-06T11:48:00Z" }, last_simulation: null,
   runs_24h: { live: 4, simulate: 0 }, needs_attention: [], triggers: { schedules: 0, schedules_enabled: 0, webhook_bindings: 0, csv: false }, ...over,
 });  // prettier-ignore
@@ -18,7 +17,7 @@ const ROWS = [
   row({ id: "w2", name: "Triage", enabled: false, unpublished_changes: true, runs_24h: { live: 1, simulate: 2 },
         last_run: { id: "run-triage", status: "failed", at: "2026-10-06T11:00:00Z" }, last_simulation: { id: "sim-triage", status: "succeeded", at: "2026-10-06T11:30:00Z" },
         needs_attention: ["last_run_failed"] }),
-  row({ id: "w3", name: "Sketch", active_version_id: null, active_version_number: null, executable: null,
+  row({ id: "w3", name: "Sketch", active_version_id: null, active_version_number: null,
         unpublished_changes: true, last_run: null, runs_24h: { live: 0, simulate: 0 } }),
 ];  // prettier-ignore
 
@@ -114,12 +113,12 @@ it("lets a publisher switch a workflow off, and says why one can't be switched o
   await userEvent.click(await within(rowOf("Nightly")).findByRole("switch", { name: "Enable Nightly" }));
   expect(sent.find((r) => r.method === "PATCH")).toEqual({ method: "PATCH", path: "/api/v1/t/t1/workflows/w1", body: { enabled: false } });
   patchAnswer = new Response(
-    JSON.stringify({ error: "not_enableable", diagnostics: [{ code: "lifecycle.retired", message: "testkit.echo@1 is retired.", node: null, field: null, fix: null, severity: "error" }] }),
+    JSON.stringify({ error: "not_enableable", diagnostics: [{ code: "connection.missing", message: "A connection it uses no longer exists.", node: null, field: null, fix: null, severity: "error" }] }),
     { status: 422 },
   );  // prettier-ignore
   await userEvent.click(within(rowOf("Triage")).getByRole("switch", { name: "Enable Triage" }));
   expect(sent.filter((r) => r.method === "PATCH").at(-1)?.body).toEqual({ enabled: true });
-  expect((await screen.findByRole("alert")).textContent).toContain("Triage can't be switched on: testkit.echo@1 is retired.");
+  expect((await screen.findByRole("alert")).textContent).toContain("Triage can't be switched on: A connection it uses no longer exists.");
 });
 
 it("shows a viewer the state, not the switch", async () => {

@@ -22,7 +22,7 @@ BODY = b'{"topic": "alarms", "events": [{"id": 1}]}'
 NOW = 1_800_000_000.0
 
 HMAC = Endpoint(
-    id=ID, tenant_id=uuid.uuid4(), enabled=True, tenant_active=True, auth_kind="hmac", bearer_digest=None,
+    id=ID, tenant_id=uuid.uuid4(), enabled=True, auth_kind="hmac", bearer_digest=None,
     hmac_secret=KEY.seal(HMAC_SECRET, str(ID), SECRET), signature_header="x-signature",
     timestamp_header="x-timestamp", tolerance_s=300, allowlist=(), body_limit=1024 * 1024, id_source="none",
     id_pointer=None, id_header=None, events_pointer=None, dedupe_key=b"", key_version=1, public_key=b"\0" * 32,

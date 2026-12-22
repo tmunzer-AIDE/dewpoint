@@ -18,7 +18,6 @@ class Endpoint:
     id: uuid.UUID
     tenant_id: uuid.UUID
     enabled: bool
-    tenant_active: bool
     auth_kind: str
     bearer_digest: bytes | None
     hmac_secret: bytes | None  # sealed under the ingress key

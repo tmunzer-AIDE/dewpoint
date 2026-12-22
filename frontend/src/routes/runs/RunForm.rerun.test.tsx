@@ -197,7 +197,7 @@ describe("re-running a run (the run form design §5.4; the Rerun board)", () => 
     show();
     expect(
       await screen.findByText(
-        "Run 4a2b17e0's input can't be read back: it doesn't open, or the tenant's key is gone during an erasure. Fill in the fields to run it again.",
+        "Run 4a2b17e0's input can't be read back: it doesn't open, or the tenant's key is gone. Fill in the fields to run it again.",
       ),
     ).toBeTruthy();
     expect(await site()).toHaveProperty("value", "");

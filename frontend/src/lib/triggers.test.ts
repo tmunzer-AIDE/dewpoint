@@ -64,8 +64,8 @@ describe("what starts a workflow, in words", () => {
     expect(attentionWords([])).toBeNull();
     expect(attentionWords(["last_run_failed"])).toBe("Needs attention: its last run failed.");
     expect(attentionWords(["schedule_sync_failed"])).toBe("Needs attention: a schedule couldn't be synced.");
-    expect(attentionWords(["last_run_failed", "not_executable", "schedule_sync_failed"])).toBe(
-      "Needs attention: its last run failed, its active version can't run and a schedule couldn't be synced.",
+    expect(attentionWords(["last_run_failed", "schedule_sync_failed"])).toBe(
+      "Needs attention: its last run failed and a schedule couldn't be synced.",
     );
   });
 });

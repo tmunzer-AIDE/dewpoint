@@ -267,12 +267,12 @@ class Serving:
         monkeypatch.setattr(main, "watch", watch)
 
 
-async def test_a_stop_request_stops_the_workers_then_their_helpers_then_the_engines(
+async def test_a_stop_request_stops_the_workers_then_their_helpers_then_the_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The owner's ruling W1 (graceful stop): SIGTERM (Compose's stop) does what a failed check does: the workers stop
     polling, running attempts get the shutdown grace and plugin calls their answer; then what only helped them goes,
-    and then the engines, which the attempts used to the end."""
+    and then the engine, which the attempts used to the end."""
     s, requested = Serving(monkeypatch), asyncio.Event()
     running = asyncio.ensure_future(main.run(settings(), stop_requested=requested))
     await asyncio.wait_for(s.polling.wait(), 10)
@@ -280,7 +280,7 @@ async def test_a_stop_request_stops_the_workers_then_their_helpers_then_the_engi
     await asyncio.wait_for(running, 10)
     assert s.events[:3] == ["connected", "polling", "polling"]  # the engine worker and the internal one
     assert sorted(s.events[3:8]) == ["plugin calls ended", "shutdown", "shutdown", "worker ended", "worker ended"]
-    assert s.events[8:] == ["watch cancelled", "disposed", "disposed"]
+    assert s.events[8:] == ["watch cancelled", "disposed"]
 
 
 async def test_a_stop_while_starting_abandons_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -295,12 +295,12 @@ async def test_a_stop_while_starting_abandons_the_start(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(main, "verify_environment", unanswered)
     await asyncio.wait_for(main.run(settings(), stop_requested=requested), 10)
-    assert s.events == ["disposed", "disposed"]
+    assert s.events == ["disposed"]
 
 
 async def test_a_failed_promotion_stops_the_workers_before_the_process_ends(monkeypatch: pytest.MonkeyPatch) -> None:
     """The owner's ruling W1: a helper that fails (`promote` out of time) stops the workers first; it no longer leaves
-    them polling while the engines are disposed under them."""
+    them polling while the engine is disposed under them."""
     s = Serving(monkeypatch)
 
     class OutOfTime(Exception):
@@ -315,7 +315,7 @@ async def test_a_failed_promotion_stops_the_workers_before_the_process_ends(monk
         await asyncio.wait_for(main.run(settings(worker_set_current=True), stop_requested=asyncio.Event()), 10)
     assert s.events[:3] == ["connected", "polling", "polling"]  # the engine worker and the internal one
     assert sorted(s.events[3:8]) == ["plugin calls ended", "shutdown", "shutdown", "worker ended", "worker ended"]
-    assert s.events[8:] == ["watch cancelled", "disposed", "disposed"]
+    assert s.events[8:] == ["watch cancelled", "disposed"]
 
 
 async def test_a_failed_self_check_still_ends_the_worker_unhealthy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -332,7 +332,7 @@ async def test_a_failed_self_check_still_ends_the_worker_unhealthy(monkeypatch: 
     monkeypatch.setattr(main, "watch", lambda check, report: health.watch(check, report, interval_s=0))
     with pytest.raises(WorkerUnhealthyError):
         await asyncio.wait_for(main.run(settings(), stop_requested=asyncio.Event()), 10)
-    assert s.events[0] == "connected" and "worker ended" in s.events and s.events[-2:] == ["disposed", "disposed"]
+    assert s.events[0] == "connected" and "worker ended" in s.events and s.events[-1:] == ["disposed"]
 
 
 async def test_a_worker_that_fails_before_it_polls_ends_the_process(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -344,4 +344,4 @@ async def test_a_worker_that_fails_before_it_polls_ends_the_process(monkeypatch:
         await asyncio.wait_for(main.run(settings(), stop_requested=asyncio.Event()), 10)
     assert s.events[0] == "connected"
     assert sorted(s.events[1:4]) == ["plugin calls ended", "shutdown", "shutdown"]  # at once
-    assert s.events[4:] == ["watch cancelled", "disposed", "disposed"]
+    assert s.events[4:] == ["watch cancelled", "disposed"]

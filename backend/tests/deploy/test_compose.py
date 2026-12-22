@@ -8,7 +8,6 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -20,21 +19,13 @@ ENV = {
     "POSTGRES_PASSWORD": "owner-pw",
     "DEWPOINT_API_DB_PASSWORD": "api-pw",
     "DEWPOINT_ADMIN_DB_PASSWORD": "admin-pw",
-    "DEWPOINT_AUDITOR_DB_PASSWORD": "auditor-pw",
-    "DEWPOINT_WORKER_DB_PASSWORD": "worker-pw",
-    "DEWPOINT_DISPATCH_DB_PASSWORD": "dispatch-pw",
+    "DEWPOINT_ENGINE_DB_PASSWORD": "engine-pw",
     "DEWPOINT_INGRESS_DB_PASSWORD": "ingress-pw",
-    "DEWPOINT_RETENTION_DB_PASSWORD": "retention-pw",
     "DEWPOINT_TEMPORAL_DB_PASSWORD": "temporal-pw",
     "DEWPOINT_KEK_B64": "k" * 44,
     "DEWPOINT_INGRESS_KEY_B64": "i" * 44,
     "DEWPOINT_AUDIT_SIGNING_KEY_B64": "s" * 44,
     "DEWPOINT_TEMPORAL_NAMESPACE": "dewpoint-ci",
-    # The administration sink's (2b-4b M4 recovery): D6's bucket, and the migrate step's own put-only identity
-    "DEWPOINT_AUDIT_S3_BUCKET": "audit-anchors",
-    "DEWPOINT_AUDIT_S3_PREFIX": "deployment-1/",
-    "DEWPOINT_ADMINISTRATION_AWS_ACCESS_KEY_ID": "administration-put-only",
-    "DEWPOINT_ADMINISTRATION_AWS_SECRET_ACCESS_KEY": "administration-secret",
 }
 
 
@@ -69,25 +60,6 @@ def test_the_migrate_step_records_the_namespace_the_worker_checks() -> None:
     assert namespaces == ["dewpoint-ci", "dewpoint-ci"]
 
 
-def test_the_migrate_step_alone_records_its_migration_off_the_host_with_its_own_put_only_identity() -> None:
-    """The owner's review of gate C (finding 2): `migrate` runs `dewpoint deployment migrate`, which refuses in
-    production without the administration sink. `.env`'s bucket and the sink's credentials reach that step, and no
-    other service holds the credentials."""
-    assert "dewpoint deployment migrate;" in service("migrate")["command"][2]
-    migrate = environment("migrate")
-    assert (migrate["DEWPOINT_AUDIT_S3_BUCKET"], migrate["DEWPOINT_AUDIT_S3_PREFIX"]) == (
-        "audit-anchors",
-        "deployment-1/",
-    )
-    assert (migrate["AWS_ACCESS_KEY_ID"], migrate["AWS_SECRET_ACCESS_KEY"]) == (
-        "administration-put-only", "administration-secret")  # fmt: skip
-    compose: dict[str, Any] = yaml.safe_load(COMPOSE.read_text())
-    for name, other in compose["services"].items():
-        given = other.get("environment") or {}
-        held = {rendered(str(v)) for v in (given.values() if isinstance(given, dict) else given)}
-        assert name == "migrate" or not held & {"administration-put-only", "administration-secret"}, name
-
-
 def test_the_migrate_step_registers_node_types_and_gives_tenants_keys_as_the_key_admin() -> None:
     """After the schema and the namespace's record, as `dewpoint_admin` (never the owner, which bypasses row-level
     security): this build's node types, so a new deployment needs no further command, and tenants' data keys."""
@@ -103,15 +75,50 @@ def test_the_migrate_step_registers_node_types_and_gives_tenants_keys_as_the_key
 CI = COMPOSE.parents[2] / ".github" / "workflows" / "ci.yml"
 
 
-def test_the_dispatcher_runs_as_the_dispatch_role_on_the_recorded_namespace() -> None:
-    """Engine 2b spec §7.3, §14: `dewpoint dispatcher` (with its reconciler) logs in as `dewpoint_dispatch`, and checks
-    the namespace the migrate step recorded before it connects to Temporal (§2.1)."""
+def test_the_dispatcher_runs_as_the_engine_role_on_the_recorded_namespace() -> None:
+    """`dewpoint dispatcher` (with its reconciler) logs in as `dewpoint_engine_login`, the worker's login too, and
+    checks the namespace the migrate step recorded before it connects to Temporal."""
     dispatcher, env = service("dispatcher"), environment("dispatcher")
     assert dispatcher["command"] == ["dewpoint", "dispatcher"]
-    assert env["DEWPOINT_DATABASE_URL"] == "postgresql+asyncpg://dewpoint_dispatch_login:dispatch-pw@postgres/dewpoint"
+    assert env["DEWPOINT_DATABASE_URL"] == "postgresql+asyncpg://dewpoint_engine_login:engine-pw@postgres/dewpoint"
+    assert environment("worker")["DEWPOINT_DATABASE_URL"] == env["DEWPOINT_DATABASE_URL"]
     assert (env["DEWPOINT_TEMPORAL_ADDRESS"], env["DEWPOINT_TEMPORAL_NAMESPACE"]) == ("temporal:7233", "dewpoint-ci")
     assert dispatcher["depends_on"]["migrate"] == {"condition": "service_completed_successfully"}
     assert dispatcher["depends_on"]["temporal-namespace"] == {"condition": "service_completed_successfully"}
+
+
+def test_the_dispatcher_sweeps_and_anchors_in_place_of_services_of_their_own() -> None:
+    """The retention sweep and the audit anchor are the dispatcher's periodic tasks: no service runs either, and the
+    dispatcher holds what anchoring needs, the signing key and the anchors' volume."""
+    compose = yaml.safe_load(COMPOSE.read_text())
+    assert set(compose["services"]) == {
+        "postgres", "migrate", "api", "temporal-schema", "temporal", "temporal-namespace", "temporal-ui", "worker",
+        "dispatcher", "cel-evaluator", "ingress", "web",
+    }  # fmt: skip
+    dispatcher, env = service("dispatcher"), environment("dispatcher")
+    assert env["DEWPOINT_AUDIT_SIGNING_KEY_B64"] == "s" * 44
+    assert env["DEWPOINT_AUDIT_ANCHOR_PATH"] == "/anchors/anchors.jsonl"
+    assert dispatcher["volumes"] == ["anchors:/anchors"] and "anchors" in compose["volumes"]
+    assert "DEWPOINT_AUDIT_SIGNING_KEY_B64" not in environment("worker")  # the same login, never the key
+
+
+def test_the_dispatchers_health_is_its_anchors_freshness_and_outlasts_a_run_cut_by_a_stop() -> None:
+    """Its healthcheck's freshness window is at least twice the anchor's period, and its stop grace covers the
+    periodic tasks' own: an anchor cut or skipped by a stop or a restart never turns it unhealthy, a dispatcher that
+    stopped anchoring does."""
+    from dewpoint.apps.dispatcher import periodic
+    from dewpoint.apps.dispatcher.dispatch import START_DEADLINE
+    from dewpoint.apps.dispatcher.main import ADMISSION_GRACE
+    from dewpoint.core.config import Settings
+
+    dispatcher = service("dispatcher")
+    assert "DEWPOINT_AUDIT_ANCHOR_INTERVAL_S" not in dispatcher["environment"]  # the default, then
+    every = Settings.model_fields["audit_anchor_interval_s"].default
+    test = dispatcher["healthcheck"]["test"]
+    assert test[:4] == ["CMD", "dewpoint", "audit", "freshness"]
+    assert int(test[test.index("--max-age-minutes") + 1]) * 60 >= 2 * every
+    grace = int(dispatcher["stop_grace_period"].removesuffix("s"))
+    assert grace >= (START_DEADLINE + ADMISSION_GRACE).total_seconds() + periodic.GRACE
 
 
 def test_a_stopping_dispatcher_outlasts_a_starts_deadline() -> None:
@@ -123,7 +130,7 @@ def test_a_stopping_dispatcher_outlasts_a_starts_deadline() -> None:
 
 
 # The processes that talk to Temporal: Compose's own, on the internal network, without TLS
-TEMPORAL_CLIENTS = ("worker", "dispatcher", "retention", "api")
+TEMPORAL_CLIENTS = ("worker", "dispatcher", "api")
 
 
 def test_plain_compose_reaches_its_own_temporal_in_plaintext_and_needs_no_override() -> None:
@@ -137,51 +144,43 @@ def test_plain_compose_reaches_its_own_temporal_in_plaintext_and_needs_no_overri
 
 
 def test_a_dispatcher_that_exits_is_restarted() -> None:
-    """The whole-branch review: a dispatcher process that ends (whatever the cause) comes back, so queued runs keep
-    starting once what stopped it recovers."""
+    """A dispatcher process that ends (whatever the cause) comes back, so queued runs keep starting, and the sweep and
+    the anchor running, once what stopped it recovers."""
     assert service("dispatcher")["restart"] == "unless-stopped"
 
 
-def test_the_database_init_makes_an_ingress_login_from_its_password() -> None:
-    """2b-3b: ingress logs in as `dewpoint_ingress_login`, which a fresh database's init creates in the group role, from
-    `DEWPOINT_INGRESS_DB_PASSWORD`; CI writes one like every other login's."""
-    assert environment("postgres")["DEWPOINT_INGRESS_DB_PASSWORD"] == "ingress-pw"
+@pytest.mark.parametrize("role", ["api", "engine", "ingress", "admin"])
+def test_the_database_init_makes_each_roles_login_from_its_password(role: str) -> None:
+    """Four group roles, each with one login a fresh database's init creates from its own password."""
+    password = f"DEWPOINT_{role.upper()}_DB_PASSWORD"
+    assert environment("postgres")[password] == f"{role}-pw"
     init = (COMPOSE.parent / "initdb" / "10-roles.sh").read_text()
-    assert '-v ingress_pw="$DEWPOINT_INGRESS_DB_PASSWORD"' in init
-    assert "CREATE ROLE dewpoint_ingress_login LOGIN PASSWORD :'ingress_pw' IN ROLE dewpoint_ingress;" in init
-    assert "rolname='dewpoint_ingress') THEN CREATE ROLE dewpoint_ingress NOLOGIN" in init
-    assert "DEWPOINT_INGRESS_DB_PASSWORD=" in (COMPOSE.parent / ".env.example").read_text()
+    assert f'-v {role}_pw="${password}"' in init
+    assert f"CREATE ROLE dewpoint_{role}_login LOGIN PASSWORD :'{role}_pw' IN ROLE dewpoint_{role};" in init
+    assert f"rolname='dewpoint_{role}') THEN CREATE ROLE dewpoint_{role} NOLOGIN" in init
+    assert f"{password}=" in (COMPOSE.parent / ".env.example").read_text()
 
 
-def test_the_database_init_makes_a_retention_login_from_its_password() -> None:
-    """2b-4 (engine 2b spec §10.3): retention logs in as `dewpoint_retention_login`, which a fresh database's init
-    creates in the group role, from `DEWPOINT_RETENTION_DB_PASSWORD`; CI writes one like every other login's."""
-    assert environment("postgres")["DEWPOINT_RETENTION_DB_PASSWORD"] == "retention-pw"
+def test_the_database_init_and_the_baseline_name_the_same_roles() -> None:
+    baseline = (Path(__file__).parents[2] / "migrations" / "versions" / "0001_baseline.py").read_text()
+    roles = set(re.findall(r'"(dewpoint_\w+)"', baseline[baseline.index("ROLES = ") : baseline.index("BASELINE = ")]))
     init = (COMPOSE.parent / "initdb" / "10-roles.sh").read_text()
-    assert '-v retention_pw="$DEWPOINT_RETENTION_DB_PASSWORD"' in init
-    assert "CREATE ROLE dewpoint_retention_login LOGIN PASSWORD :'retention_pw' IN ROLE dewpoint_retention;" in init
-    assert "rolname='dewpoint_retention') THEN CREATE ROLE dewpoint_retention NOLOGIN" in init
-    assert "DEWPOINT_RETENTION_DB_PASSWORD=" in (COMPOSE.parent / ".env.example").read_text()
+    assert roles == set(re.findall(r"CREATE ROLE (dewpoint_\w+) NOLOGIN", init))
+    assert roles == {"dewpoint_api", "dewpoint_engine", "dewpoint_ingress", "dewpoint_admin"}
+    assert set(re.findall(r"PASSWORD: \$\{(\w+_DB_PASSWORD)", COMPOSE.read_text())) == {
+        "DEWPOINT_API_DB_PASSWORD", "DEWPOINT_ENGINE_DB_PASSWORD", "DEWPOINT_INGRESS_DB_PASSWORD",
+        "DEWPOINT_ADMIN_DB_PASSWORD", "DEWPOINT_TEMPORAL_DB_PASSWORD",
+    }  # fmt: skip
 
 
-def test_retention_runs_as_its_own_login_without_a_key_and_comes_back() -> None:
-    """§10.3: `dewpoint retention` is its own process, as the only login that deletes retained data. It never decrypts
-    anything, so it holds no key-encryption key; one that ends comes back, since the SLO needs a sweep a day. It carries
-    tenant erasures on too (2b-4a M4), through Temporal, with a plain client that decodes nothing."""
-    retention = service("retention")
-    assert retention["command"] == ["dewpoint", "retention"]
-    env = environment("retention")
-    assert env == {
-        "DEWPOINT_DATABASE_URL": "postgresql+asyncpg://dewpoint_retention_login:retention-pw@postgres/dewpoint",
-        "DEWPOINT_TEMPORAL_ADDRESS": "temporal:7233",
-        "DEWPOINT_TEMPORAL_NAMESPACE": "dewpoint-ci",
-        "DEWPOINT_TEMPORAL_PLAINTEXT": "true",
-    }
-    assert not [name for name in env if "KEK" in name]
-    assert retention["restart"] == "unless-stopped" and "ports" not in retention
-    assert retention["read_only"] is True and retention["cap_drop"] == ["ALL"]
-    done = {"condition": "service_completed_successfully"}
-    assert retention["depends_on"] == {"migrate": done, "temporal-namespace": done}
+def test_postgres_runs_as_the_image_runs_it() -> None:
+    """Every client is on Compose's internal network: the image's own entrypoint and admission rules (the socket
+    trusted, every other connection by its password), no certificate, and no port published."""
+    postgres = service("postgres")
+    assert "entrypoint" not in postgres and "command" not in postgres and "ports" not in postgres
+    assert postgres["volumes"] == ["pgdata:/var/lib/postgresql/data", "./initdb:/docker-entrypoint-initdb.d:ro"]
+    assert not (COMPOSE.parent / "postgres" / "make-dev-ca.sh").exists()
+    assert "make-dev-ca" not in SETUP.read_text() and "make-dev-ca" not in CI.read_text()
 
 
 NGINX = Path(__file__).parents[3] / "deploy" / "docker" / "nginx.conf"
@@ -259,9 +258,7 @@ SETUP = COMPOSE.parent / "setup.sh"
 def test_setup_writes_every_setting_compose_requires(tmp_path: Path) -> None:
     """`setup.sh` writes `.env` once, readable by its owner only: every setting Compose refuses to start without,
     database passwords in hex (each sits inside a URL). Run here on a copy, with a `docker` that does nothing."""
-    for name in ("setup.sh", "postgres/make-dev-ca.sh"):
-        (tmp_path / name).parent.mkdir(exist_ok=True)
-        (tmp_path / name).write_bytes((COMPOSE.parent / name).read_bytes())
+    (tmp_path / "setup.sh").write_bytes(SETUP.read_bytes())
     stub = tmp_path / "bin" / "docker"
     stub.parent.mkdir()
     stub.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls"\n')
@@ -379,25 +376,6 @@ def test_a_stopping_worker_outlasts_its_shutdown_grace() -> None:
     assert grace.endswith("s") and int(grace[:-1]) > attempts + CALL_TIMEOUT_S
 
 
-def test_the_anchor_job_stops_on_sigterm_and_a_failed_run_ends_it_visibly() -> None:
-    """The owner's rulings A1, A5: the anchor job is `dewpoint audit anchor --every`, a process that stops itself on
-    SIGTERM (no shell at PID 1 dropping it); a failed run ends the container, never restarted, so a job that stopped
-    anchoring shows in `docker compose ps -a`."""
-    anchor = service("audit-anchor")
-    assert anchor["command"] == ["dewpoint", "audit", "anchor", "--every", "900"]
-    assert anchor["restart"] == "no" and "init" not in anchor
-
-
-def test_the_anchor_jobs_health_outlasts_a_run_cut_by_a_stop() -> None:
-    """Its healthcheck's freshness window is at least twice its cadence: a run cut or skipped by a stop or a restart
-    never turns it unhealthy, a job that stopped anchoring does."""
-    anchor = service("audit-anchor")
-    every = int(anchor["command"][anchor["command"].index("--every") + 1])
-    test = anchor["healthcheck"]["test"]
-    assert test[:4] == ["CMD", "dewpoint", "audit", "freshness"]
-    assert int(test[test.index("--max-age-minutes") + 1]) * 60 >= 2 * every
-
-
 def test_an_api_that_exits_is_restarted() -> None:
     """The owner's ruling P1: an API that ends on its own (a crash, its settings refused at startup) comes back, as
     ingress does; a stop of Compose's own is never restarted. uvicorn is its PID 1, no init before it: its re-raised
@@ -423,19 +401,25 @@ def test_the_app_image_reports_a_native_crash_with_its_threads_stacks() -> None:
     assert "PYTHONFAULTHANDLER=1" in env.split()
 
 
-STOP_PROOF = "The long-running services stop on SIGTERM (the owner's rulings V1, V2)"
+STOP_PROOF = "The long-running services stop on SIGTERM"
+SERVICES = ("worker", "dispatcher", "api")
+PERIODIC = ("retention", "audit_anchor")  # the dispatcher's periodic tasks, each with a stop line in its log
+ALL_EXIT_0 = {name: 0 for name in SERVICES}
+ALL_STOPPED = {*SERVICES, *PERIODIC}
 
 
-def _event(name: str) -> str:
-    """A service's stop line names it as its log events are named: `audit-anchor`'s is `audit_anchor_stopped`."""
-    return name.replace("-", "_")
-
-
-def _stop_proof(tmp_path: Path, exits: dict[str, int], stopped: set[str],
-                event: Callable[[str], str] = _event) -> subprocess.CompletedProcess[str]:  # fmt: skip
+def _stop_proof(tmp_path: Path, exits: dict[str, int], stopped: set[str]) -> subprocess.CompletedProcess[str]:
     """The CI step's script, run as GitHub runs it (`bash -eo pipefail`) against a stand-in `docker`: each service's
-    exit code, and its log's stop line (`event(name)_stopped`) where `stopped` names it."""
+    exit code, and in its log the `<name>_stopped` line of each name in `stopped` (a periodic task's is in the
+    dispatcher's)."""
     run = {step.get("name", ""): step for step in yaml.safe_load(CI.read_text())["jobs"]["e2e"]["steps"]}[STOP_PROOF]
+
+    def log(service: str) -> str:
+        names = [n for n in (service, *(PERIODIC if service == "dispatcher" else ())) if n in stopped]
+        lines = ['some-1  | {"event": "stop_requested"}',
+                 *(f'{service}-1  | {{"event": "{n}_stopped", "level": "info"}}' for n in names)]  # fmt: skip
+        return "printf '%s\\n' " + " ".join(f"'{line}'" for line in lines)
+
     docker = tmp_path / "docker"
     docker.write_text("\n".join([
         "#!/bin/bash",
@@ -443,9 +427,7 @@ def _stop_proof(tmp_path: Path, exits: dict[str, int], stopped: set[str],
         f"  'compose stop {' '.join(SERVICES)}') ;;",
         "  'compose ps --all --quiet '*) echo \"id-${@: -1}\" ;;",
         *(f"  'inspect --format {{{{.State.ExitCode}}}} id-{name}') echo {code} ;;" for name, code in exits.items()),
-        *(f"  'compose logs --no-color {name}') echo '{name}-1  | {{\"event\": \"{event(name)}_stopped\", \"level\": "
-          f"\"info\"}}' ;;" for name in stopped),
-        "  'compose logs --no-color '*) echo 'some-1  | {\"event\": \"stop_requested\"}' ;;",
+        *(f"  'compose logs --no-color {name}') {log(name)} ;;" for name in SERVICES),
         '  *) echo "unexpected: docker $*" >&2; exit 2 ;;',
         "esac",
     ]) + "\n")  # fmt: skip
@@ -455,29 +437,35 @@ def _stop_proof(tmp_path: Path, exits: dict[str, int], stopped: set[str],
                           capture_output=True, text=True, timeout=30)  # fmt: skip
 
 
-SERVICES = ("worker", "dispatcher", "retention", "audit-anchor", "api")
-ALL_EXIT_0 = {name: 0 for name in SERVICES}
-
-
 @pytest.mark.parametrize(
-    ("exits", "stopped", "event", "passes"),
+    ("exits", "stopped", "passes"),
     [
-        (ALL_EXIT_0, set(SERVICES), _event, True),
-        ({**ALL_EXIT_0, "worker": 137}, set(SERVICES), _event, False),  # SIGKILLed at its grace
-        (ALL_EXIT_0, {"worker", "retention", "audit-anchor", "api"}, _event, False),  # exit 0, but not its own stop
-        ({**ALL_EXIT_0, "audit-anchor": 1}, set(SERVICES) - {"audit-anchor"}, _event, False),  # an anchor run failed
-        (ALL_EXIT_0, set(SERVICES) - {"api"}, _event, False),  # the API's shutdown didn't run to its end
-        (ALL_EXIT_0, set(SERVICES), lambda name: name, False),  # `audit-anchor_stopped`: no process logs that
+        (ALL_EXIT_0, ALL_STOPPED, True),
+        ({**ALL_EXIT_0, "worker": 137}, ALL_STOPPED, False),  # SIGKILLed at its grace
+        (ALL_EXIT_0, ALL_STOPPED - {"dispatcher"}, False),  # exit 0, but not its own stop
+        (ALL_EXIT_0, ALL_STOPPED - {"api"}, False),  # the API's shutdown didn't run to its end
+        (ALL_EXIT_0, ALL_STOPPED - {"retention"}, False),  # the dispatcher's sweep never ended
+        (ALL_EXIT_0, ALL_STOPPED - {"audit_anchor"}, False),  # nor its anchor
     ],
 )
 def test_cis_stop_proof_passes_only_when_each_service_stopped_itself(
-    tmp_path: Path, exits: dict[str, int], stopped: set[str], event: Callable[[str], str], passes: bool
+    tmp_path: Path, exits: dict[str, int], stopped: set[str], passes: bool
 ) -> None:
-    """Exit 0 is what only a stop of its own gives (Compose's SIGKILL is 137, a failed anchor run's 1), with its
-    `<service>_stopped` line: no clock, so a slow runner can't fail it."""
-    proof = _stop_proof(tmp_path, exits, stopped, event)
+    """Exit 0 is what only a stop of its own gives (Compose's SIGKILL is 137), with its `<service>_stopped` line and,
+    for the dispatcher, its periodic tasks': no clock, so a slow runner can't fail it."""
+    proof = _stop_proof(tmp_path, exits, stopped)
     assert (proof.returncode == 0) is passes, proof.stderr
     assert "unexpected: docker" not in proof.stderr
+
+
+def test_the_stop_lines_ci_reads_are_the_ones_the_dispatcher_logs() -> None:
+    import inspect
+
+    from dewpoint.apps.dispatcher import periodic
+
+    source = inspect.getsource(periodic.start)
+    assert all(f'every("{name}", ' in source for name in PERIODIC)
+    assert 'log.info(f"{name}_stopped")' in inspect.getsource(periodic.every)
 
 
 def test_cis_stop_proof_runs_once_everything_else_the_job_proves_is_done() -> None:

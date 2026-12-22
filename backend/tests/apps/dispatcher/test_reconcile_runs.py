@@ -21,7 +21,7 @@ from dewpoint.core.runs.service import OUTCOME_UNCONFIRMED
 from dewpoint.engine.runtime.activities import ProjectInput, StepRow
 from dewpoint.engine.runtime.ids import run_workflow_id
 from dewpoint.engine.runtime.workflow import RunGraph
-from tests.apps.dispatcher.support import BUILD, begin, reasons, state
+from tests.apps.dispatcher.support import BUILD, begin, state
 from tests.apps.dispatcher.test_reconcile import DescribeFails
 from tests.apps.test_admission import KEYS
 from tests.apps.test_runs import rpc
@@ -198,22 +198,17 @@ async def test_a_live_logical_run_is_left_running(
     assert (await state(owner_sessionmaker, request.id))["slot"] == 1
 
 
-async def test_a_started_run_whose_history_is_gone_is_left_unresolved_with_an_alert(
+async def test_a_started_run_whose_history_is_gone_ends_failed_history_missing(
     queued, owner_sessionmaker, dispatch_sessionmaker, api_settings
 ) -> None:
-    """The owner's ruling: no outcome is invented and no slot released from missing history alone; an operator
-    recovers it."""
+    """A started run whose history Temporal no longer has: how it ended is unknown. Its row ends `failed`,
+    `history_missing`, its slot released, with an alert."""
     _, _, request = queued
     await started(dispatch_sessionmaker, request, api_settings)
     gone = DescribeFails(rpc(RPCStatusCode.NOT_FOUND))
     with structlog.testing.capture_logs() as seen:
-        assert await reconcile.reconcile_once(dispatch_sessionmaker, gone, KEYS, api_settings) == {"unresolved": 1}
-    assert await ended(owner_sessionmaker, request.id) == ("running", None)
-    assert (await state(owner_sessionmaker, request.id))["slot"] == 1
+        assert await reconcile.reconcile_once(dispatch_sessionmaker, gone, KEYS, api_settings) == {"history_missing": 1}
+    assert await ended(owner_sessionmaker, request.id) == ("failed", "history_missing")
+    assert (await state(owner_sessionmaker, request.id))["slot"] == 0
     assert any(e["event"] == "run_history_missing" and e["log_level"] == "error" for e in seen)
-    assert await reasons(owner_sessionmaker, request.id) == {"run_history_missing": False}  # kept (2b-4b M3)
-    async with owner_sessionmaker() as s, s.begin():  # its history back
-        await s.execute(text("update run_requests set checked_at = null where id = :i"), {"i": request.id})
-    running = Described(WorkflowExecutionStatus.RUNNING)
-    assert await reconcile.reconcile_once(dispatch_sessionmaker, running, KEYS, api_settings) == {"running": 1}
-    assert await reasons(owner_sessionmaker, request.id) == {}
+    assert await reconcile.reconcile_once(dispatch_sessionmaker, gone, KEYS, api_settings) == {}  # settled

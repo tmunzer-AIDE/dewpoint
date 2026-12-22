@@ -141,7 +141,7 @@ async def test_a_grant_of_more_claims_than_one_statement_takes_is_granted_whole(
     owner_sessionmaker, worker_sessionmaker
 ) -> None:
     """A loop's 10,000 claimed outputs handed to a sub-flow are 10,000 grants, 5 arguments each: past the driver's
-    32,767 arguments a statement, they're written in several (as the 2b-4a review's C1 found for erasure items)."""
+    32,767 arguments a statement, they're written in several."""
     tenant, parent, child = await a_tenant(owner_sessionmaker), uuid.uuid4(), uuid.uuid4()
     async with owner_sessionmaker() as s, s.begin():
         ids = list((await s.execute(text(

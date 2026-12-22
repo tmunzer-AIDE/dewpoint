@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """A sub-run left `running` after its root ended (the final review's M5): it held its tree past retention, failed a key
-retirement's `open_runs` check and an erasure's stage 50. The reconciler describes the sub-run's own execution, once
+retirement's `open_runs` check. The reconciler describes the sub-run's own execution, once
 its root has been ended for longer than its grace. Closed: the end Temporal reports is recorded. Still live (a child
 its root's close asked to cancel, still cancelling): left running. Its history gone: an alert, never an end (the
 owner's ruling on missing history). Each is asked about at most once per RECHECK, so more than a pass takes are all
@@ -18,7 +18,6 @@ from temporalio.service import RPCStatusCode
 
 from dewpoint.apps.dispatcher import reconcile
 from dewpoint.engine.runtime.ids import run_workflow_id
-from tests.apps.dispatcher.support import reasons
 from tests.apps.dispatcher.test_reconcile import DescribeFails
 from tests.apps.dispatcher.test_reconcile_runs import Described, ended
 from tests.apps.test_runs import rpc
@@ -59,21 +58,16 @@ async def test_a_sub_run_still_live_after_its_root_ended_is_left_running(
     assert await ended(owner_sessionmaker, orphan["sub"]) == ("running", None)
 
 
-async def test_a_sub_run_whose_history_is_gone_is_left_running_with_an_alert(
+async def test_a_sub_run_whose_history_is_gone_ends_failed_history_missing(
     owner_sessionmaker, dispatch_sessionmaker
 ) -> None:
     orphan = await _orphan(owner_sessionmaker)
     gone = DescribeFails(rpc(RPCStatusCode.NOT_FOUND))
     with structlog.testing.capture_logs() as seen:
-        assert await reconcile.reconcile_subruns(dispatch_sessionmaker, gone) == {"unresolved": 1}
-    assert await ended(owner_sessionmaker, orphan["sub"]) == ("running", None)
+        assert await reconcile.reconcile_subruns(dispatch_sessionmaker, gone) == {"history_missing": 1}
+    assert await ended(owner_sessionmaker, orphan["sub"]) == ("failed", "history_missing")
     assert any(e["event"] == "subrun_history_missing" and e["log_level"] == "error" for e in seen)
-    assert await reasons(owner_sessionmaker, orphan["sub"]) == {"subrun_history_missing": False}  # kept (2b-4b M3)
-    async with owner_sessionmaker() as s, s.begin():  # its history back
-        await s.execute(text("update runs set next_check_at = null where id = :i"), {"i": orphan["sub"]})
-    running = Described(WorkflowExecutionStatus.RUNNING)
-    assert await reconcile.reconcile_subruns(dispatch_sessionmaker, running) == {"running": 1}
-    assert await reasons(owner_sessionmaker, orphan["sub"]) == {}
+    assert await reconcile.reconcile_subruns(dispatch_sessionmaker, gone) == {}  # settled
 
 
 async def test_a_sub_run_whose_root_runs_or_just_ended_is_left_to_its_parent(
@@ -130,23 +124,6 @@ async def _wait(owner: Any, run_id: Any) -> int:
     return round(wait.total_seconds())
 
 
-async def test_a_sub_run_whose_history_is_gone_is_asked_about_less_and_less_often_up_to_a_day(
-    owner_sessionmaker, dispatch_sessionmaker
-) -> None:
-    """The fix-pass review's R9: one orphaned before the upgrade, closed past the namespace's retention, is alerted on
-    at each look; it waits twice its last gap each time, up to a day, rather than coming back every RECHECK."""
-    gone = DescribeFails(rpc(RPCStatusCode.NOT_FOUND))
-    waits = []
-    for ago in (None, timedelta(hours=1), timedelta(hours=20)):  # first asked, asked an hour ago, twenty hours ago
-        orphan = await _orphan(owner_sessionmaker)
-        if ago is not None:
-            await _sql(owner_sessionmaker, "update runs set checked_at = now() - cast(:a as interval) where id = :i",
-                       a=ago, i=orphan["sub"])  # fmt: skip
-        assert await reconcile.reconcile_subruns(dispatch_sessionmaker, gone) == {"unresolved": 1}
-        waits.append(await _wait(owner_sessionmaker, orphan["sub"]))
-    assert waits == [30, 2 * 60 * 60, 24 * 60 * 60]  # RECHECK at first, then twice the last gap, never over a day
-
-
 @pytest.mark.parametrize("answer", ["live", "unanswered"])
 async def test_a_live_or_unanswered_sub_run_is_asked_about_again_after_its_recheck(
     owner_sessionmaker, dispatch_sessionmaker, answer
@@ -169,25 +146,3 @@ async def test_a_sub_run_not_due_yet_is_left_for_later(owner_sessionmaker, dispa
     closed = Described(WorkflowExecutionStatus.TERMINATED)
     assert await reconcile.reconcile_subruns(dispatch_sessionmaker, closed) == {}
     assert await ended(owner_sessionmaker, orphan["sub"]) == ("running", None)
-
-
-async def test_a_reason_the_erasures_fence_refuses_never_undoes_the_passs_own_write(
-    owner_sessionmaker, dispatch_sessionmaker
-) -> None:  # fmt: skip
-    """The owner's ruling on the M3 checkpoint: past an erasure's stage 60 the fence refuses a recovery reason's insert;
-    the item's own write in the same transaction (when it was asked about) stands, and the pass goes on."""
-    from dewpoint.apps.dispatcher import recovery
-    from tests.core.erasure.test_fence import erasure_at
-    from tests.core.retention.support import request
-
-    orphan = await _orphan(owner_sessionmaker)
-    started = await request(owner_sessionmaker, orphan["ctx"], "started", None)
-    await erasure_at(owner_sessionmaker, orphan["ctx"]["t"], 60)
-    await reconcile._checked_alone(dispatch_sessionmaker, orphan["ctx"]["t"], started, recovery.RUN_HISTORY_MISSING)
-    await reconcile._subrun_checked_alone(dispatch_sessionmaker, orphan["ctx"]["t"], orphan["sub"], backoff=True)
-    async with owner_sessionmaker() as s:
-        asked = await s.execute(text("select (select checked_at is not null from run_requests where id = :r), "
-                                     "(select checked_at is not null from runs where id = :s), "
-                                     "(select count(*) from recovery_items where item_id = any(:i))"),
-                                {"r": started, "s": orphan["sub"], "i": [started, orphan["sub"]]})  # fmt: skip
-        assert tuple(asked.one()) == (True, True, 0)

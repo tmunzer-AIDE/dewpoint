@@ -32,7 +32,7 @@ async def test_tenant_scope_is_transaction_local(api_sessionmaker) -> None:
 async def test_group_roles_exist(owner_sessionmaker) -> None:
     async with owner_sessionmaker() as s:
         rows = (await s.execute(text("select rolname from pg_roles where rolname like 'dewpoint_%'"))).scalars().all()
-    assert {"dewpoint_api", "dewpoint_ingress", "dewpoint_dispatch", "dewpoint_worker", "dewpoint_admin"} <= set(rows)
+    assert {"dewpoint_api", "dewpoint_ingress", "dewpoint_engine", "dewpoint_admin"} <= set(rows)
 
 
 async def test_a_failed_statements_error_never_quotes_its_parameters(api_sessionmaker) -> None:

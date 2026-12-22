@@ -45,7 +45,6 @@ class NodeTypeSpec:
     config_schema: Mapping[str, Any]
     output_schema: Mapping[str, Any]
     side_effect: str
-    state: str = "active"
     options: tuple[str, ...] = ()  # the options fields (plugins-3 D3)
     credentials: tuple[str, ...] = ()  # the connection types it may use (plugins-3 D4)
 
@@ -54,7 +53,7 @@ class NodeTypeSpec:
         return f"{self.type}@{self.version}"
 
 
-def spec_from_manifest(m: Mapping[str, Any], state: str = "active") -> NodeTypeSpec:
+def spec_from_manifest(m: Mapping[str, Any]) -> NodeTypeSpec:
     return NodeTypeSpec(
         type=m["type"],
         version=int(m["version"]),
@@ -65,7 +64,6 @@ def spec_from_manifest(m: Mapping[str, Any], state: str = "active") -> NodeTypeS
         config_schema=m["config_schema"],
         output_schema=m["output_schema"],
         side_effect=m["side_effect"],
-        state=state,
         options=tuple(m.get("options", ())),
         credentials=tuple(m.get("credentials", ())),
     )

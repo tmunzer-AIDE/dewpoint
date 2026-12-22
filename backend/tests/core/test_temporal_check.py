@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """`dewpoint temporal check` (2b-4b M4, DW.4; M6's readiness will call it): with the deployment's own §10.4
 settings, Temporal's namespace as it reports itself: TLS verified (never plaintext), a retention of at most 30 days
-(D3g), archival disabled for history and visibility (erasure requires it). Read-only; a problem is exit 1."""
+archival disabled for history and visibility. Read-only; a problem is exit 1."""
 
 import base64
 from types import SimpleNamespace
@@ -36,7 +36,7 @@ def test_a_namespace_within_the_rules_over_tls_has_no_problem() -> None:
 
 
 @pytest.mark.parametrize(("given", "found"), [
-    (answer(seconds=31 * DAY), "retention of 31 days, above 30 (D3g)"),
+    (answer(seconds=31 * DAY), "retention of 31 days, above 30"),
     (answer(nanos=1), "retention above 30 days"),
     (answer(seconds=30 * DAY - 1, nanos=999_999_999 + 1), "malformed retention"),  # the review's C1
     (answer(seconds=None), "no retention reported"),
@@ -105,7 +105,7 @@ def test_the_check_fails_on_a_breach(pg_url, monkeypatch) -> None:  # type: igno
     _tls(monkeypatch)
     _connected(monkeypatch, _Temporal(answer(seconds=31 * DAY)))
     done = CliRunner().invoke(app, ["temporal", "check"])
-    assert done.exit_code == 1 and "PROBLEM: retention of 31 days, above 30 (D3g)" in done.output
+    assert done.exit_code == 1 and "PROBLEM: retention of 31 days, above 30" in done.output
 
 
 def test_the_check_fails_when_temporal_cant_be_asked(pg_url, monkeypatch) -> None:  # type: ignore[no-untyped-def]

@@ -135,7 +135,6 @@ export function triggerColumn(t: TriggerCounts): string {
 
 const ATTENTION: Record<Attention, string> = {
   last_run_failed: "its last run failed",
-  not_executable: "its active version can't run",
   schedule_sync_failed: "a schedule couldn't be synced",
 };
 

@@ -64,8 +64,8 @@ def refuse_key_encryption_key(environ: Mapping[str, str]) -> None:
 async def require_recorded(sessions: async_sessionmaker[AsyncSession]) -> None:
     """Ingress records nothing before the deployment is: it refuses to start instead of answering 503 to every hook."""
     async with sessions() as s:
-        recorded = (await s.execute(text("select ingress_environment()"))).scalar_one_or_none()
-    if recorded is None:
+        recorded = bool((await s.execute(text("select ingress_deployment_recorded()"))).scalar_one())
+    if not recorded:
         raise IngressRefusedError(
             "refusing to start: this deployment isn't recorded (run `dewpoint platform init-environment`)"
         )
@@ -132,7 +132,7 @@ def create_app(settings: IngressSettings | None = None, *, clock: Callable[[], f
     async def ready() -> Response:
         try:
             async with app.state.engine.connect() as conn:
-                await conn.execute(text("select ingress_environment()"))
+                await conn.execute(text("select ingress_deployment_recorded()"))
         except Exception:  # any failure means not ready; never leak details
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return JSONResponse({"status": "ready"})
@@ -173,7 +173,6 @@ def create_app(settings: IngressSettings | None = None, *, clock: Callable[[], f
         if (
             endpoint is None
             or not endpoint.enabled
-            or not endpoint.tenant_active
             or not _allowed(address, endpoint.allowlist)
             or not authenticate(endpoint, request.headers, body, clock(), key)
         ):

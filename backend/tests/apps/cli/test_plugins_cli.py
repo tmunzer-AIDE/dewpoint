@@ -44,16 +44,17 @@ def test_plugins_sync_is_idempotent(cli_env) -> None:  # type: ignore[no-untyped
     second = runner.invoke(app, ["plugins", "sync"])
     assert second.exit_code == 0 and f"added 0, unchanged {installed}" in second.output
     listed = runner.invoke(app, ["plugins", "list"])
-    assert "flow.if@1 active" in listed.output and "mist.org_wlans.get@1 active" in listed.output
+    assert {"flow.if@1", "mist.org_wlans.get@1"} <= set(listed.output.split())
 
 
-def test_lifecycle_commands(cli_env) -> None:  # type: ignore[no-untyped-def]
+def test_plugins_sync_warns_about_node_types_this_build_lacks(cli_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from dewpoint.apps.cli import main as cli
+
     runner = CliRunner()
     assert runner.invoke(app, ["plugins", "sync"]).exit_code == 0
-    r = runner.invoke(app, ["lifecycle", "deprecate", "--node-type", "flow.wait_until@1"])
-    assert r.exit_code == 0 and "deprecated" in r.output
-    r = runner.invoke(app, ["lifecycle", "retire", "--node-type", "flow.wait_until@1"])
-    assert r.exit_code == 0 and "retired" in r.output
-    assert runner.invoke(app, ["plugins", "sync"]).exit_code == 0  # a retired type may stay installed
-    assert runner.invoke(app, ["lifecycle", "retire", "--node-type", "flow.nope@1"]).exit_code == 2
-    assert runner.invoke(app, ["lifecycle", "retire"]).exit_code == 2
+    kept = [p for p in installed_plugins() if p.name != "webhook"]
+    monkeypatch.setattr(cli, "installed_plugins", lambda: kept)
+    again = runner.invoke(app, ["plugins", "sync"])
+    assert again.exit_code == 0, again.output
+    warning = next(line for line in again.output.splitlines() if line.startswith("WARNING: this build lacks "))
+    assert "webhook." in warning and "flow.if@1" not in warning

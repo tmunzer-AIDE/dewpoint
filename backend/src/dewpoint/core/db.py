@@ -51,3 +51,15 @@ async def tenant_scope(session: AsyncSession, tenant_id: uuid.UUID | None) -> No
 async def user_scope(session: AsyncSession, user_id: uuid.UUID) -> None:
     """User-discovery RLS context (own memberships/tenants only). Always clears the tenant context."""
     await _set_scope(session, "", str(user_id))
+
+
+class IsolationError(RuntimeError):
+    pass
+
+
+async def assert_read_committed(s: AsyncSession) -> None:
+    """Raises unless the transaction is READ COMMITTED: a statement issued after a lock was waited for must see what
+    the lock's holder committed."""
+    level: str = (await s.execute(text("show transaction_isolation"))).scalar_one()
+    if level != "read committed":
+        raise IsolationError(f"this transaction needs READ COMMITTED, not {level}")

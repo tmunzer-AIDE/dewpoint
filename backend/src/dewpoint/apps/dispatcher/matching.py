@@ -3,9 +3,8 @@
 dispatcher, only while the gate is on.
 
 `event_candidates(n)` picks pending events, ids only and locking nothing, fair across tenants. Each is then matched in
-a transaction of its own, under the one lock order: the gate's lock and the tenant's lifecycle lock, both shared (the
-gate's disable and 2b-4's erasure take them exclusively), with the gate, the recorded environment and the tenant
-rechecked under them; the event's endpoint row; the tenant's counter row; and only then the event row, `FOR UPDATE
+a transaction of its own, under the one lock order: the recorded environment is checked; the event's endpoint row; the
+tenant's counter row; and only then the event row, `FOR UPDATE
 SKIP LOCKED`, rechecked still pending and due (another dispatcher may have finished it). Holding the endpoint's row
 serializes ingress and matching on one endpoint. The endpoint's and the counter's rows are taken `SKIP LOCKED` too (D9):
 one held elsewhere passes the event by, `busy`, never waited on, so a second dispatcher takes other tenants' work. A
@@ -37,24 +36,20 @@ from datetime import timedelta
 import structlog
 from cryptography.exceptions import InvalidTag
 from sqlalchemy import func, or_, select, text
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import undefer
 
 from dewpoint.apps import admission
 from dewpoint.apps.dispatcher import budget, failures
-from dewpoint.apps.dispatcher.dispatch import tenant_lock
 from dewpoint.core.audit import service as audit
 from dewpoint.core.crypto import events
 from dewpoint.core.crypto.keys import KeySource, key_unreadable
-from dewpoint.core.db import tenant_scope, unavailable
+from dewpoint.core.db import assert_read_committed, tenant_scope, unavailable
 from dewpoint.core.ingress import keys as event_keys
 from dewpoint.core.ingress.counters import release
 from dewpoint.core.ingress.filters import MAX_BINDINGS, matches
 from dewpoint.core.models.ingress import InboundEvent, TenantEventCounters, TriggerBinding, WebhookEndpoint
 from dewpoint.core.models.platform import PlatformSettings
-from dewpoint.core.models.tenancy import Tenant
-from dewpoint.core.plugins import lifecycle
 from dewpoint.engine.runtime.activities import LIVE
 
 log = structlog.get_logger("dewpoint.dispatcher.matching")
@@ -62,12 +57,9 @@ BATCH = 50  # events a cycle (§15, provisional)
 WAIT = timedelta(minutes=1)  # a wait that's no fault of the event's: retried after it, its attempts untouched
 SOURCE = "webhook"
 ENVIRONMENT_NOT_RECORDED = "environment_not_recorded"
-TENANT_ERASING = "tenant_erasing"
 SKIPPED = "skipped"
 BUSY = "busy"  # its endpoint's row held elsewhere (ingress, another dispatcher): passed by (D9)
 BUSY_TENANT = "busy_tenant"  # its tenant's counter row held elsewhere: passed by alike
-BACKLOG_FULL = "backlog_full"  # the deployment's budget without room for its new bindings: pending, its tenant passed
-# by alike
 FAN_OUT_EXCEEDED = "fan_out_exceeded"
 KEY_UNAVAILABLE = "key_unavailable"
 RETRYING = "retrying"
@@ -79,8 +71,7 @@ EVENT_ATTEMPTS = 5  # event-specific attempts before an unconfirmed failure is d
 BACKOFF = timedelta(seconds=30)  # after the first event-specific failure, doubling (§15, provisional)
 PAGES = 4  # a pass picks this many batches' candidates: one busy (D9) gives its place to the next; a batch is still
 # all it tries
-BUDGET_PAST = "DPB02"  # the database's bound on the ingress budget (0050), refusing a commit adding past the limit
-ROLLED_BACK = (ENVIRONMENT_NOT_RECORDED, TENANT_ERASING, SKIPPED, BUSY, BUSY_TENANT, BACKLOG_FULL)
+ROLLED_BACK = (ENVIRONMENT_NOT_RECORDED, SKIPPED, BUSY, BUSY_TENANT)
 ALERTS = "dewpoint.matching.alerts"  # in the session's `info`: alerts logged once its transaction commits
 
 
@@ -113,10 +104,6 @@ def _alert(s: AsyncSession, event: str, **fields: object) -> None:
 def not_recorded(platform: PlatformSettings | None) -> str | None:
     """Why nothing is matched now, or None: the deployment has no record yet."""
     return ENVIRONMENT_NOT_RECORDED if platform is None else None
-
-
-async def _lock(s: AsyncSession, key: str) -> None:
-    await s.execute(text("select pg_advisory_xact_lock_shared(hashtextextended(:k, 0))"), {"k": key})
 
 
 @dataclass
@@ -174,7 +161,7 @@ async def match_once(
                 continue
             if outcome == BUSY:
                 endpoints.add(endpoint_id)
-            elif outcome in (BUSY_TENANT, BACKLOG_FULL):  # its later events wait behind it: its order kept
+            elif outcome == BUSY_TENANT:  # its later events wait behind it: its order kept
                 tenants.add(tenant_id)
             else:  # tried
                 tried += 1
@@ -185,12 +172,6 @@ async def match_once(
     return dict(counts)
 
 
-# The deployment's budget (the owner's ruling on the 2b-4b M3 checkpoint 4): an event's new queued requests, counted as
-# they're inserted, take its credit (released as its transaction commits); only past it, bindings added since it was
-# accepted, do they need the limit's room. Last in its transaction: then it holds the budget's row to the commit
-MATCHED = text("SELECT ingress_matched(:credit, :k)")
-
-
 async def match_event(
     sessionmaker: async_sessionmaker[AsyncSession], keys: KeySource, verified: Verified, *, tenant_id: uuid.UUID,
     event_id: uuid.UUID, endpoint_id: uuid.UUID,
@@ -198,20 +179,12 @@ async def match_event(
     """One event's matching transaction: `matched`, `unmatched`, or why it waits or was passed by. Its alerts are
     logged once it has committed: a transaction rolled back alerts on nothing (the owner's M3 review)."""
     async with sessionmaker() as s:
-        try:
-            async with s.begin():
-                outcome = await _match(s, keys, verified, tenant_id, event_id, endpoint_id)
-                if outcome in ROLLED_BACK:
-                    await s.rollback()
-                else:
-                    await _before_commit()
-        except DBAPIError as e:
-            # The budget's bound refusing the commit (0050's `ingress_budget_bounded`, SQLSTATE DPB02): a full backlog,
-            # rolled back, its tenant passed by so its later events keep their order (2b-4b M4: tolerant code, run in
-            # a release before the migration that brings a refusal)
-            if getattr(e.orig, "sqlstate", None) == BUDGET_PAST:
-                return BACKLOG_FULL
-            raise
+        async with s.begin():
+            outcome = await _match(s, keys, verified, tenant_id, event_id, endpoint_id)
+            if outcome in ROLLED_BACK:
+                await s.rollback()
+            else:
+                await _before_commit()
         for event, fields in s.info.pop(ALERTS, []):  # committed
             log.error(event, **fields)
         return outcome
@@ -221,16 +194,12 @@ async def _match(
     s: AsyncSession, keys: KeySource, verified: Verified, tenant_id: uuid.UUID, event_id: uuid.UUID,
     endpoint_id: uuid.UUID,
 ) -> str:  # fmt: skip
-    await lifecycle.assert_read_committed(s)
+    await assert_read_committed(s)
     await tenant_scope(s, tenant_id)
-    await _lock(s, tenant_lock(tenant_id))
     platform = await s.get(PlatformSettings, 1, populate_existing=True)
     waiting = not_recorded(platform)
     if waiting is not None or platform is None:
         return waiting or ENVIRONMENT_NOT_RECORDED
-    tenant = await s.get(Tenant, tenant_id, populate_existing=True)
-    if tenant is None or tenant.status != "active":
-        return TENANT_ERASING
     # D9: the endpoint's row, then the tenant's counter row, `SKIP LOCKED`: one held elsewhere (ingress recording an
     # event, another dispatcher matching one) is passed by, `busy`, never waited on, so dispatchers scale
     endpoint = (
@@ -301,25 +270,20 @@ async def _match(
         await s.flush()
         return FAN_OUT_EXCEEDED
     admitting = [binding for binding in bindings if matches(binding.filter, payload)]
-    admitted = queued = 0
+    admitted = 0
     for binding in admitting:
-        request = await admission.admit_request(
+        await admission.admit_request(
             s, keys, tenant_id=tenant_id, workflow_id=binding.workflow_id, source=SOURCE, actor_id=None, mode=LIVE,
             idempotency_key=f"evt:{event.id}:{binding.workflow_id}", input=payload,
             details={"endpoint_id": str(endpoint_id), "event_id": str(event.id), "binding_id": str(binding.id)},
             trigger_id=endpoint_id,
         )  # fmt: skip
         admitted += 1
-        queued += request.new and request.request.status == "queued"
     event.status = "matched" if admitted else "unmatched"
     event.request_count = admitted
     event.ended_at = func.statement_timestamp()
     await release(s, tenant_id, endpoint_id, event.size_bytes)
     await s.flush()
-    if queued:
-        credited = await s.execute(MATCHED, {"credit": event.credit or 0, "k": queued})
-        if not credited.scalar_one():
-            return BACKLOG_FULL  # rolled back: the event pending as it was
     return event.status
 
 

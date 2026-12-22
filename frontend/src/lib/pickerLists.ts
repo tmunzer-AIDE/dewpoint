@@ -26,7 +26,7 @@ function takesOnly(t: NodeType, field: string): boolean {
 }
 
 export function pickerLists(types: NodeType[]): PickerList[] {
-  const byRef = types.filter((t) => t.state === "active" && t.side_effect === "none").sort((a, b) => (a.ref < b.ref ? -1 : 1));
+  const byRef = types.filter((t) => t.side_effect === "none").sort((a, b) => (a.ref < b.ref ? -1 : 1));
   const fields = [...new Set(byRef.flatMap((t) => t.options))];
   return fields
     .flatMap((field): PickerList[] => {

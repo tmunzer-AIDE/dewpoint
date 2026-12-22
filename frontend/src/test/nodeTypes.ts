@@ -7,7 +7,7 @@ import type { NodeType } from "../lib/workflows";
 const RETRY = { max_attempts: 3, initial_interval_s: 1, backoff: 2, max_interval_s: 60, non_retryable: [] };
 
 export const typeWith = (config_schema: Record<string, unknown>, more: Partial<NodeType> = {}): NodeType => ({
-  ref: "test.step@1", type: "test.step", version: 1, kind: "action", state: "active", title: "Test step",
+  ref: "test.step@1", type: "test.step", version: 1, kind: "action", title: "Test step",
   description: "", icon: null, ports: ["out"], dynamic_ports: null, options: [], config_schema, output_schema: {},
   side_effect: "none", credentials: [], capabilities: [], retry: RETRY, timeout_s: 60, ...more,
 });  // prettier-ignore
@@ -133,7 +133,6 @@ export const LISTING = [
   listing("acme.site_zones.get@1", "site_id", SITES),
   listing("acme.org_wlans.get@1", "wlan_id", { plugin: "Acme", title: "Org WLANs", noun: "WLANs" }),
   listing("acme.org_psks.list@1", "psk_id", { plugin: "Acme", title: "Org PSKs", noun: "PSKs" }, {}, ["limit"]),
-  listing("acme.old_maps.get@1", "map_id", { plugin: "Acme", title: "Old maps", noun: "maps" }, { state: "deprecated" }),
   listing("ops.channels.get@1", "channel_id", { plugin: "Ops", title: "Channels", noun: "channels" }, { credentials: ["slack"] }), // another kind
   listing("acme.devices.get@1", "device_id", null),
 ];

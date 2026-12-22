@@ -129,19 +129,3 @@ class ScheduleInterval(Base):
     missed: Mapped[int | None] = mapped_column(Integer)
     reason: Mapped[str] = mapped_column(Text)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class ScheduleFiring(Base):
-    """A `ScheduleTick`'s own record of its workflow and run ids, its first act, a skip included: the erasure's firing
-    inventory (2b-4a M4). Identifiers only, kept 31 days."""
-
-    __tablename__ = "schedule_firings"
-    __table_args__ = (
-        Index("schedule_firings_tenant", "tenant_id", "schedule_id"),
-        Index("schedule_firings_recorded", "recorded_at"),
-    )
-    workflow_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    run_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id"))
-    schedule_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
-    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

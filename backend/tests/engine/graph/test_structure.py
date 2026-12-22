@@ -118,9 +118,3 @@ def test_loop_depth_is_capped() -> None:
         g.edge(f"l{i}", f"l{i + 1}", "body")
     g.edge("l3", "leaf", "body")
     assert codes(g.build()) == ["loop.too_deep"]
-
-
-def test_lifecycle_states_are_reported() -> None:
-    cat = catalog(PLUGIN, TESTKIT, states={ECHO: "deprecated", "testkit.slow@1": "retired"})
-    g = G().node("a", ECHO).node("b", "testkit.slow@1", {"seconds": 1}).build()
-    assert codes(g, cat) == ["lifecycle.deprecated", "lifecycle.retired"]

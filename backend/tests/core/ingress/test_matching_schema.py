@@ -16,7 +16,7 @@ from tests.core.ingress.support import endpoint
 
 FUNCTIONS = ("event_candidates(integer)", "recount_candidates(integer)")
 FUTURE, PAST = datetime(2999, 1, 1, tzinfo=UTC), datetime(2000, 1, 1, tzinfo=UTC)
-ROLES = ("dewpoint_api", "dewpoint_ingress", "dewpoint_worker", "dewpoint_admin", "dewpoint_auditor")
+ROLES = ("dewpoint_api", "dewpoint_ingress", "dewpoint_admin")  # every role but the engine's
 
 
 async def event(owner, tenant: uuid.UUID, endpoint_id: uuid.UUID, ago_s: int, **columns: object) -> uuid.UUID:
@@ -81,11 +81,11 @@ async def test_a_tenant_is_recounted_at_most_every_ten_minutes(owner_sessionmake
     assert found == [tenant, other]  # never recounted first, then the longest ago
 
 
-async def test_the_candidate_functions_are_the_dispatchers_alone(owner_sessionmaker) -> None:
+async def test_the_candidate_functions_are_the_engine_roles_alone(owner_sessionmaker) -> None:
     async with owner_sessionmaker() as s:
         for function in FUNCTIONS:
             allowed = text("select has_function_privilege(:r, :f, 'EXECUTE')")
-            assert (await s.execute(allowed, {"r": "dewpoint_dispatch", "f": function})).scalar_one() is True
+            assert (await s.execute(allowed, {"r": "dewpoint_engine", "f": function})).scalar_one() is True
             for role in ROLES:
                 assert (await s.execute(allowed, {"r": role, "f": function})).scalar_one() is False, (role, function)
             query = text("select prosecdef, proconfig, proacl::text from pg_proc where oid = cast(:f as regprocedure)")

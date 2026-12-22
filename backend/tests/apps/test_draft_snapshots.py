@@ -12,10 +12,9 @@ from dewpoint.apps import workflow_ops
 from dewpoint.core.db import tenant_scope
 from dewpoint.core.http import TenantContext
 from dewpoint.core.models.workflows import DraftSnapshot
-from dewpoint.core.plugins import lifecycle
 from dewpoint.core.workflows import drafts, service
 from dewpoint.engine import ENGINE_ABI
-from tests.apps.test_workflow_ops import ECHO, ECHO_GRAPH, actor, create, declassifying_graph, publish, save
+from tests.apps.test_workflow_ops import ECHO_GRAPH, actor, create, declassifying_graph, publish, save
 from tests.support.graphs import G
 from tests.support.registry import sync_test_plugins
 
@@ -89,23 +88,7 @@ async def test_another_engine_build_freezes_a_snapshot_of_its_own(
     assert later.id != first.id and (later.engine_abi, first.engine_abi) == (ENGINE_ABI + 1, ENGINE_ABI)
 
 
-async def test_a_simulation_reports_a_deprecated_type_that_publish_refuses(
-    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
-) -> None:
-    """Spec §6.3, step 5: deprecated types are reported, not blocking (a simulation of what runs today)."""
-    await sync_test_plugins(admin_sessionmaker)
-    ctx = await actor(owner_sessionmaker)
-    wf_id = await create(api_sessionmaker, ctx, ECHO_GRAPH)
-    async with admin_sessionmaker() as s, s.begin():
-        await lifecycle.deprecate(s, ECHO, actor_id=None)
-    out = await freeze(api_sessionmaker, ctx, wf_id, api_settings)
-    assert out.new is not None and out.blocking == []
-    assert [d.code for d in out.reported] == ["lifecycle.deprecated"]
-    refused = await publish(api_sessionmaker, ctx, wf_id, api_settings)
-    assert [d.code for d in refused.errors] == ["lifecycle.deprecated"]
-
-
-async def test_a_simulation_refuses_a_retired_type_and_an_undeclassifiable_draft(
+async def test_a_simulation_refuses_an_undeclassifiable_draft(
     owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
 ) -> None:
     """Spec §6.3, step 4: what can't run blocks it; `declassify.forbidden` in a simulation's words."""
@@ -117,11 +100,6 @@ async def test_a_simulation_refuses_a_retired_type_and_an_undeclassifiable_draft
         ("declassify.forbidden", "/settings/declassify")
     ]
     assert out.blocking[0].message.startswith("Simulating a draft that declassifies sensitive data needs")
-    echo = await create(api_sessionmaker, editor, ECHO_GRAPH, name="e")
-    async with admin_sessionmaker() as s, s.begin():
-        await lifecycle.retire(s, ECHO, force=True, confirm=True)
-    out = await freeze(api_sessionmaker, editor, echo, api_settings)
-    assert out.new is None and [d.code for d in out.blocking] == ["lifecycle.retired"]
 
 
 async def test_a_snapshot_is_seen_only_within_its_tenant(

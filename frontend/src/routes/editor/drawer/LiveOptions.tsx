@@ -32,7 +32,6 @@ const WHY: Record<string, string> = {
   plugin_failed: "The service couldn't list the choices.",
   not_an_options_field: "This field has no choices to list.",
   unknown_node_type: "This step's type isn't on this server.",
-  tenant_erasing: "This tenant is being erased.",
 };
 
 function said(choices: Choices): string {

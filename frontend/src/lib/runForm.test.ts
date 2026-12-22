@@ -63,10 +63,9 @@ describe("who may start, and what can start (§5.1)", () => {
     expect(["viewer", "operator", "editor", "admin", "owner", undefined].map(canSaveColumns)).toEqual([false, false, true, true, true, false]);
   });
 
-  it("offers a start only where it can go ahead: published, enabled, executable", () => {
-    const w = { active_version_id: "v7", enabled: true, executable: true };
-    expect([w, { ...w, active_version_id: null }, { ...w, enabled: false }, { ...w, executable: false }, { ...w, executable: null }].map(startable))
-      .toEqual([true, false, false, false, false]);  // prettier-ignore
+  it("offers a start only where it can go ahead: published and enabled", () => {
+    const w = { active_version_id: "v7", enabled: true };
+    expect([w, { ...w, active_version_id: null }, { ...w, enabled: false }].map(startable)).toEqual([true, false, false]);
   });
 });
 

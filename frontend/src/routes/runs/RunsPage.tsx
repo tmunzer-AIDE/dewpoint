@@ -19,7 +19,7 @@ import { announce } from "../../lib/announce";
 import { useNarrow } from "../../lib/media";
 import { canStart, startable } from "../../lib/runForm";
 import { PAGE, cursorOf, isEnded, listed, runsQuery, searchOf, type RunFilters, type RunItem } from "../../lib/runs";
-import { duration, reasonWords, runId } from "../../lib/runStatus";
+import { afterReason, duration, reasonWords, runId } from "../../lib/runStatus";
 import { useDocumentTitle } from "../../lib/title";
 import { timeOf } from "../../lib/when";
 import { tenantQuery, workflowsQuery, type WorkflowRow } from "../../lib/workflows";
@@ -68,7 +68,7 @@ function Problem({ run }: { run: RunItem }) {
   const reason = run.status === "refused" || run.status === "dead" ? (run.request?.reason ?? null) : null;
   const code = run.error?.code ?? reason;
   if (!code) return null;
-  const words = run.error ? run.error.message : `${reasonWords(reason) ?? ""} Nothing ran.`.trim();
+  const words = run.error ? run.error.message : `${reasonWords(reason) ?? ""} ${afterReason(reason)}`.trim();
   return (
     <>
       <span className="block font-mono text-meta text-danger">{code}</span>

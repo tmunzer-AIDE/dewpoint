@@ -40,7 +40,6 @@ export function VersionsPanel({
                 {v.active && <span className="rounded-sm border border-accent px-1.5 text-meta text-accent-ink">Active</span>}
                 <span className="text-small text-muted">published {since(v.published_at)}</span>
               </span>
-              {!v.executable && <span className="text-small text-danger">Can&apos;t run: {v.blocked_by.join(", ")}</span>}
               <span className="flex flex-wrap gap-2">
                 <Button size="sm" aria-label={`View version ${v.number}`} onClick={() => onView(v)}>View</Button>
                 {publisher && !v.active && (

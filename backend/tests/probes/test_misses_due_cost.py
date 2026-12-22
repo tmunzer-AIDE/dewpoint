@@ -103,7 +103,7 @@ async def _plan(url: str) -> dict[str, Any]:
 
 
 async def _timed(dispatch: Any) -> dict[str, float]:
-    """The query as the misses pass makes it, as `dewpoint_dispatch`: a pooled connection held from checkout to its
+    """The query as the misses pass makes it, as `dewpoint_engine`: a pooled connection held from checkout to its
     rows."""
     query = text("select tenant_id, temporal_id from incarnation_miss_candidates(:n)")
     took = []

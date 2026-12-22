@@ -54,13 +54,6 @@ describe("a refused simulation, in the server's words (§7.7; the Refusals board
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
-  it("goes to each step of a retired type", async () => {
-    const h = show(409, { error: "node_type_retired", messages: ["mist.legacy.sites@1 has been retired."] });
-    expect(screen.getByText("mist.legacy.sites@1 has been retired.")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Go to get_site" }));
-    expect(h.onGoTo).toHaveBeenCalledWith("id-get_site");
-  });
-
   it("tries again when no current build was recorded", async () => {
     const h = show(503, { error: "no_current_build", messages: ["No current build has been recorded lately, so this run's engine ABI can't be checked: the dispatcher records it while it runs."] });
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));

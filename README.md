@@ -48,6 +48,9 @@ A new password ends that user's sessions and leaves their second factor as it is
 **Keep `deploy/compose/.env`.** It holds `DEWPOINT_KEK_B64`, the key that encrypts stored secrets such as API
 tokens: without it they can't be read. Rotation: [`docs/operations/key-rotation.md`](docs/operations/key-rotation.md).
 
+The audit log's signed anchors are written to a file on the `anchors` volume. Copy it off the host regularly:
+[`docs/operations/audit.md`](docs/operations/audit.md#copy-the-anchors-off-the-host).
+
 ## Beyond localhost
 
 Browsers require HTTPS for the session cookies and for passkeys. Put a TLS proxy in front of the `web` service
@@ -67,11 +70,9 @@ Webhooks arrive on the same host, at `/hooks/<endpoint id>`
 | `web` | nginx: the web app, and the proxy to `api` and `ingress` |
 | `api` | the HTTP API |
 | `worker` | executes runs, on Temporal |
-| `dispatcher` | starts queued runs, schedules and webhook events |
+| `dispatcher` | starts queued runs, schedules and webhook events; deletes data past its retention, hourly; signs the audit log's chain heads every 15 minutes |
 | `ingress` | receives webhooks |
 | `cel-evaluator` | evaluates the expressions the worker hands off; no network, no secrets |
-| `retention` | deletes data past its retention, hourly |
-| `audit-anchor` | signs the audit log's chain heads every 15 minutes |
 | `postgres` | the database: Dewpoint's data and Temporal's |
 | `temporal`, `temporal-ui` | the workflow engine's server and its Web UI (<http://127.0.0.1:8233>, this host only) |
 
@@ -79,7 +80,9 @@ Webhooks arrive on the same host, at `/hooks/<endpoint id>`
 `temporal-namespace` do the same for Temporal.
 
 Operations: [`deployment`](docs/operations/deployment.md), [`runs`](docs/operations/runs.md),
-[`retention`](docs/operations/retention.md), [`audit`](docs/operations/audit.md).
+[`ingress`](docs/operations/ingress.md), [`retention`](docs/operations/retention.md),
+[`audit`](docs/operations/audit.md), [`key rotation`](docs/operations/key-rotation.md),
+[`outbound network access`](docs/operations/egress.md), [`the CEL evaluator`](docs/operations/cel-evaluator.md).
 
 ## Development
 

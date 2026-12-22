@@ -3,7 +3,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from dewpoint.apps.plugin_loader import PluginLoadError, prepare, sync_installed
@@ -27,10 +27,8 @@ async def test_sync_registers_and_is_idempotent(admin_sessionmaker) -> None:
     assert report.added == [] and len(report.unchanged) == NODES
     async with admin_sessionmaker() as s:
         refs = {r.ref for r in await registry.list_node_types(s)}
-        state = (
-            await s.execute(select(CelProfile.state).where(CelProfile.profile == CURRENT_CEL_PROFILE))
-        ).scalar_one()
-    assert {"flow.if@1", "testkit.echo@1"} <= refs and state == "active"
+        profile = await s.get(CelProfile, CURRENT_CEL_PROFILE)
+    assert {"flow.if@1", "testkit.echo@1"} <= refs and profile is not None
 
 
 async def test_behaviour_changes_are_refused_but_display_changes_are_stored(admin_sessionmaker) -> None:
@@ -54,16 +52,14 @@ async def test_behaviour_changes_are_refused_but_display_changes_are_stored(admi
         assert stored is not None and stored.manifest["title"] == "Echo (renamed)"
 
 
-async def test_a_build_cannot_drop_live_node_types(admin_sessionmaker) -> None:
+async def test_a_build_that_lacks_a_registered_node_type_reports_it(admin_sessionmaker) -> None:
     async with admin_sessionmaker() as s, s.begin():
-        await sync_installed(s, [PLUGIN, TESTKIT])
-    with pytest.raises(registry.MissingNodeTypeError) as e:
-        async with admin_sessionmaker() as s, s.begin():
-            await sync_installed(s, [PLUGIN])
-    assert "testkit.echo@1" in e.value.refs
-    async with admin_sessionmaker() as s, s.begin():  # once retired, a build may drop them
-        await s.execute(update(NodeTypeVersion).where(NodeTypeVersion.plugin == "testkit").values(state="retired"))
-        await sync_installed(s, [PLUGIN])
+        assert (await sync_installed(s, [PLUGIN, TESTKIT])).missing == []
+    async with admin_sessionmaker() as s, s.begin():
+        report = await sync_installed(s, [PLUGIN])
+    assert "testkit.echo@1" in report.missing and not any(ref.startswith("flow.") for ref in report.missing)
+    async with admin_sessionmaker() as s:  # still registered: a version that uses it is refused when it's loaded
+        assert await s.get(NodeTypeVersion, ("testkit.echo", 1)) is not None
 
 
 async def test_api_role_cannot_write_the_registry(admin_sessionmaker, api_sessionmaker) -> None:
@@ -71,7 +67,7 @@ async def test_api_role_cannot_write_the_registry(admin_sessionmaker, api_sessio
         await sync_installed(s, [PLUGIN])
     with pytest.raises(DBAPIError, match="permission denied"):
         async with api_sessionmaker() as s, s.begin():
-            await s.execute(text("update node_type_versions set state = 'retired'"))
+            await s.execute(text("update node_type_versions set kind = 'control'"))
 
 
 def test_prepare_rejects_manifests_the_engine_refuses() -> None:

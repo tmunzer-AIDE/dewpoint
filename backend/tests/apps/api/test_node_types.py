@@ -64,7 +64,7 @@ async def test_a_row_the_answers_model_refuses_is_never_sent(
 
     async def with_a_stray(db: Any) -> list[Any]:
         rows = await real(db)
-        stray = SimpleNamespace(**{k: getattr(rows[0], k) for k in ("ref", "type", "version", "state", "manifest")})
+        stray = SimpleNamespace(**{k: getattr(rows[0], k) for k in ("ref", "type", "version", "manifest")})
         stray.kind = "plugin"  # neither action nor control
         return [*rows, stray]
 

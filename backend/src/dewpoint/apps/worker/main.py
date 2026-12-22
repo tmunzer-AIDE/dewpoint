@@ -122,19 +122,12 @@ async def promote(client: Client) -> None:
     log.info("deployment_current", build=this_build())
 
 
-# A worker process's database connections, at most (the final review's I4): its shared pool (its activities, its
-# reports, LISTEN for plugin calls and their own short transactions) and its plugin calls' guards, one connection for
-# each call in flight across its hook, in a pool of their own so a full house of calls never starves its activities.
+# A worker process's database connections, at most: one pool for its activities, its reports, LISTEN for plugin calls
+# and their short transactions.
 SHARED_POOL, SHARED_OVERFLOW = POOL_SIZE, MAX_OVERFLOW
 PLUGIN_CALLS = 8  # plugin calls in flight at once
-CONNECTIONS = SHARED_POOL + SHARED_OVERFLOW + PLUGIN_CALLS
+CONNECTIONS = SHARED_POOL + SHARED_OVERFLOW
 INTERNAL_SLOTS = SHARED_POOL + SHARED_OVERFLOW  # the internal worker's activities at once: one connection each
-
-
-def engines(url: str) -> tuple[AsyncEngine, AsyncEngine]:
-    """The worker's shared engine and its plugin-call guards' engine: CONNECTIONS connections at most."""
-    return (make_engine(url, pool_size=SHARED_POOL, max_overflow=SHARED_OVERFLOW),
-            make_engine(url, pool_size=PLUGIN_CALLS, max_overflow=0))  # fmt: skip
 
 
 async def run(settings: Settings, stop_requested: asyncio.Event | None = None) -> None:
@@ -149,20 +142,17 @@ async def run(settings: Settings, stop_requested: asyncio.Event | None = None) -
     workers stop as on a failed check, then what only helped them is cancelled, and it returns. Whatever else ends it
     (a helper's failure, a worker's) stops its workers first too."""
     requested = stop_requested if stop_requested is not None else asyncio.Event()
-    engine, guard_engine = engines(settings.database_url)
+    engine = make_engine(settings.database_url, pool_size=SHARED_POOL, max_overflow=SHARED_OVERFLOW)
     try:
-        serve = await stopping.unless_stopped(requested, _started(settings, engine, guard_engine))
+        serve = await stopping.unless_stopped(requested, _started(settings, engine))
         if serve is not None:
             await serve(requested)
     finally:
         await engine.dispose()
-        await guard_engine.dispose()
     log.info("worker_stopped")
 
 
-async def _started(
-    settings: Settings, engine: AsyncEngine, guard_engine: AsyncEngine
-) -> Callable[[asyncio.Event], Awaitable[None]]:
+async def _started(settings: Settings, engine: AsyncEngine) -> Callable[[asyncio.Event], Awaitable[None]]:
     """Everything before it polls; what serves, until its workers stop."""
     sessionmaker = make_sessionmaker(engine)
     await verify_environment(sessionmaker, settings)
@@ -188,8 +178,7 @@ async def _started(
         concurrent, grace = settings.cel_max_concurrent, timedelta(seconds=settings.worker_shutdown_grace_s)
         workers.append(cel_worker(client, settings.cel_socket, profile, store, max_concurrent=concurrent, grace=grace))
 
-    plugin_calls = PluginCallServer(sessionmaker, network, plugins, engine=engine, concurrency=PLUGIN_CALLS,
-                                    guards=make_sessionmaker(guard_engine))  # plugins-3 D3  # fmt: skip
+    plugin_calls = PluginCallServer(sessionmaker, network, plugins, engine=engine, concurrency=PLUGIN_CALLS)
 
     async def stop() -> None:
         plugin_calls.stop()

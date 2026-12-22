@@ -3,10 +3,9 @@
 floor has passed (its successor's creation + the key cache's 5 minutes + twice the longest maximum run duration ever
 recorded + the namespace's retention); no run that could hold a payload under it is open; no stored record names it;
 no request's or upload's digest was made with it; every schedule is synced, and no live schedule's Temporal action
-still carries a payload sealed under it; it was made after the tick cutover (the owner's M3 ruling: a tick from
-before it may have sealed under any version that existed then, and nothing proves those histories gone); and every
-run execution that could hold it is proven gone from Temporal (`run_histories`, the proof `apps.dispatcher.evidence`
-makes; `test_run_evidence.py`). Each check names what it found, never a value. Retiring deletes the version,
+still carries a payload sealed under it; and it was made after the tick cutover (a tick from
+before it may have sealed under any version that existed then, and nothing proves those histories gone). Each check
+names what it found, never a value. Retiring deletes the version,
 audited."""
 
 import uuid
@@ -54,14 +53,11 @@ async def rotated(owner_sessionmaker, admin_sessionmaker, keyring) -> dict[str, 
     return {"t": t, "w": w, "v": v, "u": user}
 
 
-PROVEN = retire.RunProof()  # every run execution that could hold it shown gone
-
-
-async def _checks(admin: Any, tenant: uuid.UUID | None, version: int, retention: timedelta | None = RETENTION,
-                  run_histories: retire.RunProof | None = PROVEN) -> dict[str, bool]:  # fmt: skip
+async def _checks(admin: Any, tenant: uuid.UUID | None, version: int,
+                  retention: timedelta | None = RETENTION) -> dict[str, bool]:  # fmt: skip
     async with admin() as s, s.begin():
         await tenant_scope(s, tenant)
-        found = await retire.checks(s, tenant, version, namespace_retention=retention, run_histories=run_histories)
+        found = await retire.checks(s, tenant, version, namespace_retention=retention)
         return {c.name: c.ok for c in found}
 
 
@@ -70,7 +66,7 @@ async def test_a_version_nothing_needs_retires_audited(rotated, owner_sessionmak
     assert all((await _checks(admin_sessionmaker, t, 1)).values())
     async with admin_sessionmaker() as s, s.begin():
         await tenant_scope(s, t)
-        done = await retire.retire(s, t, 1, namespace_retention=RETENTION, run_histories=PROVEN)
+        done = await retire.retire(s, t, 1, namespace_retention=RETENTION)
     assert all(c.ok for c in done)
     async with owner_sessionmaker() as s:
         versions = list(
@@ -97,23 +93,14 @@ SCHEDULE = (
                                      "records", "rate_scope_key", "plugin_call", "digests", "schedule_actions",
                                      "unsynced",
                                      "tombstones",
-                                     "legacy_ticks", "open_execution", "retained_history", "unread_history",
-                                     "lost_history", "pending_start", "run_histories_unknown"])  # fmt: skip
+                                     "legacy_ticks"])  # fmt: skip
 async def test_a_version_something_still_needs_doesnt_retire(rotated, owner_sessionmaker, admin_sessionmaker,
                                                              keyring, blocker: str) -> None:  # fmt: skip
     t, w, v, u = rotated["t"], rotated["w"], rotated["v"], rotated["u"]
     retention: timedelta | None = RETENTION
-    proof: retire.RunProof | None = {
-        "open_execution": retire.RunProof(open=1), "retained_history": retire.RunProof(retained=1),
-        "unread_history": retire.RunProof(unread=1), "lost_history": retire.RunProof(lost=1),
-        "pending_start": retire.RunProof(pending=1),
-        "run_histories_unknown": None,
-    }.get(blocker, PROVEN)  # fmt: skip
     check = {"no_run_duration": "payload_floor", "no_namespace_retention": "payload_floor",
              "unsynced": "schedule_actions", "tombstones": "schedule_actions",
              "rate_scope_key": "records", "plugin_call": "records"}.get(blocker, blocker)  # fmt: skip
-    if proof is not PROVEN:
-        check = "run_histories"
     if blocker == "payload_floor":  # its successor is only 2 days old: 5 minutes + 2 days + 1 day haven't passed
         await _sql(owner_sessionmaker, "update data_keys set created_at = now() - interval '2 days' "
                    "where tenant_id = :t and version = 2", t=t)  # fmt: skip
@@ -162,12 +149,12 @@ async def test_a_version_something_still_needs_doesnt_retire(rotated, owner_sess
     elif blocker == "legacy_ticks":  # made before the tick cutover: a tick from before it may still hold it
         await _sql(owner_sessionmaker, "update data_keys set created_at = (select at from tick_cutover) - "
                    "interval '1 day' where tenant_id = :t and version = 1", t=t)  # fmt: skip
-    found = await _checks(admin_sessionmaker, t, 1, retention, proof)
+    found = await _checks(admin_sessionmaker, t, 1, retention)
     assert {name for name, ok in found.items() if not ok} == {check}, found
     with pytest.raises(retire.NotRetiredError):
         async with admin_sessionmaker() as s, s.begin():
             await tenant_scope(s, t)
-            await retire.retire(s, t, 1, namespace_retention=retention, run_histories=proof)
+            await retire.retire(s, t, 1, namespace_retention=retention)
     async with owner_sessionmaker() as s:
         assert (await s.execute(text("select count(*) from data_keys where tenant_id = :t"), {"t": t})).scalar() == 2
 
@@ -223,6 +210,6 @@ async def test_a_platform_key_version_retires_once_no_totp_secret_names_it(owner
         secret = await keyring.encrypt(s, tenant_id=None, purpose="user.totp", context=str(user), plaintext=b"t")
         await keyring.rotate(s, None)
     await _sql(owner_sessionmaker, "insert into user_mfa (user_id, totp_secret_ct) values (:u, :s)", u=user, s=secret)
-    assert await _checks(admin_sessionmaker, None, 1, None, None) == {"not_active": True, "records": False}
+    assert await _checks(admin_sessionmaker, None, 1, None) == {"not_active": True, "records": False}
     await _sql(owner_sessionmaker, "delete from user_mfa where user_id = :u", u=user)
-    assert await _checks(admin_sessionmaker, None, 1, None, None) == {"not_active": True, "records": True}
+    assert await _checks(admin_sessionmaker, None, 1, None) == {"not_active": True, "records": True}

@@ -124,32 +124,9 @@ async def test_at_the_cap_no_send_begins(queued, owner_sessionmaker, dispatch_se
     with rpcs(env.client) as seen:
         happened = await dispatch._dispatch(dispatch_sessionmaker, env.client, seal, KEYS, api_settings, BUILD,
                                             request.tenant_id, request.id)  # fmt: skip
-    assert happened == dispatch.SEND_CAP and _starts(seen) == []
+    assert happened == dispatch.START_UNKNOWN and _starts(seen) == []
     status, _, sends = await _row(owner_sessionmaker, request.id)
-    assert (status, sends) == ("starting", start_call.CAP)  # out of the queue, for the reconciler; not counted again
+    assert (status, sends) == ("dead", start_call.CAP)  # out of the queue for good; not counted again
     async with owner_sessionmaker() as s:
         slots = await s.execute(text("select count(*) from run_slots where run_id = :i"), {"i": request.id})
         assert slots.scalar() == 0
-
-
-async def test_the_hooks_run_after_the_starting_commit_and_after_the_call_before_settling(
-    queued, owner_sessionmaker, dispatch_sessionmaker, api_settings, env, monkeypatch
-) -> None:
-    _, _, request = queued
-    start_call.install(env.client)
-    seen: list[tuple[str, tuple[Any, ...]]] = []
-
-    async def after_commit(request_id: uuid.UUID) -> None:
-        seen.append(("committed", await _row(owner_sessionmaker, request_id)))  # another session: committed state
-
-    async def after_call(request_id: uuid.UUID) -> None:
-        seen.append(("called", await _row(owner_sessionmaker, request_id)))
-
-    monkeypatch.setattr(dispatch, "_after_starting_commit", after_commit)
-    monkeypatch.setattr(dispatch, "_after_start_call", after_call)
-    seal = dispatch.sealer(data_converter(KEYS), "default")
-    happened = await dispatch._dispatch(dispatch_sessionmaker, env.client, seal, KEYS, api_settings, BUILD,
-                                        request.tenant_id, request.id)  # fmt: skip
-    assert happened == "started"
-    assert [(when, row[0], row[2]) for when, row in seen] == [("committed", "starting", 1), ("called", "starting", 1)]
-    assert (await _row(owner_sessionmaker, request.id))[0] == "started"

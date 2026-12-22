@@ -1448,7 +1448,7 @@ def _pickers(graph: Graph, catalog: Catalog) -> tuple[list[Diagnostic], list[Pic
             out.append(Diagnostic(code="picker.invalid", field=where, message=_PICKER_INVALID))
             continue
         spec = catalog.get(picker["node"])
-        if spec is None or spec.state == "retired":
+        if spec is None:
             out.append(Diagnostic(code="picker.unknown_node", field=where, message=_PICKER_NODE))
         elif picker["field"] not in spec.options:
             out.append(Diagnostic(code="picker.not_an_options_field", field=where, message=_PICKER_FIELD))

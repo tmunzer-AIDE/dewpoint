@@ -4,8 +4,6 @@ only the row's own `tenant_id`, and a foreign-key check doesn't apply the refere
 referenced id alone let a role scoped to tenant A record a row naming tenant B's object; only the application's own
 reads prevented it. Every key between two tenant tables carries `tenant_id` (migration 0035)."""
 
-import importlib.util
-import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -129,35 +127,6 @@ async def test_a_row_cant_name_another_tenants_object(two_tenants, makers, case,
     """Scoped to tenant A, the writing role can't name tenant B's object: a foreign-key violation."""
     with pytest.raises(IntegrityError, match="foreign key"):
         await _insert(makers, two_tenants, role, sql, foreign)
-
-
-async def test_the_upgrade_refuses_rows_that_break_a_key_naming_keys_and_counts_only(owner_sessionmaker,
-                                                                                    two_tenants) -> None:  # fmt: skip
-    """Rows recorded before migration 0035 that break one of its keys stop the upgrade before any key changes. The
-    error names each key and its count, never a row's contents. The keys are dropped inside a transaction that's
-    rolled back, to record such rows."""
-    spec = importlib.util.spec_from_file_location("migration_0035", MIGRATION)
-    assert spec and spec.loader
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    ids = two_tenants
-    async with owner_sessionmaker() as s:
-        await s.begin()
-        for name, table, *_ in migration.KEYS:
-            await s.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT {name}"))
-        await s.execute(text("ALTER TABLE runs DROP CONSTRAINT runs_root_run"))  # 0037's, which such a sub-run breaks
-        for _, _, sql, foreign in CASES:
-            params = _params(ids, foreign)
-            await s.execute(text(sql), params)
-            if sql == VERSION:  # tenant B's workflow made active a version recorded for it in tenant A
-                await s.execute(text("update workflows set active_version_id = :n where id = :w"), params)
-        with pytest.raises(RuntimeError) as refused:
-            await s.run_sync(lambda sync: migration.check(sync.connection()))
-        await s.rollback()
-    message = str(refused.value)
-    for name, *_ in migration.KEYS:
-        assert re.search(rf"\b{name} [1-9]", message), name
-    assert not any(str(value) in message for value in ids.values()), "a row's contents are in the message"
 
 
 async def test_deleting_a_run_still_deletes_its_steps(owner_sessionmaker, two_tenants) -> None:

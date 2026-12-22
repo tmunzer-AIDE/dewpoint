@@ -228,23 +228,6 @@ async def test_a_save_compares_with_the_version_active_when_it_lands(
     assert saved["unpublished_changes"] is True  # `moved` against version 1, never against the stale version 2
 
 
-async def test_a_version_that_cant_run_needs_attention(
-    app, owner_sessionmaker, api_settings, admin_sessionmaker
-) -> None:
-    from dewpoint.core.plugins import lifecycle
-    from dewpoint.core.plugins.lifecycle import Entry
-
-    c, tid = await session_client(app, owner_sessionmaker, api_settings, "editor")
-    async with c:
-        wid, _ = await published(c, tid)
-        base = f"/api/v1/t/{tid}/workflows/{wid}"
-        assert (await c.patch(base, json={"enabled": False})).json()["enabled"] is False
-        async with admin_sessionmaker() as s, s.begin():  # as test_workflows.py retires: its only user is disabled
-            assert (await lifecycle.retire(s, Entry("node", "testkit.echo@1"))).applied
-        row = (await c.get(base)).json()
-    assert row["executable"] is False and row["needs_attention"] == ["not_executable"]
-
-
 async def statements_listing(c, tid) -> int:
     """The statements one list request runs against a workflow's tables (the session's own reads are left out: a
     session's bookkeeping may differ from one request to the next)."""
@@ -323,7 +306,7 @@ async def test_the_lists_reads_dont_grow_with_its_workflows(app, owner_sessionma
                 wid, vid = await published(c, tid)
                 await add_run(owner_sessionmaker, tid, wid, vid, status="failed", mode="simulate")
         many = await statements_listing(c, tid)
-    assert few == many <= 7  # workflows, active versions, two lifecycle reads at most, last runs, counts, triggers
+    assert few == many <= 7  # workflows, active versions, last runs, counts, triggers
 
 
 # The last-runs read (4b ruling 5, the owner's review of M1): one batched LATERAL statement over `runs_workflow_last`

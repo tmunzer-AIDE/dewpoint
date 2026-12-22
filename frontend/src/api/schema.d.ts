@@ -4,259 +4,6 @@
  */
 
 export interface paths {
-    "/api/v1/admin/held": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Held */
-        get: operations["held_api_v1_admin_held_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/platform/ingress-capacity": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Ingress Capacity
-         * @description The capacity, the deployment's limit it makes and what's outstanding, and its values still unset (production
-         *     readiness refuses then).
-         */
-        get: operations["ingress_capacity_api_v1_admin_platform_ingress_capacity_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /**
-         * Change Ingress Capacity
-         * @description The capacity changed, audited (`platform.ingress_capacity.set`) with the admin's id, the attestation, what it
-         *     was and what it is, and its values still unset.
-         */
-        patch: operations["change_ingress_capacity_api_v1_admin_platform_ingress_capacity_patch"];
-        trace?: never;
-    };
-    "/api/v1/admin/platform/namespace-boundaries": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Namespace Boundaries
-         * @description Every boundary recorded, newest first; the erasure's bound relies on the newest not lost.
-         */
-        get: operations["namespace_boundaries_api_v1_admin_platform_namespace_boundaries_get"];
-        put?: never;
-        /**
-         * Record Boundary
-         * @description The boundary recorded, audited (`platform.namespace_boundary.record`) with the admin's id and its evidence.
-         */
-        post: operations["record_boundary_api_v1_admin_platform_namespace_boundaries_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/recovery": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Recovery */
-        get: operations["recovery_api_v1_admin_recovery_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/recovery/unresolved-sends/counts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Unresolved Counts
-         * @description Unresolved sends, counted (task 9): per state, with open sends and the oldest, and the erasures they hold. The
-         *     database checks the caller's session itself (`admin_session`) and returns no identifier.
-         */
-        get: operations["unresolved_counts_api_v1_admin_recovery_unresolved_sends_counts_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/tenants/{tenant_id}/commands": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Ask */
-        post: operations["ask_api_v1_admin_tenants__tenant_id__commands_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/tenants/{tenant_id}/commands/{command_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Command */
-        get: operations["command_api_v1_admin_tenants__tenant_id__commands__command_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/tenants/{tenant_id}/erasure": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Shown */
-        get: operations["shown_api_v1_admin_tenants__tenant_id__erasure_get"];
-        put?: never;
-        /** Start */
-        post: operations["start_api_v1_admin_tenants__tenant_id__erasure_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/tenants/{tenant_id}/erasure/retry": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Retry */
-        post: operations["retry_api_v1_admin_tenants__tenant_id__erasure_retry_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/tenants/{tenant_id}/erasure/stop": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Stop */
-        post: operations["stop_api_v1_admin_tenants__tenant_id__erasure_stop_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/tenants/{tenant_id}/held/count": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Held Count
-         * @description What a bulk release would free: the tenant's held items of `kind` held before `held_before`.
-         */
-        get: operations["held_count_api_v1_admin_tenants__tenant_id__held_count_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/tenants/{tenant_id}/held/release": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Release
-         * @description A held item's release, recorded as a command with the hold it shows; released once its operator confirms it.
-         */
-        post: operations["release_api_v1_admin_tenants__tenant_id__held_release_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/tenants/{tenant_id}/held/release-many": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Release Many
-         * @description A bulk release (the owner's rulings on the M3 checkpoints), bounded by tenant, kind, `held_before` and `max`,
-         *     never all of them across tenants: recorded as a command with the holds it shows, oldest first, released once its
-         *     operator confirms it, those alone (task 8).
-         */
-        post: operations["release_many_api_v1_admin_tenants__tenant_id__held_release_many_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/admin/users": {
         parameters: {
             query?: never;
@@ -289,8 +36,10 @@ export interface paths {
         put?: never;
         /**
          * Set User Password
-         * @description A new password for a user who lost theirs. Every session of theirs ends (the admin's own included, when the
-         *     admin sets their own here); their second factor is untouched, so the new password alone signs no one in.
+         * @description A new password for a user who lost theirs, by an admin who proved a second factor just now. Every session of
+         *     that user ends. Their second factor is untouched, so the new password alone signs in no one who has enrolled
+         *     one; a user who never enrolled is asked to at their next sign-in, as after their account was created. An admin's
+         *     own password changes only where the current one is asked for (`POST /auth/password`).
          */
         post: operations["set_user_password_api_v1_admin_users__user_id__password_post"];
         delete?: never;
@@ -649,7 +398,7 @@ export interface paths {
         };
         /**
          * Node Types
-         * @description The editor's palette: node types that new versions may use (active) or still carry (deprecated). A raw Response
+         * @description The editor's palette: the registered node types. A raw Response
          *     skips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's
          *     review of #60), off the event loop as the compression is: the catalog runs to megabytes.
          */
@@ -985,7 +734,7 @@ export interface paths {
          * Run Input
          * @description What a run was admitted with, read back from its request's own envelope, redacted, never recomputed (the runs
          *     design §4.3): a step test's seeds, or the workflow's input, a CSV start's rows (or a re-run's of one) left out. A
-         *     tenant's key gone (an erasure) reads as `unreadable`, never an error. Beside the input, the names its start form
+         *     tenant's key gone reads as `unreadable`, never an error. Beside the input, the names its start form
          *     picked, each for the value read back here (the 4f-3 design §4.1).
          */
         get: operations["run_input_api_v1_t__tenant_id__runs__run_id__input_get"];
@@ -1855,32 +1604,6 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /**
-         * AbandonEvidence
-         * @description An abandonment's evidence (task 10): the identifiers (the leader checks each against the record), the Temporal
-         *     response its operator saw, their rationale, and a visibility result if any (recorded, never proof).
-         */
-        AbandonEvidence: {
-            /** Rationale */
-            rationale: string;
-            /**
-             * Request Id
-             * Format: uuid
-             */
-            request_id: string;
-            /** Start Request Id */
-            start_request_id: string | null;
-            temporal_response: components["schemas"]["TemporalResponse"];
-            /**
-             * Tenant Id
-             * Format: uuid
-             */
-            tenant_id: string;
-            /** Visibility */
-            visibility?: string | null;
-            /** Workflow Id */
-            workflow_id: string;
-        };
         /** ActivateIn */
         ActivateIn: {
             /**
@@ -1895,8 +1618,6 @@ export interface components {
             active_version_id: string;
             /** Number */
             number: number;
-            /** Warnings */
-            warnings: components["schemas"]["DiagnosticOut"][];
         };
         /** AddIn */
         AddIn: {
@@ -1977,21 +1698,6 @@ export interface components {
             /** Node */
             node: string | null;
         };
-        /** BoundaryIn */
-        BoundaryIn: {
-            /** Attestation */
-            attestation: string;
-            /** Name */
-            name: string;
-            /** Namespace */
-            namespace: string;
-            /** Namespace Id */
-            namespace_id: string;
-            /** Proof Digest */
-            proof_digest: string;
-            /** Server Build */
-            server_build: string;
-        };
         /**
          * CancelOut
          * @description A cancel (engine 2b spec §7.4): `cancelled` (200), the request hadn't started; `requested` (202), recorded for
@@ -2005,50 +1711,10 @@ export interface components {
             cancel: "cancelled" | "requested";
             request: components["schemas"]["RequestOut"];
         };
-        /**
-         * CapacityIn
-         * @description The values to change, each `null` to unset it, or `unset` for all three; and how the starts were measured.
-         */
-        CapacityIn: {
-            /** Attestation */
-            attestation: string;
-            /** Headroom */
-            headroom?: number | null;
-            /** Queue Wait S */
-            queue_wait_s?: number | null;
-            /** Starts Per S */
-            starts_per_s?: number | null;
-            /**
-             * Unset
-             * @default false
-             */
-            unset?: boolean;
-        };
         /** CodeIn */
         CodeIn: {
             /** Code */
             code: string;
-        };
-        /** CommandIn */
-        CommandIn: {
-            abandon?: components["schemas"]["AbandonEvidence"] | null;
-            /**
-             * Evidence
-             * @default
-             */
-            evidence?: string;
-            /** Idempotency Key */
-            idempotency_key: string;
-            /**
-             * Item Id
-             * Format: uuid
-             */
-            item_id: string;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "record_lost_run" | "record_lost_subrun" | "release_lost_slot" | "settle_ended" | "inspect_unresolved_send" | "abandon_start";
         };
         /** ConnectionCreateIn */
         ConnectionCreateIn: {
@@ -2728,11 +2394,6 @@ export interface components {
             /** Endpoints */
             endpoints: components["schemas"]["EndpointOut"][];
         };
-        /** ErasureStartIn */
-        ErasureStartIn: {
-            /** Confirm */
-            confirm: string;
-        };
         /**
          * ExpressionOut
          * @description How one CEL value runs (engine-core §5.10): "local" inline, "activity" as a separate step, with why.
@@ -2924,7 +2585,7 @@ export interface components {
         };
         /**
          * NodeTypeOut
-         * @description A node type the editor may place (active) or still draws (deprecated), and how a step of it runs (B5): what it
+         * @description A node type the editor may place, and how a step of it runs: what it
          *     may change, the connection types it takes, what it may reach, and its retry and timeout defaults.
          */
         NodeTypeOut: {
@@ -2963,11 +2624,6 @@ export interface components {
              * @enum {string}
              */
             side_effect: "none" | "idempotent" | "keyed" | "reconcilable" | "ambiguous";
-            /**
-             * State
-             * @enum {string}
-             */
-            state: "active" | "deprecated";
             /** Timeout S */
             timeout_s: number;
             /** Title */
@@ -3124,41 +2780,6 @@ export interface components {
              */
             state: "mfa_pending" | "enroll_required" | "active";
         };
-        /** ReleaseIn */
-        ReleaseIn: {
-            /** Idempotency Key */
-            idempotency_key?: string | null;
-            /**
-             * Item Id
-             * Format: uuid
-             */
-            item_id: string;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "dispatch" | "reconcile_starting" | "reconcile_open" | "reconcile_slot" | "cancel" | "match" | "subrun";
-        };
-        /**
-         * ReleaseManyIn
-         * @description A tenant's held items of one kind, held before `held_before`: `max` of them at most, oldest first.
-         */
-        ReleaseManyIn: {
-            /**
-             * Held Before
-             * Format: date-time
-             */
-            held_before: string;
-            /** Idempotency Key */
-            idempotency_key?: string | null;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "dispatch" | "reconcile_starting" | "reconcile_open" | "reconcile_slot" | "cancel" | "match" | "subrun";
-            /** Max */
-            max: number;
-        };
         /**
          * RequestOut
          * @description A run's request as the API shows it (engine 2b spec §7.2): its state and its frozen version, never its input.
@@ -3264,8 +2885,8 @@ export interface components {
          * RunInputOut
          * @description What a run was admitted with, read back from its request's own envelope, redacted (the runs design §4.3): its
          *     `input`, or a step test's `seeds`. `absent`: the request kept none (a refusal admission never froze, or a run from
-         *     before 2b-2); `unreadable`: there, but it doesn't open (a broken ciphertext, or the tenant's key gone during an
-         *     erasure). A CSV start's rows are its CSV record's, never repeated here. `names`: what its start form picked, by
+         *     before 2b-2); `unreadable`: there, but it doesn't open (a broken ciphertext, or the tenant's key
+         *     gone). A CSV start's rows are its CSV record's, never repeated here. `names`: what its start form picked, by
          *     field, each for the value `input` holds (the 4f-3 design §4.1).
          */
         RunInputOut: {
@@ -4167,23 +3788,6 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /**
-         * TemporalResponse
-         * @description The Temporal response an operator saw, exactly, and when.
-         */
-        TemporalResponse: {
-            /** Call */
-            call: string;
-            /** Message */
-            message: string;
-            /**
-             * Observed At
-             * Format: date-time
-             */
-            observed_at: string;
-            /** Status */
-            status: string;
-        };
         /** TenantIn */
         TenantIn: {
             /** Name */
@@ -4361,14 +3965,10 @@ export interface components {
         VersionDetailOut: {
             /** Active */
             active: boolean;
-            /** Blocked By */
-            blocked_by: string[];
             /** Cel Profile */
             cel_profile: string;
             /** Engine Abi */
             engine_abi: number;
-            /** Executable */
-            executable: boolean;
             /** Expressions */
             expressions: components["schemas"]["ExpressionOut"][];
             graph: components["schemas"]["Graph"];
@@ -4391,14 +3991,10 @@ export interface components {
         VersionOut: {
             /** Active */
             active: boolean;
-            /** Blocked By */
-            blocked_by: string[];
             /** Cel Profile */
             cel_profile: string;
             /** Engine Abi */
             engine_abi: number;
-            /** Executable */
-            executable: boolean;
             /** Graph Hash */
             graph_hash: string;
             /** Id */
@@ -4468,8 +4064,6 @@ export interface components {
             active_version_number: number | null;
             /** Archived At */
             archived_at: string | null;
-            /** Blocked By */
-            blocked_by: string[];
             /** Created At */
             created_at: string;
             draft: components["schemas"]["Graph"];
@@ -4479,8 +4073,6 @@ export interface components {
             draft_revision: number;
             /** Enabled */
             enabled: boolean;
-            /** Executable */
-            executable: boolean | null;
             /** Id */
             id: string;
             last_run: components["schemas"]["LastRunOut"] | null;
@@ -4488,7 +4080,7 @@ export interface components {
             /** Name */
             name: string;
             /** Needs Attention */
-            needs_attention: ("last_run_failed" | "not_executable" | "schedule_sync_failed")[];
+            needs_attention: ("last_run_failed" | "schedule_sync_failed")[];
             runs_24h: components["schemas"]["RunCountOut"];
             triggers: components["schemas"]["TriggersOut"];
             /** Unpublished Changes */
@@ -4535,8 +4127,6 @@ export interface components {
             active_version_number: number | null;
             /** Archived At */
             archived_at: string | null;
-            /** Blocked By */
-            blocked_by: string[];
             /** Created At */
             created_at: string;
             /** Draft Graph Hash */
@@ -4545,8 +4135,6 @@ export interface components {
             draft_revision: number;
             /** Enabled */
             enabled: boolean;
-            /** Executable */
-            executable: boolean | null;
             /** Id */
             id: string;
             last_run: components["schemas"]["LastRunOut"] | null;
@@ -4554,7 +4142,7 @@ export interface components {
             /** Name */
             name: string;
             /** Needs Attention */
-            needs_attention: ("last_run_failed" | "not_executable" | "schedule_sync_failed")[];
+            needs_attention: ("last_run_failed" | "schedule_sync_failed")[];
             runs_24h: components["schemas"]["RunCountOut"];
             triggers: components["schemas"]["TriggersOut"];
             /** Unpublished Changes */
@@ -4569,43 +4157,6 @@ export interface components {
             /** Name */
             name?: string | null;
         };
-        /** WorkflowUpdatedOut */
-        WorkflowUpdatedOut: {
-            /** Active Version Id */
-            active_version_id: string | null;
-            /** Active Version Number */
-            active_version_number: number | null;
-            /** Archived At */
-            archived_at: string | null;
-            /** Blocked By */
-            blocked_by: string[];
-            /** Created At */
-            created_at: string;
-            /** Draft Graph Hash */
-            draft_graph_hash: string | null;
-            /** Draft Revision */
-            draft_revision: number;
-            /** Enabled */
-            enabled: boolean;
-            /** Executable */
-            executable: boolean | null;
-            /** Id */
-            id: string;
-            last_run: components["schemas"]["LastRunOut"] | null;
-            last_simulation: components["schemas"]["LastRunOut"] | null;
-            /** Name */
-            name: string;
-            /** Needs Attention */
-            needs_attention: ("last_run_failed" | "not_executable" | "schedule_sync_failed")[];
-            runs_24h: components["schemas"]["RunCountOut"];
-            triggers: components["schemas"]["TriggersOut"];
-            /** Unpublished Changes */
-            unpublished_changes: boolean;
-            /** Updated At */
-            updated_at: string;
-            /** Warnings */
-            warnings: components["schemas"]["DiagnosticOut"][];
-        };
     };
     responses: never;
     parameters: never;
@@ -4615,525 +4166,6 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    held_api_v1_admin_held_get: {
-        parameters: {
-            query?: {
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    ingress_capacity_api_v1_admin_platform_ingress_capacity_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    change_ingress_capacity_api_v1_admin_platform_ingress_capacity_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CapacityIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    namespace_boundaries_api_v1_admin_platform_namespace_boundaries_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    record_boundary_api_v1_admin_platform_namespace_boundaries_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["BoundaryIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    recovery_api_v1_admin_recovery_get: {
-        parameters: {
-            query?: {
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    unresolved_counts_api_v1_admin_recovery_unresolved_sends_counts_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    ask_api_v1_admin_tenants__tenant_id__commands_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                tenant_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CommandIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    command_api_v1_admin_tenants__tenant_id__commands__command_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                tenant_id: string;
-                command_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    shown_api_v1_admin_tenants__tenant_id__erasure_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                tenant_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    start_api_v1_admin_tenants__tenant_id__erasure_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                tenant_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ErasureStartIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    retry_api_v1_admin_tenants__tenant_id__erasure_retry_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                tenant_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    stop_api_v1_admin_tenants__tenant_id__erasure_stop_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                tenant_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    held_count_api_v1_admin_tenants__tenant_id__held_count_get: {
-        parameters: {
-            query: {
-                kind: "dispatch" | "reconcile_starting" | "reconcile_open" | "reconcile_slot" | "cancel" | "match" | "subrun";
-                held_before: string;
-            };
-            header?: never;
-            path: {
-                tenant_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    release_api_v1_admin_tenants__tenant_id__held_release_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                tenant_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReleaseIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    release_many_api_v1_admin_tenants__tenant_id__held_release_many_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                tenant_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReleaseManyIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     list_users_api_v1_admin_users_get: {
         parameters: {
             query?: never;
@@ -7288,7 +6320,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkflowUpdatedOut"];
+                    "application/json": components["schemas"]["WorkflowOut"];
                 };
             };
             /** @description Validation Error */

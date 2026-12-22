@@ -46,8 +46,8 @@ from typing import Any
 
 BACKEND = Path(__file__).resolve().parents[2]
 MIB = 1024 * 1024
-ROLES = ("dewpoint_api", "dewpoint_ingress", "dewpoint_dispatch", "dewpoint_worker", "dewpoint_admin",
-         "dewpoint_auditor")  # fmt: skip
+ROLES = ("dewpoint_api", "dewpoint_ingress", "dewpoint_engine", "dewpoint_admin",
+         "dewpoint_admin")  # fmt: skip
 FAST = {  # an endpoint whose buckets never refuse, for parts that measure something else
     "request_per_s": 1e6, "request_burst": 10**6, "request_tokens": 1e6, "event_per_s": 1e6, "event_burst": 10**7,
     "event_tokens": 1e7, "byte_per_s": 1e9, "byte_burst": 10**10, "byte_tokens": 1e10, "pending_events_max": 10**7,
@@ -70,7 +70,7 @@ def cost() -> None:
     from dewpoint.core.crypto import events
 
     _, public = events.generate_keypair()
-    base = Endpoint(id=uuid.uuid4(), tenant_id=uuid.uuid4(), enabled=True, tenant_active=True, auth_kind="bearer",
+    base = Endpoint(id=uuid.uuid4(), tenant_id=uuid.uuid4(), enabled=True, auth_kind="bearer",
                     bearer_digest=b"", hmac_secret=None, signature_header=None, timestamp_header=None, tolerance_s=300,
                     allowlist=(), body_limit=5 * MIB, id_source="none", id_pointer=None, id_header=None,
                     events_pointer=None, dedupe_key=b"", key_version=1, public_key=public)  # fmt: skip
@@ -139,9 +139,7 @@ class Database:
 
         self._container = PostgresContainer("postgres:16-alpine", driver="asyncpg").__enter__()
         self.url = self._container.get_connection_url()
-        # migration 0053 refuses a database not named apart from the URL (DEWPOINT_EXPECTED_DATABASE)
-        named = self.url.rsplit("/", 1)[1]
-        env = {**os.environ, "DEWPOINT_DATABASE_URL": self.url, "DEWPOINT_EXPECTED_DATABASE": named, "UV_NO_SYNC": "1"}
+        env = {**os.environ, "DEWPOINT_DATABASE_URL": self.url, "UV_NO_SYNC": "1"}
         subprocess.run([".venv/bin/alembic", "upgrade", "head"], cwd=BACKEND, env=env, check=True, capture_output=True)
         return self
 
@@ -176,7 +174,7 @@ async def candidates(db: Database) -> None:
 
     from tests.core.ingress.support import endpoint
 
-    owner, dispatch = db.sessions(), db.sessions("dewpoint_dispatch")
+    owner, dispatch = db.sessions(), db.sessions("dewpoint_engine")
     endpoints = [await endpoint(owner) for _ in range(10)]
     total = 0
     print("| pending events (10 tenants) | event_candidates(50), median of 5 | max |\n|---|---|---|")
@@ -293,7 +291,7 @@ async def _inbound(db: Database, fan_out: int) -> Any:
 
     owner, api = db.sessions(), db.sessions("dewpoint_api")
     settings = _settings(db)
-    ready = await inbound(owner, api, db.sessions("dewpoint_admin"), db.sessions("dewpoint_dispatch"), settings)
+    ready = await inbound(owner, api, db.sessions("dewpoint_admin"), db.sessions("dewpoint_engine"), settings)
     await bind(owner, ready)
     for n in range(fan_out - 1):
         workflow = await create(api, ready.ctx, OPEN_GRAPH, name=f"fan-{n}")
@@ -345,7 +343,7 @@ async def contention(db: Database) -> None:
     results: dict[str, Any] = {}
     owner = db.sessions()
     for workers in (1, 8, 32):
-        async with owner() as s, s.begin():  # the budget's own triggers release what was outstanding
+        async with owner() as s, s.begin():
             await s.execute(text("update inbound_events set status = 'cancelled', reason = 'user_cancelled', "
                                  "ended_at = now() where status = 'pending'"))  # fmt: skip
             for table in ("webhook_endpoints", "tenant_event_counters"):
@@ -381,7 +379,7 @@ async def lock(db: Database) -> None:
     from tests.apps.test_admission import KEYS
 
     ready = await _inbound(db, 1)
-    dispatch = db.sessions("dewpoint_dispatch")
+    dispatch = db.sessions("dewpoint_engine")
     idle = await _record(db, ready, 300)
     print(f"recording on an idle endpoint: p50 {ms(pct(idle, 0.5))}, p95 {ms(pct(idle, 0.95))}")
     await _record(db, ready, 200)
@@ -415,7 +413,7 @@ async def drain(db: Database) -> None:
     lowers this."""
     from tests.apps.dispatcher.support import workers
 
-    owner, dispatch, settings = db.sessions(), db.sessions("dewpoint_dispatch"), _settings(db)
+    owner, dispatch, settings = db.sessions(), db.sessions("dewpoint_engine"), _settings(db)
     await workers(owner)
 
     class NotLeading:
@@ -607,7 +605,7 @@ async def tenant_drain(db: Database) -> None:
                 await _record(db, replace_endpoint(ready, endpoint_id), total // (tenants * per_tenant), batch=50)
         env = os.environ | {"PYTHONPATH": f"{BACKEND}/src:{BACKEND}"}
         children = [subprocess.Popen([".venv/bin/python", "-m", "tests.probes.ingress_load", "dispatcher-loop",  # noqa: ASYNC220
-                                      db.role_url("dewpoint_dispatch")], cwd=BACKEND, env=env,
+                                      db.role_url("dewpoint_engine")], cwd=BACKEND, env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                     for _ in range(dispatchers)]  # fmt: skip
         spans = [tuple(float(v) for v in child.communicate()[0].split()[-2:]) for child in children]
@@ -642,7 +640,7 @@ async def scaling(db: Database) -> None:
                 began = (await s.execute(text("select clock_timestamp()"))).scalar_one()
             env = os.environ | {"PYTHONPATH": f"{BACKEND}/src:{BACKEND}"}
             children = [subprocess.Popen([".venv/bin/python", "-m", "tests.probes.ingress_load", "dispatcher-loop",  # noqa: ASYNC220
-                                          db.role_url("dewpoint_dispatch")], cwd=BACKEND, env=env,
+                                          db.role_url("dewpoint_engine")], cwd=BACKEND, env=env,
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                         for _ in range(dispatchers)]  # fmt: skip
             spans = [tuple(float(v) for v in child.communicate()[0].split()[-2:]) for child in children]

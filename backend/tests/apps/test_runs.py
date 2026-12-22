@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`start_run` (spec §4.5, §9): admission of the workflow's active version under the lifecycle locks."""
+"""`start_run` (spec §4.5, §9): admission of the workflow's active version."""
 
 import asyncio
 import json
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from temporalio.api.workflowservice.v1 import (
     DescribeWorkerDeploymentRequest,
     DescribeWorkerDeploymentResponse,
@@ -40,7 +40,6 @@ from dewpoint.core.claims import service as claims
 from dewpoint.core.claims.cipher import ClaimCipher
 from dewpoint.core.db import tenant_scope
 from dewpoint.core.models.claims import InputClaim
-from dewpoint.core.plugins import lifecycle
 from dewpoint.core.runs import service
 from dewpoint.core.workflows import service as workflows
 from dewpoint.engine import ENGINE_ABI
@@ -48,9 +47,7 @@ from dewpoint.engine.handles import ClaimRef, contains_marker
 from dewpoint.engine.runtime.activities import ENGINE_QUEUE, SIMULATE, RunInput
 from dewpoint.engine.runtime.ids import run_workflow_id
 from dewpoint.engine.split import TRIGGER_INLINE
-from tests.apps.test_lifecycle_races import until_someone_waits_for_a_lock
 from tests.apps.test_workflow_ops import (
-    ECHO,
     ECHO_GRAPH,
     actor,
     create,
@@ -62,6 +59,7 @@ from tests.apps.test_workflow_ops import (
 )
 from tests.support.graphs import G
 from tests.support.keys import FIXTURE_CONVERTER, FixtureKeys
+from tests.support.locks import until_someone_waits_for_a_lock
 from tests.support.registry import sync_test_plugins
 
 pytestmark = pytest.mark.usefixtures("development_deployment")  # runs are admitted: engine 2b spec §2.3
@@ -339,15 +337,6 @@ async def only_run(owner: Any, tenant: uuid.UUID) -> Any:
     return row
 
 
-async def evidence_of(owner: Any, tenant: uuid.UUID) -> list[tuple[str, bool]]:
-    """The tenant's execution evidence (the owner's M3 rulings): each root's workflow id, and whether its start is
-    unproven (Temporal may have taken it)."""
-    async with owner() as s:
-        found = await s.execute(text("select workflow_id, unproven from execution_evidence where tenant_id = :t"),
-                                {"t": tenant})  # fmt: skip
-        return [tuple(r) for r in found]  # type: ignore[misc]
-
-
 @pytest.mark.parametrize(
     ("answers", "calls"),
     [
@@ -373,7 +362,6 @@ async def test_a_confirmed_refusal_records_the_run_as_failed(
         )  # fmt: skip
     row = await only_run(owner_sessionmaker, ctx.tenant_id)
     assert (row.status, row.error_code, len(client.calls)) == ("failed", START_FAILED, calls)
-    assert await evidence_of(owner_sessionmaker, ctx.tenant_id) == []  # certainly never started
 
 
 async def test_a_lost_acknowledgement_is_reconciled_by_the_workflow_id(
@@ -423,7 +411,6 @@ async def test_a_start_the_client_cant_encrypt_after_its_check_is_refused_and_it
         )  # fmt: skip
     row = await only_run(owner_sessionmaker, ctx.tenant_id)
     assert (row.status, row.error_code, service.sent) == ("failed", START_FAILED, [])
-    assert await evidence_of(owner_sessionmaker, ctx.tenant_id) == []
 
 
 async def test_a_start_that_cant_be_encrypted_after_an_uncertain_attempt_stays_uncertain(
@@ -444,68 +431,6 @@ async def test_a_start_that_cant_be_encrypted_after_an_uncertain_attempt_stays_u
         None,
         [run_workflow_id(str(ctx.tenant_id), str(row.id))],
     )
-    assert await evidence_of(owner_sessionmaker, ctx.tenant_id) == [
-        (run_workflow_id(str(ctx.tenant_id), str(row.id)), True)
-    ]  # it may be executing, or land later: kept
-
-
-async def test_retirement_first_makes_admission_refuse(
-    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings
-) -> None:
-    ctx, _, version = await published(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings)
-    async with admin_sessionmaker() as a:
-        async with a.begin():
-            await lifecycle.lock_exclusive(a, ECHO)
-            starting = asyncio.create_task(
-                start_run(
-                    dispatch_sessionmaker,
-                    FakeClient(),
-                    api_settings,  # type: ignore[arg-type]
-                    tenant_id=ctx.tenant_id,
-                    version_id=version,
-                    trigger={},
-                )  # fmt: skip
-            )
-            await until_someone_waits_for_a_lock(owner_sessionmaker)
-            await lifecycle.retire(a, ECHO, force=True, confirm=True)
-    with pytest.raises(NotAdmissibleError, match="retired"):
-        await asyncio.wait_for(starting, 10)
-
-
-async def test_admission_first_holds_retirement_until_the_run_exists(
-    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings, monkeypatch
-) -> None:
-    ctx, _, version = await published(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings)
-    reached, release = asyncio.Event(), asyncio.Event()
-
-    async def paused() -> None:
-        reached.set()
-        await release.wait()
-
-    monkeypatch.setattr(run_ops, "_admission_locked", paused)
-    client = FakeClient()
-    starting = asyncio.create_task(
-        start_run(
-            dispatch_sessionmaker,
-            client,
-            api_settings,  # type: ignore[arg-type]
-            tenant_id=ctx.tenant_id,
-            version_id=version,
-            trigger={},
-        )  # fmt: skip
-    )
-    await asyncio.wait_for(reached.wait(), 10)
-
-    async def retire() -> Any:
-        async with admin_sessionmaker() as a, a.begin():
-            return await lifecycle.retire(a, ECHO, force=True, confirm=True)
-
-    retiring = asyncio.create_task(retire())
-    await until_someone_waits_for_a_lock(owner_sessionmaker)  # retirement waits for admission's lock
-    release.set()
-    run_id = await asyncio.wait_for(starting, 10)
-    assert (await asyncio.wait_for(retiring, 10)).applied
-    assert client.started and (await run_row(owner_sessionmaker, ctx.tenant_id, run_id)).status == "running"
 
 
 # A change to what admission checks (spec §4.5, "Admissible"), made as the API makes it: in a transaction that locks

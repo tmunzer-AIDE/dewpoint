@@ -111,3 +111,39 @@ async def test_a_failure_that_cant_be_recorded_is_logged_by_its_type_never_raise
         ("failure_unrecorded", "IntegrityError"), ("failure_unrecorded", "ConnectionRefusedError"),
         ("failures_uncleared", "ConnectionRefusedError"),
     ]  # fmt: skip
+
+
+_COUNTED = (
+    "insert into work_failures (tenant_id, kind, item_id, errors, last_error, due_at) "
+    "values (:t, 'dispatch', :i, 1, 'RuntimeError', now())"
+)
+
+
+async def test_failure_counts_force_row_level_security_and_are_read_by_their_tenant_alone(
+    owner_sessionmaker, dispatch_sessionmaker, retention_sessionmaker, api_sessionmaker
+) -> None:
+    """`work_failures` is each tenant's: the dispatcher and the retention process see only the rows of the tenant they
+    are scoped to, the dispatcher never records for another, and the API reaches none."""
+    from sqlalchemy.exc import DBAPIError
+
+    from dewpoint.core.db import tenant_scope
+
+    a, b = await a_tenant(owner_sessionmaker), await a_tenant(owner_sessionmaker)
+    mine, theirs = uuid.uuid4(), uuid.uuid4()
+    async with owner_sessionmaker() as s, s.begin():
+        forced = text("select relrowsecurity, relforcerowsecurity from pg_class where relname = 'work_failures'")
+        assert tuple((await s.execute(forced)).one()) == (True, True)
+        await s.execute(text(_COUNTED), {"t": a, "i": mine})
+        await s.execute(text(_COUNTED), {"t": b, "i": theirs})
+    for maker in (dispatch_sessionmaker, retention_sessionmaker):
+        async with maker() as s, s.begin():
+            await tenant_scope(s, a)
+            assert set((await s.execute(text("select item_id from work_failures"))).scalars()) == {mine}
+    with pytest.raises(DBAPIError):
+        async with dispatch_sessionmaker() as s, s.begin():
+            await tenant_scope(s, a)
+            await s.execute(text(_COUNTED), {"t": b, "i": uuid.uuid4()})
+    with pytest.raises(DBAPIError):
+        async with api_sessionmaker() as s, s.begin():
+            await tenant_scope(s, a)
+            await s.execute(text("select 1 from work_failures"))

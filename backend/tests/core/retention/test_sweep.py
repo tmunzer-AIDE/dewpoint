@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The retention sweep (engine 2b spec §10.1, §10.3), as its own role, `dewpoint_retention`, per tenant under its scope,
+"""The retention sweep, as the engine's role, `dewpoint_engine`, per tenant under its scope,
 in batches: a terminal root's whole tree past the cutoff (runs, steps, claims, grants, its secret index, its request
 and envelope, together); terminal requests that never started, with their inputs; terminal events, freeing their
 retained counters; expired uploads; tombstones Temporal reported gone. Nothing of a tree still running, no request
 queued or starting, no pending event. A crash resumes: every batch commits on its own."""
 
 import uuid
-from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -17,18 +16,12 @@ from tests.core.ingress.support import endpoint, record
 from tests.core.retention.support import OLD, RECENT, TREE_ROWS, _claim, count, request, run, sql, tenant, tree
 
 RETAINED = ("runs", "run_steps", "step_outputs", "run_inputs", "run_secret_index", "claim_grants", "run_requests",
-            "inbound_events", "csv_uploads", "schedules", "operator_commands")  # fmt: skip
-TRACKED = (  # 0050's (2b-4b M3): an item's failures for a kind of work, its recovery reason, a command on it
+            "inbound_events", "csv_uploads", "schedules")  # fmt: skip
+TRACKED = (  # an item's failures for a kind of work
     "insert into work_failures (tenant_id, kind, item_id, errors, last_error, due_at) values "
     "(:t, :k, :i, 7, 'RuntimeError', now())",
-    "insert into recovery_items (tenant_id, reason, item_id) values (:t, 'run_history_missing', :i)",
-    "insert into operator_commands (tenant_id, kind, item_id, reason, incident_since, actor_id, idempotency_key) "
-    "values (:t, 'record_lost_run', :i, 'run_history_missing', now(), gen_random_uuid(), 'k')",
 )
-TRACKING = (
-    "select (select count(*) from work_failures where item_id = :i) + (select count(*) from recovery_items where "
-    "item_id = :i) + (select count(*) from operator_commands where item_id = :i)"
-)
+TRACKING = "select count(*) from work_failures where item_id = :i"
 
 
 async def tracking(owner: Any, ctx: dict[str, Any], item: uuid.UUID, kind: str = "dispatch") -> None:
@@ -36,11 +29,11 @@ async def tracking(owner: Any, ctx: dict[str, Any], item: uuid.UUID, kind: str =
         await sql(owner, statement, t=ctx["t"], k=kind, i=item)
 
 
-async def test_a_swept_items_failures_recovery_reason_and_commands_go_with_it(
+async def test_a_swept_items_failures_go_with_it(
     owner_sessionmaker, retention_sessionmaker
 ) -> None:  # fmt: skip
-    """The owner's ruling on the M3 design (rev 2): 0050's rows go with their item, a tree's root or sub-run, or a
-    request that never started; an item retention keeps keeps its rows."""
+    """An item's failure counts go with it, a tree's root or sub-run, or a request that never started; an item
+    retention keeps keeps its rows."""
     ctx = await tenant(owner_sessionmaker)
     old, recent = await tree(owner_sessionmaker, ctx, OLD), await tree(owner_sessionmaker, ctx, RECENT)
     gone = [old["root"], old["sub"], await request(owner_sessionmaker, ctx, "dead", OLD)]
@@ -50,7 +43,7 @@ async def test_a_swept_items_failures_recovery_reason_and_commands_go_with_it(
     swept = await sweep.sweep_tenant(retention_sessionmaker, ctx["t"])
     assert (swept.runs, swept.requests) == (1, 1)
     assert [await count(owner_sessionmaker, TRACKING, i=item) for item in gone] == [0, 0, 0]
-    assert [await count(owner_sessionmaker, TRACKING, i=item) for item in kept] == [3, 3, 3]
+    assert [await count(owner_sessionmaker, TRACKING, i=item) for item in kept] == [1, 1, 1]
 
 
 @pytest.mark.usefixtures("development_deployment")
@@ -243,7 +236,7 @@ async def test_only_the_retention_role_deletes_retained_rows(owner_sessionmaker)
                                      "privilege_type = 'DELETE' and table_name = any(:t) and grantee like 'dewpoint%'"),
                                 {"t": list(RETAINED)})  # fmt: skip
         deleters = {(r.table_name, r.grantee) for r in found}
-    assert deleters == {(t, "dewpoint_retention") for t in RETAINED if t != "run_steps"}
+    assert deleters == {(t, "dewpoint_engine") for t in RETAINED if t != "run_steps"}
 
 
 async def test_the_retention_role_reads_only_the_tenant_it_sweeps(owner_sessionmaker, retention_sessionmaker) -> None:
@@ -273,28 +266,3 @@ async def test_every_endpoints_events_go_in_one_sweep(owner_sessionmaker, ingres
               "cast(:ago as interval) where tenant_id = :t", ago=OLD, t=t)  # fmt: skip
     assert (await sweep.sweep_tenant(retention_sessionmaker, ctx["t"])).events == 2
     assert await count(owner_sessionmaker, "select count(*) from inbound_events where tenant_id = :t", t=t) == 0
-
-
-async def test_a_tenant_being_erased_is_left_to_its_erasure(owner_sessionmaker, retention_sessionmaker) -> None:
-    """Retention sweeps only active tenants, under the lifecycle lock an erasure takes exclusively (§6.5)."""
-    ctx = await tenant(owner_sessionmaker)
-    old = await tree(owner_sessionmaker, ctx, OLD)
-    await sql(owner_sessionmaker, "update tenants set status = 'erasing' where id = :t", t=ctx["t"])
-    assert (await sweep.sweep_tenant(retention_sessionmaker, ctx["t"])).runs == 0
-    assert await count(owner_sessionmaker, TREE_ROWS, r=old["root"]) > 0
-
-
-async def test_a_ticks_firing_record_goes_after_31_days_whatever_the_tenants_retention(
-    owner_sessionmaker, retention_sessionmaker
-) -> None:
-    """2b-4a M4: a tick's record of its own ids, the erasure's firing inventory, identifiers only: kept as long as
-    Temporal may keep the execution (the platform's longest namespace retention, 30 days, and a day), not by the
-    tenant's retention."""
-    ctx = await tenant(owner_sessionmaker, days=1)
-    firing = ("insert into schedule_firings (workflow_id, run_id, tenant_id, schedule_id, recorded_at) "
-              "values (:w, 'r', :t, :s, now() - cast(:age as interval))")  # fmt: skip
-    for name, age in (("old", timedelta(days=32)), ("kept", timedelta(days=2))):
-        await sql(owner_sessionmaker, firing, w=name, t=ctx["t"], s=uuid.uuid4(), age=age)
-    await sweep.sweep_tenant(retention_sessionmaker, ctx["t"])
-    async with owner_sessionmaker() as s:
-        assert set((await s.execute(text("select workflow_id from schedule_firings"))).scalars()) == {"kept"}

@@ -247,7 +247,7 @@ export function RunForm({ tenantId, workflow, draftDiffers = false, rerun, onSta
   const INPUT_WORDS: Record<string, string | null> = {
     kept: form?.csv ? null : touched ? "Changed from the original run's input." : "The original run's input. Change what you need.",
     absent: `Run ${short}'s input isn't kept, so it can't be sent again. Fill in the fields to run it again.`,
-    unreadable: `Run ${short}'s input can't be read back: it doesn't open, or the tenant's key is gone during an erasure. Fill in the fields to run it again.`,
+    unreadable: `Run ${short}'s input can't be read back: it doesn't open, or the tenant's key is gone. Fill in the fields to run it again.`,
     error: `Run ${short}'s input couldn't be read. Fill in the fields to run it again.`,
   };
   const live = mode === "live";

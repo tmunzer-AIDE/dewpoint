@@ -11,12 +11,12 @@ evidence: a generation is marked synced only once a fresh describe shows its mar
 row still has that generation and the writer still holds the leadership. A marker absent or different leaves the row
 queued, and the next pass starts again.
 
-Each create is under a fresh Temporal schedule id, an incarnation (`schedule_incarnations`, the owner's ruling on the
-2b-4a M4 checkpoint): recorded and committed, under the tenant's lifecycle lock with the tenant active, before its one
-create call, and never created again. A describe of the current incarnation that finds nothing records the next one.
+Each create is under a fresh Temporal schedule id, an incarnation (`schedule_incarnations`): recorded and committed
+before its one create call, and never created again. A describe of the current incarnation that finds nothing records
+the next one.
 So a create that lands late does so under an id no describe ever showed, and no update computed before it, an unpause
 included, can target it: a schedule deleted and recreated under one id counts its conflict token from 1 again, and an
-unpause computed before the deletion would land on the recreation (`test_temporal_erasure_contract.py`). Every
+unpause computed before the deletion would land on the recreation. Every
 incarnation keeps its schedule's identity: its action's workflow id, its ticks', is the schedule's own. A late create
 lands paused and stays so (the owner's reviews). A successor is recorded only under the schedule's own advisory lock,
 held exclusively, once a describe made under it finds its predecessor still absent (a create that landed late is then
@@ -27,9 +27,8 @@ successor was recorded (or read the schedule before its deletion) can't use a to
 delete. The stray check, which describes every incarnation that isn't current, finds it and deletes it.
 
 A create (no token) follows a describe that found nothing; one that finds the schedule already there leaves the row
-queued for an update. A schedule is created paused, its note `dewpoint created` (2b-4a M4): only the token-bearing
-update that follows, in the same pass or a later one, unpauses it, and an erasure's verified pause makes every update
-computed before it stale.
+queued for an update. A schedule is created paused, its note `dewpoint created`: only the token-bearing
+update that follows, in the same pass or a later one, unpauses it.
 
 The firings due while it waited paused are missed (D3f): Temporal neither catches them up nor counts them. The sync
 accounts for them over persisted spans (`schedule_intervals`, the owner's ruling B), each classified from durable
@@ -39,7 +38,7 @@ the sync records that landing (its generation, from its note; Temporal's update 
 schedule's generation, read then) and then the incarnation's creation wait, each committed, before it sends any other
 update to it. The wait runs from the schedule's creation (its first incarnation) or the incarnation's recording to that
 landing. It's certainly missed, counted on the spec that landing wrote, only if the generation, which every change of
-the schedule's, its workflow's or its tenant's state raises and which only rises, is the same at the incarnation's
+the schedule's or its workflow's state raises and which only rises, is the same at the incarnation's
 recording (1, for a schedule's first), in the landing's note and once the landing was seen (an edit committed after
 the sync read the row makes it land a stale update: the owner's review), and the landing unpaused it; intentionally
 disabled if the same but paused; unknown otherwise. Until its span is recorded, the API shows the wait as pending:
@@ -55,11 +54,10 @@ An incarnation is deleted (a tombstone's, or a stray) only once a describe shows
 (paused, `dewpoint deleting`) and the count it shows is recorded, committed before the delete: a deleted schedule's
 count can't be read again. That pause makes every conflict token taken before it stale, so an unpause a stale writer
 holds in flight is discarded (merely paused isn't enough: the owner's review), and paused, Temporal's count of firings
-missed past the catch-up window can't grow (`test_temporal_erasure_contract.py`).
+missed past the catch-up window can't grow.
 
-The sync holds one transaction, with the tenant's lifecycle lock shared, from its read of the row through its Temporal
-calls (each bounded by the call deadline) to its record: an erasure's step 1 waits for it, and a sync after it reads
-`erasing`. A tenant that isn't active gets nothing created: its schedules are only paused or deleted.
+The sync holds one transaction from its read of the row through its Temporal calls (each bounded by the call deadline)
+to its record.
 
 A deletion's tombstone stays queued until a describe made a call deadline after the deletion finds nothing, so a stale
 writer's create, started before the tombstone, can't bring the schedule back unseen; a tick that finds a tombstone
@@ -112,10 +110,8 @@ from dewpoint.core.db import tenant_scope
 from dewpoint.core.models.schedules import Schedule as Row
 from dewpoint.core.models.schedules import ScheduleIncarnation as Incarnation
 from dewpoint.core.models.schedules import ScheduleInterval as Span
-from dewpoint.core.models.tenancy import Tenant
 from dewpoint.core.models.workflows import Workflow
 from dewpoint.core.platform.service import inventory_cut_over
-from dewpoint.core.tenancy import lifecycle
 from dewpoint.engine.runtime.ids import schedule_workflow_id
 
 log = structlog.get_logger("dewpoint.dispatcher.schedules")
@@ -165,7 +161,6 @@ class _Wanted:
     generation: int
     schedule: Schedule | None  # None for a tombstone
     settled: bool = False  # a tombstone deleted at least a call deadline ago, by the database's clock
-    active: bool = True  # the tenant's: one that isn't gets nothing created
     deleted_at: datetime | None = None  # a tombstone's
 
 
@@ -185,16 +180,14 @@ async def _incarnations(sessionmaker: async_sessionmaker[AsyncSession], tenant_i
         return list(found.scalars())
 
 
-async def _wants_paused(s: AsyncSession, tenant_id: uuid.UUID, row: Row) -> bool:
+async def _wants_paused(s: AsyncSession, row: Row) -> bool:
     workflow = await s.get(Workflow, row.workflow_id, populate_existing=True)
-    tenant = await s.get(Tenant, tenant_id, populate_existing=True)
-    active = tenant is not None and tenant.status == "active"
-    return not row.enabled or workflow is None or not workflow.enabled or not active
+    return not row.enabled or workflow is None or not workflow.enabled
 
 
 def _generation_in(note: str) -> int | None:
     """The generation a note marks (`dewpoint generation <n>`); None for any other note (`dewpoint created`, the
-    erasure's pause)."""
+    pause for a delete)."""
     head, _, tail = note.rpartition(" ")
     return int(tail) if head == MARK.format("").rstrip() and tail.isdigit() and len(tail) <= 18 else None
 
@@ -306,14 +299,12 @@ def _hold(schedule_id: uuid.UUID, *, exclusive: bool) -> Any:
 async def _incarnate(sessionmaker: async_sessionmaker[AsyncSession], client: Client, tenant_id: uuid.UUID,
                      schedule_id: uuid.UUID) -> str | None:  # fmt: skip
     """The next incarnation's id, recorded and committed before any create under it, with its schedule's generation,
-    and the span the one before it leaves, if the tenant is active, the schedule live, and the one before it is still
+    and the span the one before it leaves, if the schedule is live, and the one before it is still
     absent when described again under the schedule's lock, held exclusively (no update to it is in progress then, and
     none starts until this commits); None otherwise (a create that landed late is there after all: it's current, and
     the next pass syncs it)."""
     async with sessionmaker() as s, s.begin():
         await tenant_scope(s, tenant_id)
-        if not await lifecycle.is_active(s, tenant_id):
-            return None
         row = await s.get(Row, schedule_id, populate_existing=True)
         if row is None or row.deleted_at is not None:
             return None
@@ -341,12 +332,11 @@ async def _landing(
     """An incarnation Temporal shows past its create: its first landed update recorded and committed, then its creation
     wait, before any other update is sent to it (a count that fails leaves the landing, and the next pass counts it,
     sending nothing before), with its schedule's generation read then. Nothing for a note no sync update wrote (still
-    `dewpoint created`, or paused for a delete or an erasure), or for one from before the migration. Within the sync's
-    transaction (`held`), the wait is recorded in it: the insert fence takes the tenant's lifecycle lock shared, which
-    another transaction would wait for behind an erasure's step 1, itself waiting for the sync's."""
+    `dewpoint created`, or paused for a delete), or for one from before incarnations were recorded. Within the sync's
+    transaction (`held`), the wait is recorded in it."""
     if _generation_in(shown.note) is None:
         return
-    async with sessionmaker() as s, s.begin():  # an update: the fence doesn't apply
+    async with sessionmaker() as s, s.begin():
         await tenant_scope(s, tenant_id)
         known = shown.updated_at is not None  # else its time isn't known: neither is its generation's span
         await s.execute(update(Incarnation)
@@ -418,7 +408,7 @@ async def _deletable(s: AsyncSession, client: Client, tenant_id: uuid.UUID, sche
     for its delete (paused, `dewpoint deleting`), and the count it shows is already recorded, committed before the
     delete (a deleted schedule's count can't be read again). That pause patch made every conflict token taken before
     it stale, so an update computed earlier, an unpause a stale writer holds in flight included, is discarded, and any
-    update landing after it would replace its note; paused, its count can't grow (`test_temporal_erasure_contract.py`).
+    update landing after it would replace its note; paused, its count can't grow.
     Merely paused isn't enough (the owner's review). Otherwise this pauses it, or records its count in `s`, and its
     delete waits for a later pass."""
     if not (found.paused and found.note == DELETING):
@@ -548,10 +538,8 @@ async def _wanted(s: AsyncSession, tenant_id: uuid.UUID, schedule_id: uuid.UUID)
         settled = await s.scalar(select(Row.deleted_at < func.statement_timestamp() - CALL_DEADLINE)
                                  .where(Row.id == schedule_id))  # fmt: skip
         return _Wanted(row.generation, None, bool(settled), deleted_at=row.deleted_at)
-    tenant = await s.get(Tenant, tenant_id, populate_existing=True)
-    active = tenant is not None and tenant.status == "active"
-    paused = await _wants_paused(s, tenant_id, row)
-    return _Wanted(row.generation, temporal(row, paused=paused), active=active)
+    paused = await _wants_paused(s, row)
+    return _Wanted(row.generation, temporal(row, paused=paused))
 
 
 async def _record(
@@ -584,9 +572,8 @@ async def sync_one(
     if current is not None and before is not None:  # its landing and creation wait recorded before any other update
         await _landing(sessionmaker, client, tenant_id, current.temporal_id, before)
     fresh = await _incarnate(sessionmaker, client, tenant_id, schedule_id) if before is None else None  # committed
-    async with sessionmaker() as s, s.begin():  # held through the Temporal calls: an erasure's step 1 waits for it
+    async with sessionmaker() as s, s.begin():  # held through the Temporal calls
         await tenant_scope(s, tenant_id)
-        await lifecycle.hold_shared(s, tenant_id)
         await s.execute(_hold(schedule_id, exclusive=False))  # no successor recorded until it commits
         wanted = await _wanted(s, tenant_id, schedule_id)
         if wanted is None:
@@ -615,11 +602,9 @@ async def sync_one(
                 for span in await _went(s, current, "deleted", wanted.deleted_at, present=present):
                     await _add(s, span)
             return await _record(s, leader, schedule_id, wanted.generation)
-        if before is None and not wanted.active:  # a tenant being erased: nothing created
-            return await _record(s, leader, schedule_id, wanted.generation)
         mark = MARK.format(wanted.generation)
         temporal_id = current.temporal_id if before is not None and current is not None else fresh
-        if temporal_id is None:  # nothing to create under: the tenant or the row changed since
+        if temporal_id is None:  # nothing to create under: the row changed since
             return "pending"
         if before is None:  # the only create ever sent under this incarnation
             if not await _create(client, temporal_id, created(wanted.schedule)):

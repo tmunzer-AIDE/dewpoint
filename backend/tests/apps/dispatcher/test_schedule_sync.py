@@ -30,7 +30,6 @@ from tests.apps.dispatcher.test_leader_deadlines import recorded
 from tests.apps.test_admission import KEYS, TOKEN, current, published
 from tests.apps.test_runs import rpc
 from tests.apps.test_workflow_ops import update as update_workflow
-from tests.core.erasure.test_writers import erase, erasing_first, waiting
 from tests.support.keys import FIXTURE_CONVERTER
 
 pytestmark = pytest.mark.usefixtures("development_deployment")
@@ -401,14 +400,14 @@ async def test_the_synced_action_carries_nothing_and_a_legacy_one_its_key_versio
     assert (await stored(owner_sessionmaker, schedule_id))["action_key_version"] is None
 
 
-# 2b-4a M4: schedules created paused (D3f), and the sync fenced by the tenant's lifecycle lock.
+# Schedules are created paused.
 
 
 async def test_a_new_schedule_is_created_paused_and_unpaused_only_by_a_token_bearing_update(
     server, ready, owner_sessionmaker, dispatch_sessionmaker, monkeypatch
 ) -> None:
     """A create lands paused; only an update carrying the schedule's conflict token unpauses it, so a late create
-    fires nothing, and an erasure's verified pause makes every unpause sent before it stale (the 2b-4 outline)."""
+    fires nothing."""
     ctx, _, schedule_id = ready
 
     async def lost(*_: Any, **__: Any) -> None:
@@ -443,45 +442,6 @@ async def test_an_unpausing_update_is_sent_only_after_its_unpause_is_recorded_an
     monkeypatch.setattr(schedule_sync, "_update", sending)
     assert await sync(server, dispatch_sessionmaker, ctx, schedule_id) == "synced"
     assert [paused for paused, _ in seen] == [False] and all(at is not None for _, at in seen)
-
-
-async def test_a_sync_holding_its_read_commits_its_create_before_step_1(
-    server, ready, owner_sessionmaker, api_sessionmaker, dispatch_sessionmaker, monkeypatch
-) -> None:
-    """The sync holds its transaction, with the tenant's lifecycle lock shared, from its read through its Temporal
-    write: step 1 waits for it. Its create lands first; the next pass, the tenant erasing, pauses the schedule (step 3
-    then deletes it)."""
-    ctx, _, schedule_id = ready
-    started: list[asyncio.Task[None]] = []
-
-    async def step_1_meanwhile() -> None:
-        started.append(asyncio.create_task(erase(api_sessionmaker, ctx.tenant_id)))
-        await waiting(owner_sessionmaker)
-        assert not started[0].done()
-
-    monkeypatch.setattr(schedule_sync, "_after_read", step_1_meanwhile)
-    assert await sync(server, dispatch_sessionmaker, ctx, schedule_id) == "synced"
-    await started[0]
-    assert (await in_temporal(server, ctx, schedule_id)).schedule.state.paused is False
-    monkeypatch.undo()
-    assert await sync(server, dispatch_sessionmaker, ctx, schedule_id) == "synced"  # generation raised by step 1
-    assert (await in_temporal(server, ctx, schedule_id)).schedule.state.paused is True
-
-
-async def test_a_sync_after_step_1_waits_and_never_creates(
-    server, ready, owner_sessionmaker, api_sessionmaker, dispatch_sessionmaker, monkeypatch
-) -> None:
-    ctx, _, schedule_id = ready
-    erasing, hold = await erasing_first(api_sessionmaker, ctx.tenant_id, monkeypatch)
-    syncing = asyncio.create_task(sync(server, dispatch_sessionmaker, ctx, schedule_id))
-    try:
-        await waiting(owner_sessionmaker)
-    finally:
-        hold.set()
-        await erasing
-    assert await syncing == "synced"  # nothing to bring to a tenant being erased: it only pauses or deletes
-    with pytest.raises(RPCError, match="not found|NotFound|NOT_FOUND"):
-        await in_temporal(server, ctx, schedule_id)
 
 
 # 2b-4a M4, the owner's ruling on its checkpoint: a fresh Temporal schedule id for each create, recorded before the call
@@ -1003,7 +963,7 @@ async def test_a_deleted_schedules_last_missed_count_is_read_from_it_paused_befo
     server, ready, owner_sessionmaker, api_sessionmaker, dispatch_sessionmaker, monkeypatch
 ) -> None:
     """The owner's review: Temporal's count grows between the five-minute reads, and a deleted schedule's can't be
-    read again. Paused, it can't grow (`test_temporal_erasure_contract.py`): the sync pauses it, records the count it
+    read again. Paused, it can't grow (`test_temporal_schedule_contract.py`): the sync pauses it, records the count it
     then shows, committed, and only then deletes it."""
     import dataclasses
 
@@ -1107,14 +1067,14 @@ async def test_a_schedule_deleted_after_its_first_update_was_sent_but_never_seen
 
 
 async def test_a_note_no_sync_update_wrote_is_never_recorded_as_a_landing(ready, dispatch_sessionmaker) -> None:
-    """A pause for a delete or an erasure writes its own note, over a first update the sync may never have seen land:
-    only a `dewpoint generation <n>` note is a landing."""
+    """A pause for a delete, or anyone else's, writes its own note, over a first update the sync may never have seen
+    land: only a `dewpoint generation <n>` note is a landing."""
     from datetime import UTC, datetime
 
     ctx, _, schedule_id = ready
     first = await schedule_sync._incarnate(dispatch_sessionmaker, None, ctx.tenant_id, schedule_id)  # type: ignore[arg-type]
     assert first is not None
-    for note in (schedule_sync.CREATED, schedule_sync.DELETING, "tenant erasure"):
+    for note in (schedule_sync.CREATED, schedule_sync.DELETING, "paused by hand"):
         shown = schedule_sync.Described(b"\x00" * 8, note, 0, paused=True, updated_at=datetime.now(UTC))
         await schedule_sync._landing(dispatch_sessionmaker, None, ctx.tenant_id, first, shown)  # type: ignore[arg-type]
     async with dispatch_sessionmaker() as s:

@@ -7,10 +7,9 @@ In §7.2's order:
 1. the idempotency key is looked up first: an existing request is compared, with its own stored key version, and an
    exact retry returns it as it is now, whatever changed since (a rotation, the gate, the active version, a disable);
    another request under the key is a conflict;
-2. a new key passes the mutable checks: the tenant is active (not erasing, nor erased); the gate, for an interactive
-   source; the workflow's admission lock, enabled, its active version, the current build's ABI (as the dispatcher last
-   recorded it: a missing or stale record fails closed), the closure executable under the lifecycle locks; the input
-   schema;
+2. a new key passes the mutable checks: the deployment's environment is recorded, for an interactive source; the
+   workflow's admission lock, enabled, its active version, the current build's ABI (as the dispatcher last
+   recorded it: a missing or stale record fails closed); the input schema;
 3. it's digested with the tenant's active key version, its trigger claimed, the secret index seeded, its envelope
    stored and the request inserted, `ON CONFLICT DO NOTHING`, with one audit entry, all in one savepoint: a concurrent
    insert that won the key rolls this call back, claims and envelope included, and the winner is compared instead.
@@ -55,16 +54,14 @@ from dewpoint.core.claims import service as claims
 from dewpoint.core.claims.cipher import ClaimCipher, ClaimUnreadableError
 from dewpoint.core.config import Settings
 from dewpoint.core.crypto.keys import KeySource
-from dewpoint.core.db import tenant_scope
+from dewpoint.core.db import assert_read_committed, tenant_scope
 from dewpoint.core.http import TenantContext
 from dewpoint.core.models.requests import CurrentBuild, RunRequest
 from dewpoint.core.models.tenancy import Tenant
 from dewpoint.core.models.uploads import CsvUpload
 from dewpoint.core.models.workflows import Workflow, WorkflowVersion
 from dewpoint.core.platform.service import NOT_RECORDED, recorded
-from dewpoint.core.plugins import lifecycle
 from dewpoint.core.requests import digest as digests
-from dewpoint.core.tenancy import lifecycle as tenant_lifecycle
 from dewpoint.core.workflows import drafts
 from dewpoint.core.workflows.service import DraftConflictError, lock_for_admission, other_abi
 from dewpoint.engine.graph import seeds
@@ -78,15 +75,12 @@ DURABLE = ("schedule", "webhook")  # recorded while the gate is off (§2.5); a r
 # transaction's start: a caller that admits several requests in one long transaction sees it go stale.
 BUILD_STALE = timedelta(minutes=2)
 
-TENANT_ERASING = "tenant_erasing"
 ENVIRONMENT_NOT_RECORDED = "environment_not_recorded"
 WORKFLOW_DISABLED = "workflow_disabled"
 NOT_ACTIVE = "not_active"
 VERSION_CHANGED = "version_changed"  # B14: the start confirmed a version no longer active
 NO_CURRENT_BUILD = "no_current_build"
 VERSION_UNUSABLE = "version_unusable"
-NODE_TYPE_RETIRED = "node_type_retired"
-CEL_PROFILE_RETIRED = "cel_profile_retired"
 CSV_NOT_DECLARED = "csv_not_declared"
 CSV_MAPPING_INVALID = "csv_mapping_invalid"
 UPLOAD_NOT_FOUND = csv_uploads.UPLOAD_NOT_FOUND
@@ -266,7 +260,7 @@ async def admit_request(
         raise AdmissionRefusedError(INPUT_INVALID, [TOO_DEEP])
     if source in INTERACTIVE and holds_non_finite(input):  # which its key's digest can't encode, nor its claims
         raise AdmissionRefusedError(INPUT_INVALID, [NOT_FINITE])
-    await lifecycle.assert_read_committed(s)
+    await assert_read_committed(s)
     await tenant_scope(s, tenant_id)
     fields: dict[str, Any] = {"source": source, "workflow_id": workflow_id, "mode": mode, "input": input}
     if rerun is not None:
@@ -329,7 +323,7 @@ async def admit_draft(
         raise AdmissionRefusedError(INPUT_INVALID, [TOO_DEEP])
     if holds_non_finite(input) or holds_non_finite(simulation.values):  # which its key's digest can't encode (#106)
         raise AdmissionRefusedError(INPUT_INVALID, [NOT_FINITE])
-    await lifecycle.assert_read_committed(s)
+    await assert_read_committed(s)
     await tenant_scope(s, ctx.tenant_id)
     fields: dict[str, Any] = {"source": "manual", "workflow_id": workflow_id, "mode": SIMULATE, "input": input}
     digested = {**fields, "draft": simulation.digested()}
@@ -457,12 +451,6 @@ async def _frozen(
     stale = await other_abi(s, version.closure_version_ids, build)  # versions never change: no lock needed
     if stale:
         raise _Refused(VERSION_UNUSABLE, abi_reasons(version.id, stale, build), version.id)
-    entries = lifecycle.entries_for(version.closure_node_refs, version.closure_cel_profiles)
-    await lifecycle.lock_shared(s, entries)
-    blocked = lifecycle.not_executable(await lifecycle.states(s, entries))
-    if blocked:
-        reason = NODE_TYPE_RETIRED if any(e.kind == "node" for e in blocked) else CEL_PROFILE_RETIRED
-        raise _Refused(reason, [f"{entry} has been retired." for entry in blocked], version.id)
     settings = version.graph.get("settings") or {}
     value: dict[str, Any] = fields["input"]
     retained = rerun is not None and rerun.input is None and csv is None  # a re-run's own input, rebuilt
@@ -596,14 +584,10 @@ def _seeded(contract: seeds.SeedContract) -> dict[str, Any]:
 
 
 async def _open(s: AsyncSession, tenant_id: uuid.UUID, fields: dict[str, Any]) -> None:
-    """The tenant starts runs: it's active (an erasure's step 1 waits for this request, or this one sees `erasing`),
-    and, for an interactive source, the gate is open."""
-    await tenant_lifecycle.hold_shared(s, tenant_id)
+    """The tenant exists and, for an interactive source, the deployment's environment is recorded."""
     tenant = await s.get(Tenant, tenant_id, populate_existing=True)
     if tenant is None:
         raise WorkflowNotFoundError(str(fields["workflow_id"]))
-    if tenant.status != "active":  # erasing, or erased: a retained tombstone is never eligible again
-        raise _Refused(TENANT_ERASING, ["This tenant is being erased: it starts no run."])
     if fields["source"] in INTERACTIVE:
         platform = await recorded(s)
         if platform is None:

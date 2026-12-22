@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""An item's failure count, hold or recovery reason goes once the item settles (the owner's ruling on the M3
-checkpoint): its kind of work, or the recovery its reason asks for, no longer has an item to act on. A request no longer
-queued, starting or open; a slot released; a cancel sent or its run ended; an event no longer pending; a sub-run ended.
-The leader clears them every cycle, a bounded number at once, by `work_settled_clear()`; an item still in that state
-keeps its rows."""
+"""An item's failure count or hold goes once the item settles: its kind of work no longer has an item to act on. A
+request no longer queued, starting or open; a slot released; a cancel sent or its run ended; an event no longer
+pending; a sub-run ended. The leader clears them every cycle, a bounded number at once, by `work_settled_clear()`; an
+item still in that state keeps its rows."""
 
 import uuid
 from collections.abc import Awaitable, Callable
@@ -54,31 +53,17 @@ CASES = [  # (table, its kind or reason, how its item is made, how it settles)
     ("work_failures", "reconcile_slot", _phase("slot"), "slot"),
     ("work_failures", "cancel", _cancel, "cancel"),
     ("work_failures", "subrun", _orphan, "subrun"),
-    ("recovery_items", "start_after_end", _phase("starting"), "starting"),
-    ("recovery_items", "start_history_missing", _phase("starting"), "starting"),
-    ("recovery_items", "start_unresolved", _phase("starting"), "starting"),
-    ("recovery_items", "run_history_missing", _phase("open"), "open"),
-    ("recovery_items", "slot_history_missing", _phase("slot"), "slot"),
-    ("recovery_items", "subrun_history_missing", _orphan, "subrun"),
 ]
 
 
 async def entry(owner: Any, table: str, name: str, tenant_id: uuid.UUID, item: uuid.UUID) -> None:
-    if table == "work_failures":
-        await sql(owner, "insert into work_failures (tenant_id, kind, item_id, errors, last_error, due_at, held_at) "
-                  "values (:t, :n, :i, 7, 'RuntimeError', now(), now())", t=tenant_id, n=name, i=item)  # fmt: skip
-    else:
-        await sql(owner, "insert into recovery_items (tenant_id, reason, item_id) values (:t, :n, :i)", t=tenant_id,
-                  n=name, i=item)  # fmt: skip
+    await sql(owner, "insert into work_failures (tenant_id, kind, item_id, errors, last_error, due_at, held_at) "
+              "values (:t, :n, :i, 7, 'RuntimeError', now(), now())", t=tenant_id, n=name, i=item)  # fmt: skip
 
 
 async def left(owner: Any, items: list[uuid.UUID]) -> set[uuid.UUID]:
     async with owner() as s:
-        both = text(
-            "select item_id from work_failures where item_id = any(:i) union "
-            "select item_id from recovery_items where item_id = any(:i)"
-        )
-        found = await s.execute(both, {"i": items})
+        found = await s.execute(text("select item_id from work_failures where item_id = any(:i)"), {"i": items})
         return set(found.scalars())
 
 

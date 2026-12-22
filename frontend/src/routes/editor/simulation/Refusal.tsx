@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // A simulation refused at admission, in the Simulation panel (4d-1c; the simulation design §7.7; the Refusals board):
 // in the server's words, never a catalogue of the client's. A draft's problems ("Fix N problems first", each with Go to,
-// and the Problems panel); a declassifying draft without the permission; the deployment's gate; a retired type (Go to
-// each step of it); no current build (Try again: a refusal is never recorded, so the same request can be sent again);
+// and the Problems panel); a declassifying draft without the permission; the deployment's gate;
+// no current build (Try again: a refusal is never recorded, so the same request can be sent again);
 // a step test's values by their pointer; the draft changed elsewhere. Nothing ran. The Test tab shows a draft's problems
 // before anything is tried, without "Not simulated" (`heading` null).
 import { Button } from "../../../components/Button";
 import type { ApiError } from "../../../lib/client";
-import { findNode, nodesOf } from "../../../lib/graph";
+import { findNode } from "../../../lib/graph";
 import type { Diagnostic, GraphDoc } from "../../../lib/workflows";
 
 const DECLASSIFY = "declassify.forbidden";
@@ -61,11 +61,9 @@ export function Refusal({ error, doc, heading = "Not simulated", onGoTo, onShowP
       </ul>
     );
   } else if (messages.length > 0) {
-    const retired = error.code === "node_type_retired" ? nodesOf(doc).filter((n) => messages.some((m) => m.startsWith(`${n.type} `))) : [];
     said = (
       <>
         {messages.map((m, i) => <p key={i}>{m}</p>)}
-        {retired.length > 0 && <div className="flex flex-wrap gap-2">{retired.map((n) => <Button key={n.id} size="sm" onClick={() => onGoTo(n.id)}>{`Go to ${n.key}`}</Button>)}</div>}
         {error.code === "no_current_build" && (
           <div>
             <Button size="sm" onClick={onTryAgain}>Try again</Button>

@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Record this build's golden histories: `uv run python -m tests.engine.replay.record`.
 
-Only scenarios the build's directory lacks are recorded; a recorded history is never rewritten. A change that alters
-the command sequence increments ENGINE_ABI (`dewpoint.engine`), which starts a new directory.
+Only scenarios the build's directory lacks are recorded. After an engine change that alters what a run sends
+Temporal, delete the directory's histories and record them again.
 
 A scenario records every execution it ran: `<name>.json` is the run's first execution, and `<name>--<n>.json` each
 other one, in the order they're found: the runs it continued as, then its children's, and theirs. Each file keeps its
-execution's workflow id beside the events (`workflowId`): the workflows check that it names their tenant and run
-(engine 2b spec §6.1), so a replay needs the one they ran under. Payloads are recorded encrypted, with fixture keys
-(`tests.support.keys`), and replay decrypts them with the same (§12)."""
+execution's workflow id beside the events (`workflowId`): the workflows check that it names their tenant and run, so
+a replay needs the one they ran under. Payloads are recorded encrypted, with fixture keys (`tests.support.keys`), and
+replay decrypts them with the same."""
 
 import asyncio
 import contextlib

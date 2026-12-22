@@ -237,13 +237,7 @@ def test_retire_lists_its_checks_and_retires_only_with_confirm(pg_url, monkeypat
     async def one_day(settings: object) -> timedelta:
         return timedelta(days=1)
 
-    async def proven(settings: object, s: object, tenant: object, version: int, **_: object) -> object:
-        from dewpoint.core.crypto.retire import RunProof
-
-        return RunProof()  # Temporal shows none of its run executions (here, a stand-in)
-
     monkeypatch.setattr(cli, "_namespace_retention", one_day)
-    monkeypatch.setattr(cli, "_run_histories", proven)
     r = CliRunner()
     _env(monkeypatch, pg_url, DEWPOINT_KEK_B64=OLD, DEWPOINT_KEK_ID="old")
     _recorded(pg_url)
@@ -266,95 +260,15 @@ def test_retire_lists_its_checks_and_retires_only_with_confirm(pg_url, monkeypat
     dry = r.invoke(app, ["keys", "retire", "--tenant", t, "--version", "1"])
     assert dry.exit_code == 0 and "payload_floor: yes" in dry.output and "not retired" in dry.output, dry.output
 
-    async def unknown(settings: object, s: object, tenant: object, version: int, **_: object) -> None:
-        return None
-
-    monkeypatch.setattr(cli, "_run_histories", unknown)  # Temporal can't be asked: never assumed gone
-    dry = r.invoke(app, ["keys", "retire", "--tenant", t, "--version", "1"])
-    assert dry.exit_code == 1 and "run_histories: no (Temporal couldn't be asked)" in dry.output, dry.output
-    monkeypatch.setattr(cli, "_run_histories", proven)
-
     done = r.invoke(app, ["keys", "retire", "--tenant", t, "--version", "1", "--confirm"])
     assert done.exit_code == 0 and "retired version 1" in done.output, done.output
-
-
-def test_the_tick_cutover_is_recorded_once_and_never_while_an_old_dispatcher_polls(pg_url, monkeypatch) -> None:
-    """The owner's M3 rulings: `keys tick-cutover` records the boundary after which no dispatcher seals a tick's
-    payload under a tenant's key. The operator attests (`--attest`) that every dispatcher from before 0039 has stopped
-    and can't restart: a poller snapshot can't prove that, it only refuses while Temporal shows one still polling the
-    admission queue (its identity lacks the tick contract's mark). With --confirm it records the boundary once,
-    audited with the attestation, and queues every live schedule, so its sync writes its action without the argument
-    the old one sealed. Without, it's a dry run."""
-    from dewpoint.apps import tick_contract
-    from dewpoint.apps.cli import main as cli
-    from tests.support.workflows import seed_workflow
-
-    pollers: list[str] = ["4242@an-old-dispatcher"]
-
-    async def admission_pollers(settings: object) -> list[str]:
-        return pollers
-
-    monkeypatch.setattr(cli, "_admission_pollers", admission_pollers)
-    r = CliRunner()
-    _env(monkeypatch, pg_url, DEWPOINT_KEK_B64=OLD, DEWPOINT_KEK_ID="old")
-    _recorded(pg_url)
-
-    async def run(statement: str, **params: object) -> list[object]:
-        engine = make_engine(pg_url)
-        try:
-            async with make_sessionmaker(engine)() as s, s.begin():
-                found = await s.execute(text(statement), params)
-                return list(found.scalars()) if found.returns_rows else []
-        finally:
-            await engine.dispose()
-
-    def sql(statement: str, **params: object) -> list[object]:
-        return asyncio.run(run(statement, **params))
-
-    async def scheduled() -> object:
-        engine = make_engine(pg_url)
-        try:
-            tenant, workflow, _ = await seed_workflow(make_sessionmaker(engine))
-        finally:
-            await engine.dispose()
-        [user] = await run("insert into users (id, email, password_hash) values (gen_random_uuid(), :e, 'x') "
-                           "returning id", e=f"{uuid.uuid4().hex[:10]}@corp.test")  # fmt: skip
-        [found] = await run("insert into schedules (id, tenant_id, workflow_id, every_s, mode, input, created_by, "
-                            "generation, synced_generation) values (gen_random_uuid(), :t, :w, 60, 'live', "
-                            "'\\x01', :u, 2, 2) returning id", t=tenant, w=workflow, u=user)  # fmt: skip
-        return found
-
-    [kept] = sql("select at from tick_cutover")
-    sql("delete from tick_cutover")  # as a database that had tenants when 0039 ran
-    try:
-        schedule = asyncio.run(scheduled())
-        unattested = r.invoke(app, ["keys", "tick-cutover", "--confirm"])
-        assert unattested.exit_code == 2 and "--attest" in unattested.output, unattested.output
-        refused = r.invoke(app, ["keys", "tick-cutover", "--attest", "--confirm"])
-        assert refused.exit_code == 1 and "1 poller" in refused.output, refused.output
-        pollers[:] = [f"4243@a-new-dispatcher {tick_contract.IDENTITY}"]
-        dry = r.invoke(app, ["keys", "tick-cutover", "--attest"])
-        assert dry.exit_code == 0 and "a dry run" in dry.output, dry.output
-        assert sql("select count(*) from tick_cutover") == [0]
-        done = r.invoke(app, ["keys", "tick-cutover", "--attest", "--confirm"])
-        assert done.exit_code == 0 and "recorded" in done.output, done.output
-        [at] = sql("select at from tick_cutover")
-        assert sql("select generation from schedules where id = :i", i=schedule) == [3]
-        audited = sql("select details from audit_log where action = 'keys.tick_cutover'")
-        assert audited == [{"schedules": 1, "attested": cli.ATTESTED}]
-        again = r.invoke(app, ["keys", "tick-cutover", "--attest", "--confirm"])
-        assert again.exit_code == 0 and "already recorded" in again.output, again.output
-        assert sql("select at from tick_cutover") == [at]
-    finally:
-        sql("delete from tick_cutover")
-        sql("insert into tick_cutover (at) values (:a)", a=kept)
 
 
 @pytest.mark.parametrize("recorded", ["another-namespace", None])
 def test_key_commands_that_ask_temporal_refuse_a_namespace_not_the_recorded_one_before_connecting(
     pg_url, monkeypatch, recorded: str | None
 ) -> None:
-    """The final review's I1 (engine 2b spec §2.1): `keys retire` and `keys tick-cutover` ask Temporal, so each checks
+    """`keys retire` asks Temporal, so it checks
     first that this process's namespace is the deployment's recorded one. A mismatch, or none recorded, ends it (exit
     2) before any connection: never read as Temporal being unreachable, an unknown answer."""
     from dewpoint.apps.cli import main as cli
@@ -373,71 +287,15 @@ def test_key_commands_that_ask_temporal_refuse_a_namespace_not_the_recorded_one_
     [t] = _tenants(pg_url, 1)
     assert r.invoke(app, ["keys", "rotate-dek", "--tenant", t]).exit_code == 0
     retire = r.invoke(app, ["keys", "retire", "--tenant", t, "--version", "1"])
-    cutover = r.invoke(app, ["keys", "tick-cutover", "--attest"])
-    assert (retire.exit_code, cutover.exit_code, attempts) == (2, 2, []), (retire.output, cutover.output)
+    assert (retire.exit_code, attempts) == (2, []), retire.output
 
 
-def test_a_retire_dry_run_changes_nothing(pg_url, monkeypatch) -> None:
-    """The final review's I1: proving a version's run executions deletes the evidence of those Temporal shows gone and
-    marks what it reads (seen, lost); a dry run proves the same in a read-only transaction, so only --confirm acts on
-    what Temporal showed."""
-    from datetime import timedelta
-
-    from dewpoint.apps.cli import main as cli
-    from dewpoint.apps.dispatcher import evidence
-
-    async def one_day(settings: object) -> timedelta:
-        return timedelta(days=1)
-
-    async def connected(*args: object, **kwargs: object) -> object:
-        return object()  # Temporal, a stand-in: connected with §10.4's checks (tests/core/test_temporal_connect.py)
-
-    async def gone(client: object, workflow_id: str, run_id: str | None) -> None:
-        return None  # Temporal shows none of them
-
-    monkeypatch.setattr(cli, "_namespace_retention", one_day)
-    monkeypatch.setattr(cli, "temporal_connect", connected)
-    monkeypatch.setattr(evidence, "_described", gone)
-    r = CliRunner()
-    _env(monkeypatch, pg_url, DEWPOINT_KEK_B64=OLD, DEWPOINT_KEK_ID="old")
-    _recorded(pg_url)
-    [t] = _tenants(pg_url, 1)
-    assert r.invoke(app, ["keys", "rotate-dek", "--tenant", t]).exit_code == 0
-
-    async def sql(statement: str) -> list[tuple[object, ...]]:
-        engine = make_engine(pg_url)
-        try:
-            async with make_sessionmaker(engine)() as s, s.begin():
-                found = await s.execute(text(statement), {"t": t})
-                return [tuple(row) for row in found.all()] if found.returns_rows else []
-        finally:
-            await engine.dispose()
-
-    for read, seen in ((True, True), (False, True), (False, False)):  # proven gone, lost, pending
-        run, at, read_at = ("gen_random_uuid()" if read else "null"), ("now()" if seen else "null"), (
-            "now()" if read else "null")  # fmt: skip
-        asyncio.run(sql(
-            "insert into execution_evidence (tenant_id, workflow_id, run_id, started_at, seen_at, read_at) values "
-            f"(cast(:t as uuid), 't:' || :t || ':run:' || gen_random_uuid(), {run}, now() - interval '30 days', {at}, "
-            f"{read_at})"
-        ))  # fmt: skip
-    snapshot = ("select id, seen_at, checked_at, read_at, lost_at from execution_evidence where tenant_id = :t "
-                "order by id")  # fmt: skip
-    before = asyncio.run(sql(snapshot))
-    dry = r.invoke(app, ["keys", "retire", "--tenant", t, "--version", "1"])
-    # it ran to its end (a crash also exits 1): every check printed, what Temporal showed counted, nothing retired
-    assert dry.exception is None or isinstance(dry.exception, SystemExit), dry.output
-    assert dry.exit_code == 1 and "run_histories: no (1 lost, 1 pending)" in dry.output.splitlines(), dry.output
-    assert asyncio.run(sql(snapshot)) == before
-
-
-@pytest.mark.parametrize("command", ["retire", "tick-cutover"])
-def test_the_help_of_a_key_command_that_asks_temporal_names_its_namespace_exit(command: str) -> None:
-    """The fix-pass review's R7: both refuse (exit 2) before any connection when the configured namespace isn't the
-    recorded one, or none is; an operator reads that in `--help`."""
+def test_the_help_of_a_key_command_that_asks_temporal_names_its_namespace_exit() -> None:
+    """`keys retire` refuses (exit 2) before any connection when the configured namespace isn't the recorded one, or
+    none is; an operator reads that in `--help`."""
     import re
 
-    shown = CliRunner().invoke(app, ["keys", command, "--help"], env={"COLUMNS": "200"})
+    shown = CliRunner().invoke(app, ["keys", "retire", "--help"], env={"COLUMNS": "200"})
     assert shown.exit_code == 0, shown.output
     text_only = re.sub(r"[\s│╭╮╰╯─]+", " ", shown.output)
     assert "Exit 2 when no Temporal namespace is recorded or the configured one isn't it" in text_only, shown.output

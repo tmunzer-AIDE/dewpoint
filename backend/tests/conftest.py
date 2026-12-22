@@ -18,55 +18,15 @@ from dewpoint.core.db import make_engine, make_sessionmaker
 from dewpoint.core.platform.service import record_namespace
 
 BACKEND = Path(__file__).resolve().parents[1]
-TEST_ROLES = [
-    "dewpoint_api",
-    "dewpoint_ingress",
-    "dewpoint_dispatch",
-    "dewpoint_worker",
-    "dewpoint_admin",
-    "dewpoint_auditor",
-    "dewpoint_retention",
-    "dewpoint_start_check",
-]
-
-
-def _attest_tick_cutover(url: str) -> None:
-    """The suite's tick cutover, recorded before any key, as `keys tick-cutover --attest` would on a new deployment
-    (no migration records one: `tests/core/keys/test_tick_cutover.py`)."""
-    import asyncio
-
-    async def record() -> None:
-        engine = make_engine(url)
-        async with engine.begin() as c:
-            await c.execute(text("insert into tick_cutover (at) values (now()) on conflict do nothing"))
-        await engine.dispose()
-
-    asyncio.run(record())
-
-
-def _attest_inventory_cutover(url: str) -> None:
-    """The suite's inventory cutover, recorded before any schedule, as `schedules inventory-cutover --attest` would on a
-    new deployment (no migration records one): the schedules the tests add are the new sync's alone."""
-    import asyncio
-
-    async def record() -> None:
-        engine = make_engine(url)
-        async with engine.begin() as c:
-            await c.execute(text("select schedule_inventory_cutover_record(schedule_inventory_capture())"))
-        await engine.dispose()
-
-    asyncio.run(record())
+TEST_ROLES = ["dewpoint_api", "dewpoint_engine", "dewpoint_ingress", "dewpoint_admin"]
 
 
 @pytest.fixture(scope="session")
 def pg_url() -> str:
     with PostgresContainer("postgres:16-alpine", driver="asyncpg") as pg:
         url = pg.get_connection_url()
-        # 0053's guard: the database it migrates, named explicitly
-        env = {**os.environ, "DEWPOINT_DATABASE_URL": url, "DEWPOINT_EXPECTED_DATABASE": url.rsplit("/", 1)[1]}
+        env = {**os.environ, "DEWPOINT_DATABASE_URL": url}
         subprocess.run(["uv", "run", "alembic", "upgrade", "head"], cwd=BACKEND, env=env, check=True)
-        _attest_tick_cutover(url)
-        _attest_inventory_cutover(url)
         yield url
 
 
@@ -78,8 +38,6 @@ async def _test_users(pg_url: str) -> None:
             await c.execute(
                 text(
                     f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='t_{role}') "
-                    # group roles appear as migrations land
-                    f"AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname='{role}') "
                     f"THEN CREATE ROLE t_{role} LOGIN PASSWORD 'pw' IN ROLE {role}; END IF; END $$"
                 )
             )
@@ -105,17 +63,27 @@ async def api_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[asyn
 
 
 @pytest.fixture(scope="session")
-async def dispatch_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    eng = make_engine(_url_for(pg_url, "dewpoint_dispatch"))
+async def engine_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    eng = make_engine(_url_for(pg_url, "dewpoint_engine"))
     yield make_sessionmaker(eng)
     await eng.dispose()
+
+
+# The dispatcher, the worker and the retention sweep share one role, `dewpoint_engine`, and the anchor's commands run
+# as `dewpoint_admin`: each keeps the fixture name its tests ask for.
+@pytest.fixture(scope="session")
+def dispatch_sessionmaker(engine_sessionmaker: async_sessionmaker[AsyncSession]) -> async_sessionmaker[AsyncSession]:
+    return engine_sessionmaker
 
 
 @pytest.fixture(scope="session")
-async def worker_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    eng = make_engine(_url_for(pg_url, "dewpoint_worker"))
-    yield make_sessionmaker(eng)
-    await eng.dispose()
+def worker_sessionmaker(engine_sessionmaker: async_sessionmaker[AsyncSession]) -> async_sessionmaker[AsyncSession]:
+    return engine_sessionmaker
+
+
+@pytest.fixture(scope="session")
+def retention_sessionmaker(engine_sessionmaker: async_sessionmaker[AsyncSession]) -> async_sessionmaker[AsyncSession]:
+    return engine_sessionmaker
 
 
 @pytest.fixture(scope="session")
@@ -133,17 +101,8 @@ async def ingress_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[
 
 
 @pytest.fixture(scope="session")
-async def retention_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    eng = make_engine(_url_for(pg_url, "dewpoint_retention"))
-    yield make_sessionmaker(eng)
-    await eng.dispose()
-
-
-@pytest.fixture(scope="session")
-async def auditor_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    eng = make_engine(_url_for(pg_url, "dewpoint_auditor"))
-    yield make_sessionmaker(eng)
-    await eng.dispose()
+def auditor_sessionmaker(admin_sessionmaker: async_sessionmaker[AsyncSession]) -> async_sessionmaker[AsyncSession]:
+    return admin_sessionmaker
 
 
 @pytest.fixture(autouse=True)
@@ -176,7 +135,7 @@ def _process_stays(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 async def clean_db(owner_sessionmaker: async_sessionmaker[AsyncSession]) -> AsyncIterator[None]:
     """Every table emptied after each test, but what migrating an empty database records: its revision, its tick
-    cutover (migration 0039), which a test changing restores, and its ingress budget's row (0050), counting nothing."""
+    cutover, which a test changing restores."""
     yield
     async with owner_sessionmaker() as s, s.begin():
         tables = (
@@ -184,20 +143,13 @@ async def clean_db(owner_sessionmaker: async_sessionmaker[AsyncSession]) -> Asyn
                 text(
                     "select string_agg(format('%I', tablename), ',') from pg_tables "
                     "where schemaname='public' and tablename not in ('alembic_version', 'tick_cutover', "
-                    "'schedule_inventory_cutover', 'ingress_budget')"
+                    "'schedule_inventory_cutover')"
                 )
             )
         ).scalar_one()
         if tables:
             await s.execute(text("SET LOCAL session_replication_role = replica"))  # bypass audit triggers
             await s.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
-            await s.execute(text("UPDATE ingress_budget SET outstanding = 0, active = 0"))
-        # the recovery logins a test made (tests/support/recovery.py): roles are the cluster's, not the database's
-        drops = await s.execute(
-            text(r"select format('DROP ROLE %I', rolname) from pg_roles where rolname like 'rcv\_t\_%'")
-        )
-        for drop in drops.scalars().all():
-            await s.execute(text(drop))
 
 
 @pytest.fixture(scope="session")
