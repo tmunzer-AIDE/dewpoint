@@ -173,10 +173,11 @@ def test_compose_serves_tls_with_the_deployments_certificate_and_uses_this_file(
     assert "${DEWPOINT_POSTGRES_TLS_DIR:-./postgres/tls}:/etc/postgresql/tls:ro" in postgres["volumes"]
 
 
-def test_ci_makes_the_development_authority_before_compose_starts() -> None:
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    made, up = ci.find("sh postgres/make-dev-ca.sh"), ci.find("docker compose up")
+def test_setup_makes_the_development_authority_before_compose_starts_and_ci_runs_setup() -> None:
+    setup = (ROOT / "deploy" / "compose" / "setup.sh").read_text()
+    made, up = setup.find("sh postgres/make-dev-ca.sh"), setup.find("docker compose up")
     assert 0 <= made < up
+    assert "- run: ./deploy/compose/setup.sh" in (ROOT / ".github" / "workflows" / "ci.yml").read_text()
 
 
 def test_the_development_authoritys_files_are_never_committed() -> None:

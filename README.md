@@ -1,81 +1,76 @@
 # Dewpoint
 
-Self-hosted, multi-tenant, no-code automation for Juniper Mist: visual workflows triggered by webhooks,
-schedules or manual runs, with Mist API actions, notifications, ITSM integrations and AI agents.
+Self-hosted, no-code automation for Juniper Mist. You draw a workflow in the browser; it starts by hand, on a
+schedule or when a webhook arrives, and its steps call the Mist API, send notifications (email, Slack, Teams,
+Google Chat, PagerDuty, syslog, webhooks) or open ServiceNow records.
 
-**Status:** Foundations — sign-in (password + TOTP/passkeys), tenants and members, encrypted Mist connections,
-tamper-evident audit log. Workflows arrive in the next milestone.
+**Status:** pre-release. The editor, runs, schedules and webhook triggers work. The web app creates Mist
+connections only; the other connection types, user management and removing a workflow have no screen yet
+([the plan](docs/superpowers/plans/2026-12-22-simplification.md)). There is no upgrade path between commits before
+the first release: expect to start from an empty database.
 
-## Quick start (single host, evaluation)
+## Quick start
 
-Requirements: Docker with Compose v2.
-
-```bash
-cd deploy/compose
-cp .env.example .env        # then fill every value (see the generation hints in the file)
-set -a; . ./.env; set +a
-docker compose up -d --build --wait
-docker compose run --rm \
-  -e DEWPOINT_DATABASE_URL="postgresql+asyncpg://dewpoint_api_login:${DEWPOINT_API_DB_PASSWORD}@postgres/dewpoint" \
-  api dewpoint admin init --email admin@example.com
-```
-
-Open <http://localhost:8080>, sign in, and enroll a passkey or authenticator app (MFA is mandatory).
-
-**Beyond localhost you must use HTTPS.** `__Host-` session cookies and WebAuthn require a secure origin: terminate TLS
-in front of the `web` service and set `DEWPOINT_PUBLIC_ORIGIN=https://<host>` and `DEWPOINT_RP_ID=<host>`.
-Also set `DEWPOINT_TRUSTED_PROXIES` to that proxy's IP or CIDR: nginx then takes the client address from
-`X-Forwarded-For`, skipping only trusted hops. Without it, every user appears to come from the proxy and shares its
-per-IP rate limits; without a proxy, leave it empty so clients cannot spoof their address.
-
-## Keys
-
-- `DEWPOINT_KEK_B64` — the key-encryption key (`openssl rand -base64 32`). Losing it makes stored secrets unreadable;
-  keep it in a secret manager. Rotation: [`docs/operations/key-rotation.md`](docs/operations/key-rotation.md).
-- `DEWPOINT_AUDIT_SIGNING_KEY_B64` — Ed25519 key that signs audit anchors.
-
-## Node types and CEL profiles
-
-Run `dewpoint plugins sync` with the `dewpoint_admin` database credentials on every deploy, before the new build
-serves traffic. Deprecation, retirement and code removal:
-[`docs/operations/plugin-lifecycle.md`](docs/operations/plugin-lifecycle.md).
-
-CEL expressions that can't run inline go to the `cel-evaluator` service: no secrets, no network, one Unix socket
-(Docker Compose; Kubernetes support comes with the Helm chart). Sizing, refusals and health:
-[`docs/operations/cel-evaluator.md`](docs/operations/cel-evaluator.md).
-
-## Runs
-
-Runs are admitted through the run API (`POST /api/v1/t/{tenant}/workflows/{workflow}/runs`) or `dewpoint dev run`;
-`dewpoint dispatcher` starts them within each tenant's slots, and `dewpoint worker` executes them on Temporal.
-Settings, how a run ends, and this build's limits:
-[`docs/operations/runs.md`](docs/operations/runs.md). Compose runs Temporal's dev server (Web UI at
-<http://127.0.0.1:8233>), one worker and one dispatcher; rolling out a new build, and upgrading Compose:
-[`docs/operations/deployment.md`](docs/operations/deployment.md).
-
-## Audit integrity
-
-The `audit-anchor` service writes signed chain heads every 15 minutes. **In production, anchors must live off this
-host** (object storage with object lock, or your SIEM): an anchor file next to the database proves little.
-The `audit-anchor` container exits nonzero if an anchor run fails (and 0 when it's stopped), and its healthcheck
-(`dewpoint audit freshness --max-age-minutes 30`) turns it `unhealthy` when audit rows older than 30 minutes have no
-anchor. Alert on both: a stopped or unhealthy anchor job means new audit entries are not being protected.
-
-The healthcheck measures anchors **recorded in the database**; it is a liveness check, not an integrity check. It
-does not notice if the external anchor file or sink is deleted, unwritable or unreachable. In production, also
-monitor the external sink itself and run `dewpoint audit verify` on a schedule (it exits nonzero on any mismatch or
-missing anchor).
-
-Verify at any time, as the auditor database role:
+On one host with Docker (Compose v2) and `openssl`:
 
 ```bash
-docker compose run --rm -e DEWPOINT_DATABASE_URL="postgresql+asyncpg://dewpoint_auditor_login:${DEWPOINT_AUDITOR_DB_PASSWORD}@postgres/dewpoint" \
-  -e DEWPOINT_AUDIT_ANCHOR_PATH=/anchors/anchors.jsonl audit-anchor dewpoint audit verify
+./deploy/compose/setup.sh
 ```
+
+The script writes `deploy/compose/.env` with generated secrets, builds the images, starts every service and prints
+the command that creates the first administrator:
+
+```bash
+docker compose --project-directory deploy/compose exec api dewpoint admin init --email you@example.com
+```
+
+It asks for a password of 12 characters or more. Then:
+
+1. Open <http://localhost:8080> and sign in. Enrol a passkey or an authenticator app: a second factor is required.
+2. Create a tenant: your organisation's space for workflows, connections and runs.
+3. Under **Connections**, add your Mist organisation (its cloud, its organisation ID and an API token).
+4. Under **Workflows**, choose **New workflow**, pick what starts it, add steps, publish and run it.
+
+Run `setup.sh` again after pulling a new version or editing `.env`: every step is safe to repeat.
+
+**Keep `deploy/compose/.env`.** It holds `DEWPOINT_KEK_B64`, the key that encrypts stored secrets such as API
+tokens: without it they can't be read. Rotation: [`docs/operations/key-rotation.md`](docs/operations/key-rotation.md).
+
+## Beyond localhost
+
+Browsers require HTTPS for the session cookies and for passkeys. Put a TLS proxy in front of the `web` service
+(published on `127.0.0.1:8080`) and set in `.env`:
+
+- `DEWPOINT_PUBLIC_ORIGIN=https://<host>` and `DEWPOINT_RP_ID=<host>`;
+- `DEWPOINT_TRUSTED_PROXIES` to the proxy's address or network, so each client keeps its own rate limits. Without a
+  proxy, leave it empty: clients can't then forge their address.
+
+Webhooks arrive on the same host, at `/hooks/<endpoint id>`
+([`docs/operations/ingress.md`](docs/operations/ingress.md)).
+
+## What runs
+
+| Service | |
+|---|---|
+| `web` | nginx: the web app, and the proxy to `api` and `ingress` |
+| `api` | the HTTP API |
+| `worker` | executes runs, on Temporal |
+| `dispatcher` | starts queued runs, schedules and webhook events |
+| `ingress` | receives webhooks |
+| `cel-evaluator` | evaluates the expressions the worker hands off; no network, no secrets |
+| `retention` | deletes data past its retention, hourly |
+| `audit-anchor` | signs the audit log's chain heads every 15 minutes |
+| `postgres` | the database: Dewpoint's data and Temporal's |
+| `temporal`, `temporal-ui` | the workflow engine's server and its Web UI (<http://127.0.0.1:8233>, this host only) |
+
+`migrate` runs once at each start: the database schema, then this build's node types. `temporal-schema` and
+`temporal-namespace` do the same for Temporal.
+
+Operations: [`deployment`](docs/operations/deployment.md), [`runs`](docs/operations/runs.md),
+[`retention`](docs/operations/retention.md), [`audit`](docs/operations/audit.md).
 
 ## Development
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md). Architecture: [`docs/superpowers/specs/2026-09-24-dewpoint-architecture-design.md`](docs/superpowers/specs/2026-09-24-dewpoint-architecture-design.md).
-Security reports: [`SECURITY.md`](SECURITY.md).
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Security reports: [`SECURITY.md`](SECURITY.md).
 
 Licensed under the Apache License 2.0.

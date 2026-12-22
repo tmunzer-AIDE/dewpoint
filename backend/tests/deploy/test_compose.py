@@ -25,7 +25,9 @@ ENV = {
     "DEWPOINT_DISPATCH_DB_PASSWORD": "dispatch-pw",
     "DEWPOINT_INGRESS_DB_PASSWORD": "ingress-pw",
     "DEWPOINT_RETENTION_DB_PASSWORD": "retention-pw",
+    "DEWPOINT_TEMPORAL_DB_PASSWORD": "temporal-pw",
     "DEWPOINT_KEK_B64": "k" * 44,
+    "DEWPOINT_INGRESS_KEY_B64": "i" * 44,
     "DEWPOINT_AUDIT_SIGNING_KEY_B64": "s" * 44,
     "DEWPOINT_TEMPORAL_NAMESPACE": "dewpoint-ci",
     # The administration sink's (2b-4b M4 recovery): D6's bucket, and the migrate step's own put-only identity
@@ -86,11 +88,13 @@ def test_the_migrate_step_alone_records_its_migration_off_the_host_with_its_own_
         assert name == "migrate" or not held & {"administration-put-only", "administration-secret"}, name
 
 
-def test_the_migrate_step_gives_tenants_keys_as_the_key_admin() -> None:
-    """Review (2b-1a): `keys ensure-tenants` lists every tenant under row-level security as `dewpoint_admin`, the key
-    administration role, never as an owner that bypasses it (a managed database's owner may not)."""
+def test_the_migrate_step_registers_node_types_and_gives_tenants_keys_as_the_key_admin() -> None:
+    """After the schema and the namespace's record, as `dewpoint_admin` (never the owner, which bypasses row-level
+    security): this build's node types, so a new deployment needs no further command, and tenants' data keys."""
     command = rendered(service("migrate")["command"][-1])
-    assert "DEWPOINT_DATABASE_URL=$DEWPOINT_ADMIN_DATABASE_URL dewpoint keys ensure-tenants" in command
+    schema, admin = command.split("export DEWPOINT_DATABASE_URL=$DEWPOINT_ADMIN_DATABASE_URL;")
+    assert "dewpoint deployment migrate; dewpoint platform init-environment;" in schema
+    assert "dewpoint plugins sync; dewpoint keys ensure-tenants" in admin
     assert environment("migrate")["DEWPOINT_ADMIN_DATABASE_URL"] == (
         "postgresql+asyncpg://dewpoint_admin_login:admin-pw@postgres/dewpoint"
     )
@@ -107,7 +111,7 @@ def test_the_dispatcher_runs_as_the_dispatch_role_on_the_recorded_namespace() ->
     assert env["DEWPOINT_DATABASE_URL"] == "postgresql+asyncpg://dewpoint_dispatch_login:dispatch-pw@postgres/dewpoint"
     assert (env["DEWPOINT_TEMPORAL_ADDRESS"], env["DEWPOINT_TEMPORAL_NAMESPACE"]) == ("temporal:7233", "dewpoint-ci")
     assert dispatcher["depends_on"]["migrate"] == {"condition": "service_completed_successfully"}
-    assert dispatcher["depends_on"]["temporal"] == {"condition": "service_healthy"}
+    assert dispatcher["depends_on"]["temporal-namespace"] == {"condition": "service_completed_successfully"}
 
 
 def test_a_stopping_dispatcher_outlasts_a_starts_deadline() -> None:
@@ -129,8 +133,7 @@ def test_plain_compose_reaches_its_own_temporal_in_plaintext_and_needs_no_overri
         assert environment(name)["DEWPOINT_TEMPORAL_PLAINTEXT"] == "true"
     assert "DEWPOINT_ENVIRONMENT" not in environment("migrate")
     assert not COMPOSE.with_name("docker-compose.dev.yml").exists()
-    e2e = yaml.safe_load(CI.read_text())["jobs"]["e2e"]
-    assert "COMPOSE_FILE" not in e2e["env"]
+    assert "COMPOSE_FILE" not in CI.read_text()
 
 
 def test_a_dispatcher_that_exits_is_restarted() -> None:
@@ -147,8 +150,6 @@ def test_the_database_init_makes_an_ingress_login_from_its_password() -> None:
     assert '-v ingress_pw="$DEWPOINT_INGRESS_DB_PASSWORD"' in init
     assert "CREATE ROLE dewpoint_ingress_login LOGIN PASSWORD :'ingress_pw' IN ROLE dewpoint_ingress;" in init
     assert "rolname='dewpoint_ingress') THEN CREATE ROLE dewpoint_ingress NOLOGIN" in init
-    ci = (COMPOSE.parents[2] / ".github" / "workflows" / "ci.yml").read_text()
-    assert 'echo "DEWPOINT_INGRESS_DB_PASSWORD=$(openssl rand -hex 16)"' in ci
     assert "DEWPOINT_INGRESS_DB_PASSWORD=" in (COMPOSE.parent / ".env.example").read_text()
 
 
@@ -160,8 +161,6 @@ def test_the_database_init_makes_a_retention_login_from_its_password() -> None:
     assert '-v retention_pw="$DEWPOINT_RETENTION_DB_PASSWORD"' in init
     assert "CREATE ROLE dewpoint_retention_login LOGIN PASSWORD :'retention_pw' IN ROLE dewpoint_retention;" in init
     assert "rolname='dewpoint_retention') THEN CREATE ROLE dewpoint_retention NOLOGIN" in init
-    ci = (COMPOSE.parents[2] / ".github" / "workflows" / "ci.yml").read_text()
-    assert 'echo "DEWPOINT_RETENTION_DB_PASSWORD=$(openssl rand -hex 16)"' in ci
     assert "DEWPOINT_RETENTION_DB_PASSWORD=" in (COMPOSE.parent / ".env.example").read_text()
 
 
@@ -181,20 +180,20 @@ def test_retention_runs_as_its_own_login_without_a_key_and_comes_back() -> None:
     assert not [name for name in env if "KEK" in name]
     assert retention["restart"] == "unless-stopped" and "ports" not in retention
     assert retention["read_only"] is True and retention["cap_drop"] == ["ALL"]
-    assert retention["depends_on"] == {"migrate": {"condition": "service_completed_successfully"},
-                                       "temporal": {"condition": "service_healthy"}}  # fmt: skip
+    done = {"condition": "service_completed_successfully"}
+    assert retention["depends_on"] == {"migrate": done, "temporal-namespace": done}
 
 
 NGINX = Path(__file__).parents[3] / "deploy" / "docker" / "nginx.conf"
 HOOKS_SUBNET = "172.31.255.248/29"
 
 
-def test_ingress_runs_behind_its_profile_as_its_own_login_without_a_key_encryption_key() -> None:
-    """Ingress starts under the `ingress` profile. Its environment is its
-    own (it refuses one holding the key-encryption key), its database login has no table privilege, and it publishes no
-    port: it's reached through `web` only."""
+def test_ingress_always_runs_as_its_own_login_without_a_key_encryption_key() -> None:
+    """Ingress starts with the rest (no profile). Its environment is its own (it refuses one holding the
+    key-encryption key), its database login has no table privilege, and it publishes no port: it's reached through
+    `web` only."""
     ingress = service("ingress")
-    assert ingress["profiles"] == ["ingress"]
+    assert "profiles" not in ingress
     assert ingress["command"] == ["dewpoint", "ingress", "--host", "0.0.0.0", "--port", "8001"]  # noqa: S104 - no port published
     env = environment("ingress")
     assert not [name for name in env if "KEK" in name]
@@ -223,18 +222,71 @@ def test_web_reaches_ingress_on_a_network_of_their_own_whose_addresses_ingress_t
     assert "proxy_request_buffering off;" in hooks and "proxy_http_version 1.1;" in hooks
 
 
-def test_the_api_holds_the_ingress_key_only_when_one_is_set() -> None:
-    """The API seals endpoints' secrets under the ingress key: without one it writes none (503), and plain Compose
-    needs none."""
-    env = environment("api")
-    assert env["DEWPOINT_INGRESS_KEY_B64"] == "" and env["DEWPOINT_INGRESS_KEY_ID"] == "ingress-1"
+def test_the_api_and_ingress_hold_the_same_required_ingress_key() -> None:
+    """The API seals endpoints' secrets under the ingress key and ingress opens them: Compose refuses to start
+    without one."""
+    for name in ("api", "ingress"):
+        env = environment(name)
+        assert env["DEWPOINT_INGRESS_KEY_B64"] == "i" * 44 and env["DEWPOINT_INGRESS_KEY_ID"] == "ingress-1"
+        assert service(name)["environment"]["DEWPOINT_INGRESS_KEY_B64"] == "${DEWPOINT_INGRESS_KEY_B64:?set in .env}"
 
 
-def test_ci_runs_the_ingress_profile_and_proves_a_webhook_through_nginx() -> None:
+def test_temporal_keeps_its_state_in_this_deployments_postgresql() -> None:
+    """Temporal's standard server (never its development server, whose SQLite file Temporal supports for development
+    only), its two databases in Compose's PostgreSQL under a login of its own; their schema brought up to date before
+    the server starts, and the deployment's namespace created before anything that uses it."""
+    init = (COMPOSE.parent / "initdb" / "10-roles.sh").read_text()
+    assert "CREATE ROLE temporal LOGIN PASSWORD :'temporal_pw';" in init
+    assert "CREATE DATABASE temporal OWNER temporal;" in init
+    assert "CREATE DATABASE temporal_visibility OWNER temporal;" in init
+    server, schema = service("temporal"), service("temporal-schema")
+    assert server["image"].startswith("temporalio/server:") and "command" not in server
+    assert (environment("temporal")["POSTGRES_SEEDS"], environment("temporal")["POSTGRES_PWD"]) == (
+        "postgres", "temporal-pw")  # fmt: skip
+    assert "ports" not in server  # the internal network only
+    assert server["depends_on"] == {"temporal-schema": {"condition": "service_completed_successfully"}}
+    assert schema["image"].split(":")[1] == server["image"].split(":")[1]  # the schema tool of the server's version
+    assert "update-schema -d /etc/temporal/schema/postgresql/v12/$$kind/versioned" in schema["command"][0]
+    assert environment("temporal-namespace")["NAMESPACE"] == "dewpoint-ci"
+    assert service("temporal-ui")["ports"] == ["127.0.0.1:8233:8080"]
+    compose: dict[str, Any] = yaml.safe_load(COMPOSE.read_text())
+    assert "temporal-data" not in compose["volumes"]
+
+
+SETUP = COMPOSE.parent / "setup.sh"
+
+
+def test_setup_writes_every_setting_compose_requires(tmp_path: Path) -> None:
+    """`setup.sh` writes `.env` once, readable by its owner only: every setting Compose refuses to start without,
+    database passwords in hex (each sits inside a URL). Run here on a copy, with a `docker` that does nothing."""
+    for name in ("setup.sh", "postgres/make-dev-ca.sh"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes((COMPOSE.parent / name).read_bytes())
+    stub = tmp_path / "bin" / "docker"
+    stub.parent.mkdir()
+    stub.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls"\n')
+    stub.chmod(0o755)
+    env = {"PATH": f"{stub.parent}:/usr/bin:/bin"}
+    first = subprocess.run(["sh", str(tmp_path / "setup.sh")], env=env, capture_output=True, text=True, check=True)
+    written = (tmp_path / ".env").read_text()
+    values = dict(line.split("=", 1) for line in written.splitlines() if "=" in line and not line.startswith("#"))
+    required = set(re.findall(r"\$\{(\w+):\?", COMPOSE.read_text()))
+    assert required and required <= values.keys()
+    assert all(re.fullmatch(r"[0-9a-f]{48}", values[name]) for name in required if name.endswith("_PASSWORD"))
+    assert len(set(values[name] for name in required)) == len(required)
+    assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o600
+    calls = (stub.parent / "calls").read_text().splitlines()
+    assert "compose up -d --build --wait" in calls
+    assert "dewpoint admin init --email" in first.stdout
+    subprocess.run(["sh", str(tmp_path / "setup.sh")], env=env, capture_output=True, text=True, check=True)
+    assert (tmp_path / ".env").read_text() == written  # a second run keeps the keys
+
+
+def test_ci_starts_with_setup_and_proves_a_webhook_through_nginx() -> None:
     e2e = yaml.safe_load(CI.read_text())["jobs"]["e2e"]
-    assert e2e["env"]["COMPOSE_PROFILES"] == "ingress"
+    assert "env" not in e2e
     steps = {step.get("name", ""): step for step in e2e["steps"]}
-    assert "DEWPOINT_INGRESS_KEY_B64=$(openssl rand -base64 32)" in steps["Write CI env"]["run"]
+    assert {"run": "./deploy/compose/setup.sh"} in e2e["steps"]
     proof = steps["A webhook through nginx and ingress (engine 2b spec §8.3, §12)"]
     assert proof["timeout-minutes"] == 5
     assert "http://127.0.0.1:8080/hooks/$endpoint" in proof["run"]

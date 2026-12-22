@@ -117,7 +117,7 @@ test.describe.serial("foundations", () => {
     // Reflow (WCAG 1.4.10): at 320 CSS pixels (1280 at 400 % zoom), no screen scrolls sideways, and each stays AA.
     await page.setViewportSize({ width: 320, height: 640 });
     const membersPath = connectionsPath.replace("/connections", "/settings/members");
-    // Each screen is measured with its data in (a table widens a screen only once it has rows) and its banner shown.
+    // Each screen is measured with its data in (a table widens a screen only once it has rows).
     const screens: [string, string][] = [
       [connectionsPath, "Acme Prod"], [membersPath, EMAIL], ["/account/security", "No passkeys yet."], ["/tenants", "acme-retail"],
     ];
@@ -125,7 +125,6 @@ test.describe.serial("foundations", () => {
       await page.goto(path);
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
       await expect(page.getByText(content).first()).toBeVisible();
-      await expect(page.getByRole("note", { name: "Deployment" })).toBeVisible();
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       expect(overflow, `${path} scrolls sideways at 320 px`).toBeLessThanOrEqual(0);
       await expectAccessible(page, `${path} at 320 px`);

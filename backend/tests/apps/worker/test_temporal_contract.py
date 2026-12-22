@@ -62,7 +62,7 @@ from dewpoint.engine.runtime.ids import run_workflow_id, tenant_of
 from dewpoint.engine.runtime.size import CODEC_OVERHEAD
 from tests.support.keys import FixtureKeys, opened
 
-SDK, SERVER = "1.33.0", "1.32.0"  # what §11.1 measured
+SDK, SERVER = "1.33.0", "1.33.0"  # the SDK locked, and the server its test environment downloads
 PAYLOAD_LIMIT = 2 * 1024 * 1024  # Temporal's per-payload limit, which the SDK checks
 QUEUE = "temporal-contract"
 A, B = str(uuid.uuid4()), str(uuid.uuid4())

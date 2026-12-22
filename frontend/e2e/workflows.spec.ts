@@ -553,7 +553,6 @@ test("the list reflows at 320 px and stays AA (WCAG 1.4.10)", async ({ page }) =
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto(`/t/${await tenantId(page)}/workflows`);
   await expect(page.getByRole("link", { name: "Report A" })).toBeVisible();
-  await expect(page.getByRole("note", { name: "Deployment" })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow, "the workflows list scrolls sideways at 320 px").toBeLessThanOrEqual(0);
   await expectAccessible(page, "workflows at 320 px");

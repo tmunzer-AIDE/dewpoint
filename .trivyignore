@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Findings accepted for now, each with its reason. Remove an entry once its fix is in.
+#
+# The Rust `zip` crate 8.6.0, listed in the Temporal Python SDK's bundled Cargo.lock (temporalio 1.33.0). The SDK
+# uses it only to unpack a development server it downloads for tests (its ephemeral-server support), which no
+# Dewpoint process calls. Fixed by an SDK release that carries zip >= 9.0.5: the SDK upgrade is its own change (it
+# needs the engine's replay tests).
+CVE-2026-115905
+CVE-2026-115907
+CVE-2026-115908
+CVE-2026-115909
