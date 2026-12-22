@@ -17,8 +17,8 @@ x-app: &app
     DEWPOINT_RP_ID: ${DEWPOINT_RP_ID:-localhost}
     # Recorded once by the migrate step, and checked by every process that talks to Temporal.
     DEWPOINT_TEMPORAL_NAMESPACE: ${DEWPOINT_TEMPORAL_NAMESPACE:-default}
-    # Compose's Temporal is reached on the internal network only, without TLS. For an external Temporal, unset this
-    # and set the TLS settings instead (docs/operations/deployment.md).
+    # Compose's Temporal is reached on the internal network only, without TLS. For an external Temporal, set
+    # DEWPOINT_TEMPORAL_PLAINTEXT=false in .env, with the TLS settings (docs/operations/deployment.md).
     DEWPOINT_TEMPORAL_PLAINTEXT: ${DEWPOINT_TEMPORAL_PLAINTEXT:-true}
 
 services:
@@ -48,6 +48,7 @@ services:
       DEWPOINT_DISPATCH_DB_PASSWORD: ${DEWPOINT_DISPATCH_DB_PASSWORD:?set in .env}
       DEWPOINT_INGRESS_DB_PASSWORD: ${DEWPOINT_INGRESS_DB_PASSWORD:?set in .env}
       DEWPOINT_RETENTION_DB_PASSWORD: ${DEWPOINT_RETENTION_DB_PASSWORD:?set in .env}
+      DEWPOINT_TEMPORAL_DB_PASSWORD: ${DEWPOINT_TEMPORAL_DB_PASSWORD:?set in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./initdb:/docker-entrypoint-initdb.d:ro
@@ -57,19 +58,18 @@ services:
 
   migrate:
     <<: *app
-    # The schema, then the deployment's Temporal namespace, recorded once: every process that talks to Temporal checks
-    # its own against it.
-    # Then a data key for any tenant without one (created before 2b-1a): the payload codec only reads keys (§6.3). The
-    # key admin lists every tenant under row-level security (migration 0013), so it needs no role that bypasses it.
-    # The schema goes through `dewpoint deployment migrate` (2b-4b M4 recovery): its intent and outcome recorded off this
-    # host first and last, in D6's bucket under database-administration/. In production it refuses to run without that
-    # bucket (DEWPOINT_AUDIT_S3_BUCKET) and its own put-only credentials, given to this step alone.
+    # Everything a start or an upgrade needs before the services run: the schema, then the deployment's Temporal
+    # namespace, recorded once (every process that talks to Temporal checks its own against it); then, as the key
+    # admin, this build's node types and a data key for any tenant without one.
+    # With DEWPOINT_AUDIT_S3_BUCKET set, `dewpoint deployment migrate` also records its intent and outcome there,
+    # under database-administration/, with this step's own put-only credentials.
     command:
       - sh
       - -c
       - >-
         set -e; dewpoint deployment migrate; dewpoint platform init-environment;
-        DEWPOINT_DATABASE_URL=$$DEWPOINT_ADMIN_DATABASE_URL dewpoint keys ensure-tenants
+        export DEWPOINT_DATABASE_URL=$$DEWPOINT_ADMIN_DATABASE_URL;
+        dewpoint plugins sync; dewpoint keys ensure-tenants
     environment:
       <<: *appenv
       DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_owner:${POSTGRES_PASSWORD}@postgres/dewpoint
@@ -79,9 +79,8 @@ services:
       DEWPOINT_ADMIN_DATABASE_URL: postgresql+asyncpg://dewpoint_admin_login:${DEWPOINT_ADMIN_DB_PASSWORD}@postgres/dewpoint
       # The operator's word, for an upgrade with the application connected: docs/operations/deployment.md
       DEWPOINT_UPGRADE_SETTINGS_ATTESTED: ${DEWPOINT_UPGRADE_SETTINGS_ATTESTED:-}
-      # The administration sink (2b-4b M4 recovery): D6's bucket, where `dewpoint deployment migrate` records its intent
-      # and outcome under <prefix>database-administration/, with this step's own identity, put-only on that prefix and
-      # given to no other service. Production refuses to migrate without them (docs/operations/deployment.md).
+      # Optional: the bucket where `dewpoint deployment migrate` records its intent and outcome, with this step's own
+      # identity, put-only on <prefix>database-administration/ and given to no other service.
       DEWPOINT_AUDIT_S3_BUCKET: ${DEWPOINT_AUDIT_S3_BUCKET:-}
       DEWPOINT_AUDIT_S3_PREFIX: ${DEWPOINT_AUDIT_S3_PREFIX:-dewpoint/}
       DEWPOINT_AUDIT_S3_ENDPOINT_URL: ${DEWPOINT_AUDIT_S3_ENDPOINT_URL:-}
@@ -96,8 +95,8 @@ services:
     environment:
       <<: *appenv
       DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_api_login:${DEWPOINT_API_DB_PASSWORD}@postgres/dewpoint
-      # Webhook endpoints' secrets are sealed under it (engine 2b spec §8.3): without it, the API makes none (503).
-      DEWPOINT_INGRESS_KEY_B64: ${DEWPOINT_INGRESS_KEY_B64:-}
+      # Webhook endpoints' secrets are sealed under it; ingress opens them with the same key.
+      DEWPOINT_INGRESS_KEY_B64: ${DEWPOINT_INGRESS_KEY_B64:?set in .env}
       DEWPOINT_INGRESS_KEY_ID: ${DEWPOINT_INGRESS_KEY_ID:-ingress-1}
       # Set only during the ingress key's rollout: docs/operations/key-rotation.md
       DEWPOINT_INGRESS_KEY_PREVIOUS_B64: ${DEWPOINT_INGRESS_KEY_PREVIOUS_B64:-}
@@ -134,21 +133,85 @@ services:
     volumes: [anchors:/anchors]
     depends_on: { migrate: { condition: service_completed_successfully } }
 
-  temporal:
-    # Temporal's dev server: one container, its state in SQLite on a volume. For evaluation: production runs a
-    # Temporal cluster (docs/operations/deployment.md). Its Web UI is on this host only.
-    image: temporalio/temporal:1.9.1
-    command: ["server", "start-dev", "--ip", "0.0.0.0", "--ui-ip", "0.0.0.0", "--db-filename", "/home/temporal/temporal.db"]
-    read_only: true
-    tmpfs: [/tmp]
+  temporal-schema:
+    # Temporal's two databases' schemas, created on a new deployment and brought up to this version's on every start
+    # (an upgrade's schema step: before the server, one minor version at a time). The databases and their login are
+    # made with the cluster (./initdb).
+    image: temporalio/admin-tools:${DEWPOINT_TEMPORAL_VERSION:-1.33.0}
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        for db in temporal temporal_visibility; do
+          kind=temporal; [ "$$db" = temporal_visibility ] && kind=visibility
+          export SQL_DATABASE=$$db
+          temporal-sql-tool setup-schema -v 0.0
+          temporal-sql-tool update-schema -d /etc/temporal/schema/postgresql/v12/$$kind/versioned
+        done
+    environment:
+      SQL_PLUGIN: postgres12
+      SQL_HOST: postgres
+      SQL_PORT: "5432"
+      SQL_USER: temporal
+      SQL_PASSWORD: ${DEWPOINT_TEMPORAL_DB_PASSWORD:?set in .env}
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
-    volumes: [temporal-data:/home/temporal]  # the image's user owns its home: the new volume takes that ownership
-    ports: ["127.0.0.1:8233:8233"]
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: "no"
+
+  temporal:
+    # Temporal's server, one process, its state in this deployment's PostgreSQL (the `temporal` and
+    # `temporal_visibility` databases): backed up with it. Reached on the internal network only.
+    image: temporalio/server:${DEWPOINT_TEMPORAL_VERSION:-1.33.0}
+    environment:
+      DB: postgres12
+      DB_PORT: "5432"
+      POSTGRES_SEEDS: postgres
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${DEWPOINT_TEMPORAL_DB_PASSWORD:?set in .env}
+      BIND_ON_IP: 0.0.0.0
+      # Fixed at the first start: it can't change afterwards (Temporal's guidance for a small deployment).
+      NUM_HISTORY_SHARDS: "512"
+    volumes: ["./temporal/dynamicconfig.yaml:/etc/temporal/config/dynamicconfig/docker.yaml:ro"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     healthcheck:
-      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      test: ["CMD", "nc", "-z", "localhost", "7233"]
       interval: 5s
-      retries: 30
+      start_period: 30s
+      retries: 60
+    depends_on: { temporal-schema: { condition: service_completed_successfully } }
+    restart: unless-stopped
+
+  temporal-namespace:
+    # The deployment's namespace, created once the server answers; a later start finds it there.
+    image: temporalio/admin-tools:${DEWPOINT_TEMPORAL_VERSION:-1.33.0}
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        for _ in $$(seq 60); do
+          temporal operator cluster health >/dev/null 2>&1 && break
+          sleep 2
+        done
+        temporal operator namespace describe -n "$$NAMESPACE" >/dev/null 2>&1 ||
+          temporal operator namespace create -n "$$NAMESPACE" --retention 7d
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      NAMESPACE: ${DEWPOINT_TEMPORAL_NAMESPACE:-default}
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    depends_on: { temporal: { condition: service_healthy } }
+    restart: "no"
+
+  temporal-ui:
+    # Temporal's Web UI, on this host only: it has no sign-in of its own.
+    image: temporalio/ui:${DEWPOINT_TEMPORAL_UI_VERSION:-2.56.1}
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    ports: ["127.0.0.1:8233:8080"]
+    depends_on: { temporal: { condition: service_healthy } }
+    restart: unless-stopped
 
   worker:
     <<: *app
@@ -168,7 +231,7 @@ services:
     restart: unless-stopped  # a worker that ends comes back: exit 3 after a failed self-check, or a crash
     depends_on:
       migrate: { condition: service_completed_successfully }
-      temporal: { condition: service_healthy }
+      temporal-namespace: { condition: service_completed_successfully }
       cel-evaluator: { condition: service_healthy }
 
   dispatcher:
@@ -187,7 +250,7 @@ services:
     restart: unless-stopped  # a dispatcher that ends comes back: queued runs keep starting
     depends_on:
       migrate: { condition: service_completed_successfully }
-      temporal: { condition: service_healthy }
+      temporal-namespace: { condition: service_completed_successfully }
 
   retention:
     <<: *app
@@ -205,7 +268,7 @@ services:
     restart: unless-stopped  # the SLO needs a successful sweep a day: one that ends comes back
     depends_on:
       migrate: { condition: service_completed_successfully }
-      temporal: { condition: service_healthy }
+      temporal-namespace: { condition: service_completed_successfully }
 
   cel-evaluator:
     image: ${DEWPOINT_CEL_EVALUATOR_IMAGE:-dewpoint-cel-evaluator:dev}
@@ -229,13 +292,12 @@ services:
 
   ingress:
     <<: *app
-    # Webhook ingress (docs/operations/ingress.md), started by the `ingress` profile. Its environment is its own, never
-    # the KEK: it refuses to start with one. It publishes no port: `web` proxies /hooks/ to it on the `hooks` network.
-    profiles: [ingress]
+    # Webhook ingress (docs/operations/ingress.md). Its environment is its own, never the KEK: it refuses to start
+    # with one. It publishes no port: `web` proxies /hooks/ to it on the `hooks` network.
     command: ["dewpoint", "ingress", "--host", "0.0.0.0", "--port", "8001"]
     environment:
       DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_ingress_login:${DEWPOINT_INGRESS_DB_PASSWORD}@postgres/dewpoint
-      DEWPOINT_INGRESS_KEY_B64: ${DEWPOINT_INGRESS_KEY_B64:-}
+      DEWPOINT_INGRESS_KEY_B64: ${DEWPOINT_INGRESS_KEY_B64:?set in .env}
       DEWPOINT_INGRESS_KEY_ID: ${DEWPOINT_INGRESS_KEY_ID:-ingress-1}
       # Set only during the ingress key's rollout: docs/operations/key-rotation.md
       DEWPOINT_INGRESS_KEY_PREVIOUS_B64: ${DEWPOINT_INGRESS_KEY_PREVIOUS_B64:-}
@@ -271,4 +333,4 @@ networks:
   hooks:
     ipam: { config: [{ subnet: "${DEWPOINT_HOOKS_SUBNET:-172.31.255.248/29}" }] }
 
-volumes: { pgdata: {}, anchors: {}, cel-socket: {}, temporal-data: {} }
+volumes: { pgdata: {}, anchors: {}, cel-socket: {} }
