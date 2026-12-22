@@ -159,8 +159,8 @@ async def test_candidates_are_the_due_calls_of_the_refs_and_types_a_build_has(
     assert await _candidates(worker_sessionmaker, [], []) == set()
 
 
-async def test_only_the_worker_finds_candidates_or_sweeps(api_sessionmaker, dispatch_sessionmaker) -> None:
-    for maker in (api_sessionmaker, dispatch_sessionmaker):
+async def test_only_the_engine_role_finds_candidates_or_sweeps(api_sessionmaker, admin_sessionmaker) -> None:
+    for maker in (api_sessionmaker, admin_sessionmaker):
         for statement in ("select * from plugin_call_candidates(array['x@1'], array['x'], array['h'], 1)",
                           "select plugin_calls_sweep()"):  # fmt: skip
             with pytest.raises(DBAPIError, match="permission denied"):

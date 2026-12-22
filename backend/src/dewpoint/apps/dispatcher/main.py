@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The dispatcher process, role `dewpoint_dispatch`. It checks the deployment's environment before it connects to
+"""The dispatcher process, role `dewpoint_engine`. It checks the deployment's environment before it connects to
 Temporal, encrypts every start with the tenant's key, and each cycle observes the current build, dispatches what's
 due, matches inbound events, and reports; the one that leads the reconciler also settles what starts left uncertain,
-and reports that apart."""
+and reports that apart. Beside its cycles it runs the periodic tasks (`periodic`): the retention sweep and the audit
+anchor."""
 
 import asyncio
 import os
@@ -19,7 +20,7 @@ from temporalio.worker import Worker
 
 from dewpoint.apps import stopping, tick_contract
 from dewpoint.apps.codec import KeyringKeys, data_converter
-from dewpoint.apps.dispatcher import budget, failures, matching, start_call
+from dewpoint.apps.dispatcher import budget, failures, matching, periodic, start_call
 from dewpoint.apps.dispatcher.cancels import send_cancels
 from dewpoint.apps.dispatcher.dispatch import Rotation, dispatch_once
 from dewpoint.apps.dispatcher.matching import Verified, match_once
@@ -45,11 +46,10 @@ from dewpoint.core.temporal_connect import keep_token_fresh
 log = structlog.get_logger("dewpoint.dispatcher")
 CYCLE_S = 1.0  # between cycles
 # A stopping dispatcher's admission worker lets a tick in hand be admitted this long, once the cycle in hand ends,
-# inside Compose's 15-second stop grace (the owner's ruling D2): rather than cancelled, and retried by the next
-# dispatcher.
+# inside Compose's stop grace: rather than cancelled, and retried by the next dispatcher.
 ADMISSION_GRACE = timedelta(seconds=5)
 # The SDK's retries of its own calls (`start_workflow`, a handle's): its defaults, made explicit, since a call's worst
-# rests on them (the owner's D16 review of checkpoint 3): retried until 10 s after its first attempt, each attempt with
+# rests on them: retried until 10 s after its first attempt, each attempt with
 # the call's deadline, so at most 20 s with the 10-second ones (`test_sdk_retry_bounds.py`)
 RETRY = RetryConfig(initial_interval_millis=100, randomization_factor=0.2, multiplier=1.5, max_interval_millis=5_000,
                     max_elapsed_time_millis=10_000, max_retries=10)  # fmt: skip
@@ -105,9 +105,8 @@ async def serve(
     one: Callable[[], Awaitable[None]], *, cycles: int | None = None, stop: asyncio.Event | None = None
 ) -> None:
     """Cycles, `CYCLE_S` apart, forever (or `cycles` of them), until a stop is requested: the cycle in hand ends, its
-    starts in flight getting their answers, and no other begins (the owner's ruling D1). A cycle that fails is logged
-    by type, never by message, and the next one runs: the process outlives what it can't control (the whole-branch
-    review)."""
+    starts in flight getting their answers, and no other begins. A cycle that fails is logged by type, never by
+    message, and the next one runs: the process outlives what it can't control."""
     requested = stop if stop is not None else asyncio.Event()
     done = 0
     while (cycles is None or done < cycles) and not requested.is_set():
@@ -120,9 +119,9 @@ async def serve(
 
 
 def admission_worker(client: Client, sessionmaker: async_sessionmaker[AsyncSession], keys: KeySource) -> Worker:
-    """The dispatcher's own worker for `ScheduleTick` (engine 2b spec §8.2): `dewpoint-admission`, unversioned, outside
-    the engine's Worker Deployment, admitting each tick as the dispatch role. Temporal's records of its failed attempts
-    keep no error text, as the engine worker's don't (engine 2b spec §12)."""
+    """The dispatcher's own worker for `ScheduleTick`: `dewpoint-admission`, unversioned, outside the engine's Worker
+    Deployment, admitting each tick as the dispatcher's role. Temporal's records of its failed attempts keep no error
+    text, as the engine worker's don't."""
     logs.withhold_activity_errors()
     return Worker(
         client, task_queue=ADMISSION_QUEUE, workflows=[ScheduleTick], activities=[Ticker(sessionmaker, keys).tick],
@@ -133,7 +132,7 @@ def admission_worker(client: Client, sessionmaker: async_sessionmaker[AsyncSessi
 async def startup(sessionmaker: async_sessionmaker[AsyncSession], settings: Settings) -> PlatformSettings:
     """Before it connects to Temporal: the deployment's environment checked (EnvironmentNotRecordedError,
     EnvironmentMismatchError), and its maximum run duration recorded, which every deadline it sets is reckoned from
-    and the payload floor waits on (engine 2b spec §6.4). The record."""
+    and the payload floor waits on. The record."""
     recorded = await verify_environment(sessionmaker, settings)
     async with sessionmaker() as s, s.begin():
         await record_run_duration(s, settings.max_run_duration_days)
@@ -143,8 +142,8 @@ async def startup(sessionmaker: async_sessionmaker[AsyncSession], settings: Sett
 async def run(settings: Settings, stop_requested: asyncio.Event | None = None) -> None:
     """Raises EnvironmentNotRecordedError or EnvironmentMismatchError before connecting to Temporal. A stop request
     (`stop_requested`, set by SIGTERM or SIGINT: apps/stopping.py) abandons its start, nothing taken yet, or ends its
-    cycles once the one in hand has; then its admission worker stops, a tick in hand given `ADMISSION_GRACE`, and its
-    lead goes, for another dispatcher to take (the owner's rulings D1, D2)."""
+    cycles once the one in hand has; then its admission worker stops, a tick in hand given `ADMISSION_GRACE`, its
+    periodic tasks end (`periodic.GRACE`), and its lead goes, for another dispatcher to take."""
     requested = stop_requested if stop_requested is not None else asyncio.Event()
     engine = make_engine(settings.database_url)
     try:
@@ -172,9 +171,9 @@ async def _dispatch(
     engine: AsyncEngine, sessionmaker: async_sessionmaker[AsyncSession], client: Client, keys: KeySource,
     settings: Settings, requested: asyncio.Event,
 ) -> None:  # fmt: skip
-    """Its cycles, beside its admission worker, until a stop is requested."""
+    """Its cycles, beside its admission worker and its periodic tasks, until a stop is requested."""
     refreshing = asyncio.create_task(keep_token_fresh(client, settings))  # bearer mode: a rotated token
-    budget.instrument(client)  # its passes' soft budget: every call timed (D16 prototype)
+    budget.instrument(client)  # its passes' soft budget: every call timed
     start_call.install(client)  # its starts carry their recorded request id, one RPC attempt each
     instance = uuid.uuid4()
     reconciler, leader = uuid.uuid5(instance, "reconciler"), Leader(engine)
@@ -185,9 +184,11 @@ async def _dispatch(
         await cycle(sessionmaker, client, keys, settings, instance=instance, reconciler=reconciler, leader=leader,
                     rotation=rotation, verified=verified, pages=pages)  # fmt: skip
 
+    tasks = periodic.start(sessionmaker, settings, requested)
     try:
         async with admission_worker(client, sessionmaker, keys):  # ends the process if it fails: Compose restarts it
             await serve(one, stop=requested)
     finally:
         refreshing.cancel()
+        await periodic.stop(tasks, requested)
         await leader.close()

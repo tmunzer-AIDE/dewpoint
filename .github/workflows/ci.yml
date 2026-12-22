@@ -129,7 +129,7 @@ jobs:
     needs: [frontend]  # not backend: it builds its own images, and waiting for backend's suite only made CI longer
     steps:
       - uses: actions/checkout@v4
-      # The same script a new deployment runs: .env with generated secrets, PostgreSQL's certificate, every service up.
+      # The same script a new deployment runs: .env with generated secrets, every service up.
       - run: ./deploy/compose/setup.sh
       - working-directory: deploy/compose
         run: >-
@@ -204,20 +204,22 @@ jobs:
         with: { node-version: 22, cache: pnpm, cache-dependency-path: frontend/pnpm-lock.yaml }
       - working-directory: frontend
         run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium && pnpm e2e
-      - name: The long-running services stop on SIGTERM (the owner's rulings V1, V2)
+      - name: The long-running services stop on SIGTERM
         working-directory: deploy/compose
         timeout-minutes: 3
         run: |
           # Compose's stop: SIGTERM, then SIGKILL once a service's stop_grace_period is out. Exit 0 is a stop of its
-          # own, inside its grace (SIGKILL's is 137; a failed anchor run's, before it, 1), and its stop line
-          # (`<service>_stopped`, `-` read as `_`) says it ran to its end. No clock: a slow runner can't fail it. Each
-          # check is a command of its own (`bash -e` and a list's last `&&`).
-          docker compose stop worker dispatcher retention audit-anchor api
-          for service in worker dispatcher retention audit-anchor api; do
+          # own, inside its grace (SIGKILL's is 137), and its stop line (`<service>_stopped`) says it ran to its end.
+          # The dispatcher's periodic tasks, the retention sweep and the audit anchor, each log their own. No clock:
+          # a slow runner can't fail it. Each check is a command of its own (`bash -e` and a list's last `&&`).
+          docker compose stop worker dispatcher api
+          for service in worker dispatcher api; do
             test "$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet "$service")")" = 0
             docker compose logs --no-color "$service" > "$service.log"
-            grep -q "\"event\": \"${service//-/_}_stopped\"" "$service.log"
+            grep -q "\"event\": \"${service}_stopped\"" "$service.log"
           done
+          grep -q '"event": "retention_stopped"' dispatcher.log
+          grep -q '"event": "audit_anchor_stopped"' dispatcher.log
       - if: failure()
         working-directory: deploy/compose
         run: docker compose logs --no-color > compose.log

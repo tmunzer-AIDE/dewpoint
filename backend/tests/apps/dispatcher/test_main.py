@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The dispatcher process outlives what it can't control (the whole-branch review): a cycle whose observation of the
+"""The dispatcher process outlives what it can't control: a cycle whose observation of the
 current build fails (Temporal briefly unavailable) dispatches nothing, and the next one dispatches again; any cycle
 that fails is logged by type and the loop goes on."""
 
@@ -147,7 +147,7 @@ async def test_the_leader_recounts_inbound_event_counters_and_reports_it(
 async def test_the_leader_clears_the_entries_of_settled_items_each_cycle(
     owner_sessionmaker, dispatch_sessionmaker, api_settings, monkeypatch
 ) -> None:  # fmt: skip
-    """The owner's ruling on the M3 checkpoint: a held count of a request no longer queued goes within a cycle."""
+    """A held count of a request no longer queued goes within a cycle."""
     from tests.core.retention.support import sql, tenant
 
     async def nothing(*args: Any, **kwargs: Any) -> dict[str, int]:
@@ -177,7 +177,7 @@ async def test_the_leader_clears_the_entries_of_settled_items_each_cycle(
 
 
 async def test_a_stop_request_ends_the_loop_once_the_cycle_in_hand_ends(monkeypatch) -> None:
-    """The owner's ruling D1 (graceful stop): SIGTERM lets the cycle in hand end, a start in flight getting its answer,
+    """SIGTERM lets the cycle in hand end, a start in flight getting its answer,
     starts no other, and cuts the wait between cycles short."""
     monkeypatch.setattr(main, "CYCLE_S", 3600.0)  # a wait the stop didn't cut short would outlast the test
     requested, events = asyncio.Event(), []
@@ -239,6 +239,16 @@ class Parts:
         monkeypatch.setattr(main, "cycle", cycle)
         monkeypatch.setattr(main, "CYCLE_S", 3600.0)
 
+        def periodic_start(sessionmaker: object, settings: object, requested: asyncio.Event) -> list[object]:
+            test.events.append("periodic tasks started")
+            return []
+
+        async def periodic_stop(tasks: list[object], requested: asyncio.Event) -> None:
+            test.events.append("periodic tasks stopped")
+
+        monkeypatch.setattr(main.periodic, "start", periodic_start)
+        monkeypatch.setattr(main.periodic, "stop", periodic_stop)
+
 
 def settings() -> Settings:
     return Settings(database_url="postgresql+asyncpg://u:p@localhost/x", kek_b64="A" * 43 + "=",
@@ -246,16 +256,18 @@ def settings() -> Settings:
 
 
 async def test_a_stopped_dispatcher_stops_admitting_then_hands_over_the_lead(monkeypatch) -> None:
-    """The owner's rulings D1, D2: after its last cycle, the admission worker stops (a tick in hand gets its grace),
-    the leader's lock goes, for another dispatcher to take, and then the engine."""
+    """After its last cycle, the admission worker stops (a tick in hand gets its grace), its periodic tasks (the
+    retention sweep and the audit anchor) end, the leader's lock goes, for another dispatcher to take, and then the
+    engine."""
     requested = asyncio.Event()
     parts = Parts(monkeypatch, requested)
     await asyncio.wait_for(main.run(settings(), stop_requested=requested), 10)
-    assert parts.events == ["connected", "admitting", "cycle", "admission stopped", "lead released", "disposed"]
+    assert parts.events == ["connected", "periodic tasks started", "admitting", "cycle", "admission stopped",
+                            "periodic tasks stopped", "lead released", "disposed"]  # fmt: skip
 
 
 async def test_a_stop_while_starting_abandons_the_start(monkeypatch) -> None:
-    """The owner's ruling W2, for the dispatcher: one still starting (its database not answering) stops at once."""
+    """One still starting (its database not answering) stops at once."""
     requested = asyncio.Event()
     parts = Parts(monkeypatch, requested)
 
@@ -270,8 +282,8 @@ async def test_a_stop_while_starting_abandons_the_start(monkeypatch) -> None:
 
 
 async def test_a_stopping_admission_worker_lets_a_tick_in_hand_finish() -> None:
-    """The owner's ruling D2: a tick being admitted when the dispatcher stops gets 5 seconds, inside Compose's 15 (the
-    cycle in hand ends first): admitted, rather than cancelled and retried. (A server of its own: the worker only is
+    """A tick being admitted when the dispatcher stops gets 5 seconds, inside Compose's 20 (the cycle in hand ends
+    first): admitted, rather than cancelled and retried. (A server of its own: the worker only is
     made, never run.)"""
     async with await WorkflowEnvironment.start_time_skipping() as env:
         worker = main.admission_worker(env.client, None, KEYS)  # type: ignore[arg-type]

@@ -90,13 +90,13 @@ async def test_the_check_proves_the_kek_and_the_roles_access_to_data_keys(
 
 
 async def test_the_check_proves_the_claim_store_answers(pg_url, _test_users, worker_sessionmaker) -> None:
-    """Engine 2b spec §2.7, `claim_check`: from 2b-1b the instance's role must read and write claims, grants and the
-    secret index. The dispatcher's role reads data keys, but writes no step's claims: a definite failure."""
+    """`claim_check`: the instance's role must read and write claims, grants and the secret index. An admin login
+    reads data keys, but writes no step's claims: a definite failure."""
     keyring = Keyring(KekSet(Kek("k1", b"k" * 32)))
     assert "claim_check" in CAPABILITIES
     assert await self_check(keyring, worker_sessionmaker) is True
-    dispatch = make_engine(_url_for(pg_url, "dewpoint_dispatch"))
+    admin = make_engine(_url_for(pg_url, "dewpoint_admin"))
     try:
-        assert await self_check(keyring, make_sessionmaker(dispatch)) is False
+        assert await self_check(keyring, make_sessionmaker(admin)) is False
     finally:
-        await dispatch.dispose()
+        await admin.dispose()

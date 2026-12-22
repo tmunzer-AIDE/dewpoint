@@ -24,35 +24,18 @@ x-app: &app
 services:
   postgres:
     image: postgres:16-alpine
-    # TLS and the admission file: the server's certificate and key from DEWPOINT_POSTGRES_TLS_DIR
-    # (./postgres/make-dev-ca.sh writes a development authority's into ./postgres/tls; a deployment puts its own
-    # authority's there), the key copied for the server's own user first; connections admitted by ./postgres/pg_hba.conf.
-    entrypoint:
-      - sh
-      - -c
-      - >-
-        install -d -o postgres -g postgres -m 700 /var/lib/postgresql/tls &&
-        install -o postgres -g postgres -m 600 /etc/postgresql/tls/server.key /var/lib/postgresql/tls/server.key &&
-        install -o postgres -g postgres -m 644 /etc/postgresql/tls/server.crt /var/lib/postgresql/tls/server.crt &&
-        exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/tls/server.crt
-        -c ssl_key_file=/var/lib/postgresql/tls/server.key -c hba_file=/etc/postgresql/pg_hba.conf
     environment:
       POSTGRES_DB: dewpoint
       POSTGRES_USER: dewpoint_owner
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
       DEWPOINT_API_DB_PASSWORD: ${DEWPOINT_API_DB_PASSWORD:?set in .env}
       DEWPOINT_ADMIN_DB_PASSWORD: ${DEWPOINT_ADMIN_DB_PASSWORD:?set in .env}
-      DEWPOINT_AUDITOR_DB_PASSWORD: ${DEWPOINT_AUDITOR_DB_PASSWORD:?set in .env}
-      DEWPOINT_WORKER_DB_PASSWORD: ${DEWPOINT_WORKER_DB_PASSWORD:?set in .env}
-      DEWPOINT_DISPATCH_DB_PASSWORD: ${DEWPOINT_DISPATCH_DB_PASSWORD:?set in .env}
+      DEWPOINT_ENGINE_DB_PASSWORD: ${DEWPOINT_ENGINE_DB_PASSWORD:?set in .env}
       DEWPOINT_INGRESS_DB_PASSWORD: ${DEWPOINT_INGRESS_DB_PASSWORD:?set in .env}
-      DEWPOINT_RETENTION_DB_PASSWORD: ${DEWPOINT_RETENTION_DB_PASSWORD:?set in .env}
       DEWPOINT_TEMPORAL_DB_PASSWORD: ${DEWPOINT_TEMPORAL_DB_PASSWORD:?set in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./initdb:/docker-entrypoint-initdb.d:ro
-      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
-      - ${DEWPOINT_POSTGRES_TLS_DIR:-./postgres/tls}:/etc/postgresql/tls:ro
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U dewpoint_owner -d dewpoint"], interval: 5s, retries: 20 }
 
   migrate:
@@ -91,31 +74,6 @@ services:
       interval: 5s
       retries: 20
     restart: unless-stopped  # an API that ends comes back: web reaches it again within nginx's 10 s re-resolution
-
-  audit-anchor:
-    <<: *app
-    # Anchors belong OFF this host in production (object lock / SIEM). This volume is for evaluation only.
-    # A failed anchor run ends the container with a nonzero exit (visible in `docker compose ps -a`): it never retries,
-    # so a job that stopped anchoring can't look alive. SIGTERM: the run in hand ends, then it exits 0.
-    command: ["dewpoint", "audit", "anchor", "--every", "900"]
-    restart: "no"
-    stop_grace_period: 10s  # longer than a healthy run; one cut later is written again by the next start
-    # Unhealthy when audit rows older than 30 minutes have no anchor (job stuck, failing, or anchors stale).
-    # Alert on this in your monitoring as well.
-    healthcheck:
-      test: ["CMD", "dewpoint", "audit", "freshness", "--max-age-minutes", "30"]
-      interval: 5m
-      timeout: 30s
-      start_period: 1m
-      start_interval: 5s
-      retries: 1
-    environment:
-      <<: *appenv
-      DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_auditor_login:${DEWPOINT_AUDITOR_DB_PASSWORD}@postgres/dewpoint
-      DEWPOINT_AUDIT_SIGNING_KEY_B64: ${DEWPOINT_AUDIT_SIGNING_KEY_B64:?set in .env}
-      DEWPOINT_AUDIT_ANCHOR_PATH: /anchors/anchors.jsonl
-    volumes: [anchors:/anchors]
-    depends_on: { migrate: { condition: service_completed_successfully } }
 
   temporal-schema:
     # Temporal's two databases' schemas, created on a new deployment and brought up to this version's on every start
@@ -202,7 +160,7 @@ services:
     command: ["dewpoint", "worker"]
     environment:
       <<: *appenv
-      DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_worker_login:${DEWPOINT_WORKER_DB_PASSWORD}@postgres/dewpoint
+      DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_engine_login:${DEWPOINT_ENGINE_DB_PASSWORD}@postgres/dewpoint
       DEWPOINT_TEMPORAL_ADDRESS: temporal:7233
       DEWPOINT_CEL_SOCKET: /run/dewpoint-cel/cel.sock
       DEWPOINT_CEL_MAX_CONCURRENT: "2"  # the evaluator's slots at 2 CPUs (docs/operations/cel-evaluator.md)
@@ -221,33 +179,35 @@ services:
   dispatcher:
     <<: *app
     # Starts admitted runs within each tenant's slots, and leads the reconciler when no other dispatcher does
-    # (engine 2b spec §7.3, §7.6; docs/operations/runs.md). The API admits runs but never talks to Temporal.
+    # (docs/operations/runs.md). The API admits runs but never talks to Temporal. Beside its cycles it deletes each
+    # tenant's data past its retention, every hour (docs/operations/retention.md), and signs the audit chain's heads
+    # to the anchors' file, every 15 minutes.
     command: ["dewpoint", "dispatcher"]
     environment:
       <<: *appenv
-      DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_dispatch_login:${DEWPOINT_DISPATCH_DB_PASSWORD}@postgres/dewpoint
+      DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_engine_login:${DEWPOINT_ENGINE_DB_PASSWORD}@postgres/dewpoint
       DEWPOINT_TEMPORAL_ADDRESS: temporal:7233
+      DEWPOINT_AUDIT_SIGNING_KEY_B64: ${DEWPOINT_AUDIT_SIGNING_KEY_B64:?set in .env}
+      DEWPOINT_AUDIT_ANCHOR_PATH: /anchors/anchors.jsonl
+    # Anchors belong OFF this host in production (object lock / SIEM). This volume is for evaluation only.
+    volumes: [anchors:/anchors]
+    # Unhealthy when audit rows older than 30 minutes have no anchor (anchoring stuck or failing, or anchors stale).
+    # Alert on this in your monitoring as well.
+    healthcheck:
+      test: ["CMD", "dewpoint", "audit", "freshness", "--max-age-minutes", "30"]
+      interval: 5m
+      timeout: 30s
+      start_period: 1m
+      start_interval: 5s
+      retries: 1
     # SIGTERM: the cycle in hand ends, a start in flight getting its answer within its own deadline (10 s), then a tick
-    # being admitted gets 5 s, and it exits 0. A cycle slowed by Temporal can outlast this: it's cut, and what it held
-    # is resumed or settled by the next dispatcher, as after any crash
-    stop_grace_period: 15s
+    # being admitted gets 5 s and a sweep or an anchor in hand 5 s, and it exits 0. A cycle slowed by Temporal can
+    # outlast this: it's cut, and what it held is resumed or settled by the next dispatcher, as after any crash
+    stop_grace_period: 20s
     restart: unless-stopped  # a dispatcher that ends comes back: queued runs keep starting
     depends_on:
       migrate: { condition: service_completed_successfully }
       temporal-namespace: { condition: service_completed_successfully }
-
-  retention:
-    <<: *app
-    # Deletes each tenant's data past its retention, every hour (engine 2b spec §10.3; docs/operations/retention.md),
-    # as the only login that may. It never decrypts anything: its environment holds no key.
-    command: ["dewpoint", "retention"]
-    environment:
-      DEWPOINT_DATABASE_URL: postgresql+asyncpg://dewpoint_retention_login:${DEWPOINT_RETENTION_DB_PASSWORD}@postgres/dewpoint
-    # SIGTERM: the sweep in hand ends, and it exits 0; a sweep still running after this is cut, and resumes
-    stop_grace_period: 10s
-    restart: unless-stopped  # the SLO needs a successful sweep a day: one that ends comes back
-    depends_on:
-      migrate: { condition: service_completed_successfully }
 
   cel-evaluator:
     image: ${DEWPOINT_CEL_EVALUATOR_IMAGE:-dewpoint-cel-evaluator:dev}

@@ -22,7 +22,7 @@ from tests.conftest import _url_for
 
 def worker_settings(pg_url: str, namespace: str = "default") -> Settings:
     return Settings(
-        database_url=_url_for(pg_url, "dewpoint_worker"),
+        database_url=_url_for(pg_url, "dewpoint_engine"),
         kek_b64=base64.b64encode(b"k" * 32).decode(),
         public_origin="https://dewpoint.test",
         temporal_address="127.0.0.1:1",  # never reached: the check comes first
@@ -49,7 +49,7 @@ async def test_a_worker_wont_serve_another_namespace(
 def test_the_clis_temporal_commands_wont_connect_before_the_record(
     monkeypatch: pytest.MonkeyPatch, pg_url: str, _test_users: None
 ) -> None:
-    monkeypatch.setenv("DEWPOINT_DATABASE_URL", _url_for(pg_url, "dewpoint_dispatch"))
+    monkeypatch.setenv("DEWPOINT_DATABASE_URL", _url_for(pg_url, "dewpoint_engine"))
     monkeypatch.setenv("DEWPOINT_KEK_B64", base64.b64encode(b"k" * 32).decode())
     monkeypatch.setenv("DEWPOINT_PUBLIC_ORIGIN", "https://dewpoint.test")
     get_settings.cache_clear()

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The retention sweep (engine 2b spec §10.1, §10.3), as its own role, `dewpoint_retention`, per tenant under its scope,
+"""The retention sweep, as the engine's role, `dewpoint_engine`, per tenant under its scope,
 in batches: a terminal root's whole tree past the cutoff (runs, steps, claims, grants, its secret index, its request
 and envelope, together); terminal requests that never started, with their inputs; terminal events, freeing their
 retained counters; expired uploads; tombstones Temporal reported gone. Nothing of a tree still running, no request
@@ -236,7 +236,7 @@ async def test_only_the_retention_role_deletes_retained_rows(owner_sessionmaker)
                                      "privilege_type = 'DELETE' and table_name = any(:t) and grantee like 'dewpoint%'"),
                                 {"t": list(RETAINED)})  # fmt: skip
         deleters = {(r.table_name, r.grantee) for r in found}
-    assert deleters == {(t, "dewpoint_retention") for t in RETAINED if t != "run_steps"}
+    assert deleters == {(t, "dewpoint_engine") for t in RETAINED if t != "run_steps"}
 
 
 async def test_the_retention_role_reads_only_the_tenant_it_sweeps(owner_sessionmaker, retention_sessionmaker) -> None:

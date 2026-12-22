@@ -78,14 +78,6 @@ async def test_a_request_with_its_envelope_is_seen_only_within_its_tenant(
             assert (await s.execute(count)).scalar_one() == 1
 
 
-async def test_the_worker_never_reads_the_queue(owner_sessionmaker, worker_sessionmaker) -> None:
-    tenant, _, _ = await seed_workflow(owner_sessionmaker)
-    with pytest.raises(DBAPIError, match="permission denied"):
-        async with worker_sessionmaker() as s, s.begin():
-            await tenant_scope(s, tenant)
-            await s.execute(text("select count(*) from run_requests"))
-
-
 async def test_only_a_refused_request_has_no_envelope(owner_sessionmaker) -> None:
     tenant, wf, version = await seed_workflow(owner_sessionmaker)
     async with owner_sessionmaker() as s, s.begin():
@@ -231,22 +223,22 @@ async def test_a_slot_is_reserved_by_the_dispatcher_and_released_by_the_end_writ
         assert (await s.execute(text("delete from run_slots where run_id = :r"), {"r": run})).rowcount == 1
 
 
-# Who may do what (§7, §14): admission freezes requests in the API's transaction and a user cancels a queued one; the
-# dispatcher moves requests, reserves slots under the limits row and records the current build; the worker's end write
-# releases a slot. Column-level grants narrow the API's updates to a cancel's columns.
+# Who may do what: admission freezes requests in the API's transaction and a user cancels a queued one; the engine's
+# role moves requests, reserves slots under the limits row and records the current build (the dispatcher), releases a
+# slot at a run's end (the worker) and deletes requests past their retention (the sweep). Column-level grants narrow
+# the API's updates to a cancel's columns.
 ALLOWED = {
     ("admin", "run_requests"): {"select"},
     ("api", "run_requests"): {"select", "insert", "update"},
     ("api", "tenant_run_limits"): {"select"},
     ("api", "run_slots"): {"select"},
     ("api", "current_build"): {"select"},
-    ("dispatch", "run_requests"): {"select", "insert", "update"},
-    ("dispatch", "tenant_run_limits"): {"select", "insert", "update"},
-    ("dispatch", "run_slots"): {"select", "insert", "delete"},
-    ("dispatch", "current_build"): {"select", "insert", "update"},
-    ("worker", "run_slots"): {"select", "delete"},
+    ("engine", "run_requests"): {"select", "insert", "update", "delete"},
+    ("engine", "tenant_run_limits"): {"select", "insert", "update"},
+    ("engine", "run_slots"): {"select", "insert", "delete"},
+    ("engine", "current_build"): {"select", "insert", "update"},
 }
-ROLES = ("api", "dispatch", "worker", "admin", "auditor")
+ROLES = ("api", "engine", "ingress", "admin")
 OPS = ("select", "insert", "update", "delete")
 
 

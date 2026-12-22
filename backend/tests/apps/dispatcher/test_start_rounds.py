@@ -135,14 +135,14 @@ def test_a_pass_takes_further_rounds_for_at_most_a_second_by_default() -> None:
     assert dispatch.AGAIN_S == 1.0
 
 
-async def test_a_tenants_next_due_request_is_the_dispatchers_alone_to_read(owner_sessionmaker) -> None:
+async def test_a_tenants_next_due_request_is_the_engine_roles_alone_to_read(owner_sessionmaker) -> None:
     """`dispatch_next(tenants)`: ids and order only, as `dispatch_candidates`."""
     from tests.core.ingress.test_matching_schema import ROLES
 
     function = "dispatch_next(uuid[])"
     async with owner_sessionmaker() as s:
         allowed = text("select has_function_privilege(:r, :f, 'EXECUTE')")
-        assert (await s.execute(allowed, {"r": "dewpoint_dispatch", "f": function})).scalar_one() is True
+        assert (await s.execute(allowed, {"r": "dewpoint_engine", "f": function})).scalar_one() is True
         for role in ROLES:
             assert (await s.execute(allowed, {"r": role, "f": function})).scalar_one() is False, role
         query = text("select prosecdef, proconfig, proacl::text from pg_proc where oid = cast(:f as regprocedure)")

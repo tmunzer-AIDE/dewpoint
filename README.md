@@ -67,11 +67,9 @@ Webhooks arrive on the same host, at `/hooks/<endpoint id>`
 | `web` | nginx: the web app, and the proxy to `api` and `ingress` |
 | `api` | the HTTP API |
 | `worker` | executes runs, on Temporal |
-| `dispatcher` | starts queued runs, schedules and webhook events |
+| `dispatcher` | starts queued runs, schedules and webhook events; deletes data past its retention, hourly; signs the audit log's chain heads every 15 minutes |
 | `ingress` | receives webhooks |
 | `cel-evaluator` | evaluates the expressions the worker hands off; no network, no secrets |
-| `retention` | deletes data past its retention, hourly |
-| `audit-anchor` | signs the audit log's chain heads every 15 minutes |
 | `postgres` | the database: Dewpoint's data and Temporal's |
 | `temporal`, `temporal-ui` | the workflow engine's server and its Web UI (<http://127.0.0.1:8233>, this host only) |
 

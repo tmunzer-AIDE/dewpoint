@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The retention sweep (engine 2b spec §10.1, §10.3), as `dewpoint_retention`: each tenant in turn, under its
+"""The retention sweep, as `dewpoint_engine`: each tenant in turn, under its
 scope, in batches that each commit on their own, so a sweep that stops resumes.
 
 What goes, once past the tenant's cutoff: a terminal root's whole tree (its runs and their steps, its claims, grants and

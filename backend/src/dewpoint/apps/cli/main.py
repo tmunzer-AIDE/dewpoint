@@ -28,7 +28,7 @@ from dewpoint.apps.worker.health import WorkerUnhealthyError
 from dewpoint.apps.worker.main import run as run_worker
 from dewpoint.core import logs
 from dewpoint.core.audit import service as audit_log
-from dewpoint.core.audit.anchor import FileAnchorSink, anchor_all, anchor_freshness, verify_anchors
+from dewpoint.core.audit.anchor import FileAnchorSink, anchor_freshness, verify_anchors
 from dewpoint.core.auth.users import (
     EmailTakenError,
     PasswordPolicyError,
@@ -212,34 +212,25 @@ def _anchor_path() -> Path:
 
 
 @audit.command("anchor")
-def audit_anchor(
-    every: int | None = typer.Option(None, "--every", min=1, help="Run again every this many seconds, until stopped"),
-) -> None:
-    """Sign the current chain heads to the anchors' file (DEWPOINT_AUDIT_ANCHOR_PATH). Run as a
-    dewpoint_auditor login, e.g. every 15 min. With --every, it runs again every that many
-    seconds (Compose's audit-anchor): SIGTERM or SIGINT stops it once the run in hand ends, exit 0 (apps/stopping.py);
-    a run that fails ends it, exit 1 (2 for its settings), never retried."""
+def audit_anchor() -> None:
+    """Sign the current chain heads to the anchors' file (DEWPOINT_AUDIT_ANCHOR_PATH), once. The dispatcher does it
+    every DEWPOINT_AUDIT_ANCHOR_INTERVAL_S; this is the same run by hand, as a dewpoint_engine or dewpoint_admin
+    login."""
+    from dewpoint.apps.dispatcher import periodic
 
-    async def once() -> int:  # each run's sink and engine its own, as each one-shot's
-        sink = FileAnchorSink(_anchor_path(), _signing_key())
+    async def once() -> int:
         engine = make_engine(get_settings().database_url)
         try:
-            async with make_sessionmaker(engine)() as s, s.begin():
-                return await anchor_all(s, sink)
+            return await periodic.anchor_once(make_sessionmaker(engine), get_settings())
         finally:
             await engine.dispose()
 
-    def anchored(count: int) -> None:
-        typer.echo(f"anchored {count} scope head(s)")
-
-    if every is None:
-        anchored(asyncio.run(once()))
-        return
-    from dewpoint.apps import audit_anchor as job
-
-    asyncio.run(stopping.stoppable(lambda requested: job.run(once, every=every, stop_requested=requested,
-                                                             anchored=anchored)))  # fmt: skip
-    stopping.leave(0)  # as the other long-running commands leave (apps/stopping.py)
+    try:
+        count = asyncio.run(once())
+    except periodic.AnchorSettingsError as e:
+        typer.echo(str(e))
+        raise typer.Exit(2) from None
+    typer.echo(f"anchored {count} scope head(s)")
 
 
 @audit.command("verify")
@@ -273,8 +264,8 @@ async def _auditing() -> AsyncIterator[AsyncSession]:
 
 @audit.command("freshness")
 def audit_freshness(max_age_minutes: int = typer.Option(30, min=0)) -> None:
-    """Exit 1 if any audit rows older than --max-age-minutes have no anchor. Use as the anchor job's
-    healthcheck and in monitoring: a failing or stuck anchor job must not look healthy."""
+    """Exit 1 if any audit rows older than --max-age-minutes have no anchor. It is the dispatcher's health check in
+    Compose, and for monitoring: a dispatcher whose anchoring fails or is stuck must not look healthy."""
     problems = asyncio.run(_in_session(lambda s: anchor_freshness(s, timedelta(minutes=max_age_minutes))))
     for problem in problems:
         typer.echo(problem)
@@ -706,25 +697,22 @@ def worker() -> None:
 
 
 @app.command("retention")
-def retention(once: bool = typer.Option(False, "--once", help="One sweep, then exit 0 if it succeeded")) -> None:
-    """Run the retention job (engine 2b spec §10.3): every tenant's data past its retention deleted, every interval
-    (DEWPOINT_RETENTION_INTERVAL_S), as the retention login. It holds no key. SIGTERM or SIGINT stops the job once the
-    step in hand ends: exit 0 (apps/stopping.py)."""
-    from dewpoint.apps.retention import RetentionSettings
-    from dewpoint.apps.retention import run as run_retention
+def retention() -> None:
+    """One retention sweep: every tenant's data past its retention deleted. The dispatcher sweeps every
+    DEWPOINT_RETENTION_INTERVAL_S; this is the same sweep by hand, as a dewpoint_engine login. Exit 0 if it succeeded,
+    1 if it failed or another sweep is running."""
+    from dewpoint.core.retention.sweep import Sweep, sweep
 
-    if not once:  # the job retries what fails: only what it can't (its settings, say) ends it, exit 1
-        code = 0
+    async def once() -> Sweep | None:
+        engine = make_engine(get_settings().database_url)
         try:
-            asyncio.run(stopping.stoppable(lambda requested: run_retention(RetentionSettings(),
-                                                                           stop_requested=requested)))  # fmt: skip
-        except Exception as e:
-            typer.echo(f"retention sweep failed: {type(e).__name__}")
-            code = 1
-        stopping.leave(code)  # past interpreter finalization, where temporalio's bridge can crash
+            return await sweep(make_sessionmaker(engine), batch=get_settings().retention_batch)
+        finally:
+            await engine.dispose()
+
     try:
-        done = asyncio.run(run_retention(RetentionSettings(), once=True))
-    except Exception as e:  # its failure raised
+        done = asyncio.run(once())
+    except Exception as e:
         typer.echo(f"retention sweep failed: {type(e).__name__}")
         raise typer.Exit(1) from None
     if done is None:
@@ -882,7 +870,7 @@ def dev_run_command(
     wait: float = typer.Option(0.0, "--wait", help="seconds to wait for the end the database records (0: don't)"),
     idempotency_key: str | None = typer.Option(None, "--idempotency-key", help="retry a request (default: a new one)"),
 ) -> None:
-    """Admit a run of a workflow's active version (source `dev`); the dispatcher starts it. Run as dewpoint_dispatch.
+    """Admit a run of a workflow's active version (source `dev`); the dispatcher starts it. Run as dewpoint_engine.
     Exit 0 when admitted (or, with --wait, when the run succeeded), 1 when it ended otherwise, 2 when it wasn't
     admitted, 3 when the wait ran out."""
     payload = json.loads(Path(input_file).read_text()) if input_file else {}

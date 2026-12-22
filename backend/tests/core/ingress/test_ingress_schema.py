@@ -22,7 +22,7 @@ FUNCTIONS = (
     "resolve_webhook_endpoint(uuid)",
     "record_inbound_events(uuid, text, bigint, uuid[], bytea[], integer[], bytea[], bytea[])",
 )
-ROLES = ("dewpoint_api", "dewpoint_dispatch", "dewpoint_worker", "dewpoint_admin", "dewpoint_auditor")
+ROLES = ("dewpoint_api", "dewpoint_engine", "dewpoint_admin")
 
 
 async def test_ingress_tables_force_row_level_security(owner_sessionmaker) -> None:

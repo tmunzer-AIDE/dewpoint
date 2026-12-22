@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The long-running commands' ends (`worker`, `dispatcher`, `retention`): each stops on SIGTERM or SIGINT and exits
-0, the worker 2 when the deployment's record doesn't match (engine 2b spec §2.1) and 3 when the instance failed its
-self-check (§2.7), the dispatcher 2 on the same mismatch, retention 1 when its job fails. Its orchestrator restarts it
-either way. Each leaves through `stopping.leave` (os._exit after a flush, the owner's ruling X1); an unexpected
-exception keeps Typer's traceback and exit 1 (ruling X2)."""
+"""The long-running commands' ends (`worker`, `dispatcher`): each stops on SIGTERM or SIGINT and exits 0, the worker
+2 when the deployment's record doesn't match and 3 when the instance failed its self-check, the dispatcher 2 on the
+same mismatch. Its orchestrator restarts it either way. Each leaves through `stopping.leave` (os._exit after a
+flush); an unexpected exception keeps Typer's traceback and exit 1."""
 
 import asyncio
 import base64
@@ -14,7 +13,7 @@ from typing import Any, NoReturn
 import pytest
 from typer.testing import CliRunner
 
-from dewpoint.apps import retention, stopping
+from dewpoint.apps import stopping
 from dewpoint.apps.cli import main as cli
 from dewpoint.apps.dispatcher import main as dispatcher
 from dewpoint.apps.worker.health import WorkerUnhealthyError
@@ -90,21 +89,6 @@ def test_the_dispatcher_exits_2_on_a_deployment_it_wasnt_recorded_for(
     monkeypatch.setattr(dispatcher, "run", unrecorded)
     result = CliRunner().invoke(cli.app, ["dispatcher"])
     assert (result.exit_code, left) == (2, [2])
-
-
-def test_the_retention_job_stops_on_sigterm_and_exits_0(monkeypatch: pytest.MonkeyPatch, left: list[int]) -> None:
-    monkeypatch.setattr(retention, "run", stopped)
-    result = CliRunner().invoke(cli.app, ["retention"])
-    assert (result.exit_code, left) == (0, [0])
-
-
-def test_a_failed_retention_job_says_so_and_exits_1(monkeypatch: pytest.MonkeyPatch, left: list[int]) -> None:
-    async def failing(*args: Any, **kwargs: Any) -> None:
-        raise ConnectionError("the database went away")
-
-    monkeypatch.setattr(retention, "run", failing)
-    result = CliRunner().invoke(cli.app, ["retention"])
-    assert (result.exit_code, result.output, left) == (1, "retention sweep failed: ConnectionError\n", [1])
 
 
 def test_an_unexpected_failure_keeps_its_traceback_and_exit_1(monkeypatch: pytest.MonkeyPatch, left: list[int]) -> None:

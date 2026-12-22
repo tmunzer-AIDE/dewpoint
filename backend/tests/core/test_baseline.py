@@ -17,6 +17,25 @@ def test_the_baseline_is_the_only_revision() -> None:
     assert (MIGRATIONS / "baseline.sql").read_text().startswith("-- SPDX-License-Identifier: Apache-2.0\n")
 
 
+def test_the_baseline_names_only_the_group_roles() -> None:
+    """A dump names the roles of the database it was taken from: the baseline keeps the four the migration creates,
+    never the dumped database's owner, which no deployment has."""
+    import re
+
+    sql = (MIGRATIONS / "baseline.sql").read_text()
+    migration = (MIGRATIONS / "versions" / "0001_baseline.py").read_text()
+    roles = set(
+        re.findall(r'"(dewpoint_\w+)"', migration[migration.index("ROLES = ") : migration.index("BASELINE = ")])
+    )
+    assert roles == {"dewpoint_admin", "dewpoint_api", "dewpoint_engine", "dewpoint_ingress"}
+    assert "FOR ROLE" not in sql
+    grantees = set(re.findall(r"^(?:GRANT|REVOKE) .* (?:TO|FROM) (\w+);$", sql, flags=re.M))
+    assert grantees == roles | {"PUBLIC"}
+    named = {role for policy in re.findall(r"^CREATE POLICY .*? TO ([\w, ]+?) (?:USING|WITH CHECK)", sql, flags=re.M)
+             for role in policy.split(", ")}  # fmt: skip
+    assert named == roles - {"dewpoint_ingress"}  # ingress reads no table
+
+
 async def test_the_baseline_has_every_table_and_column_the_models_declare(owner_sessionmaker) -> None:
     async with owner_sessionmaker() as s:
         assert (await s.execute(text("select version_num from alembic_version"))).scalars().all() == ["0001"]

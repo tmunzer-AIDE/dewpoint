@@ -17,7 +17,6 @@ from pydantic_settings import BaseSettings
 
 import dewpoint
 from dewpoint.apps.ingress.config import IngressSettings
-from dewpoint.apps.retention import RetentionSettings
 from dewpoint.core.config import Settings
 from dewpoint.core.temporal_settings import TemporalConnection
 
@@ -50,7 +49,7 @@ def environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pytest.Monke
     return monkeypatch
 
 
-@pytest.mark.parametrize("settings", [Settings, TemporalConnection, RetentionSettings, IngressSettings])
+@pytest.mark.parametrize("settings", [Settings, TemporalConnection, IngressSettings])
 def test_the_environment_alone_is_valid(environment: pytest.MonkeyPatch, settings: type[BaseSettings]) -> None:
     """Each test below makes one setting fail: nothing else does."""
     settings()
@@ -75,7 +74,7 @@ def test_a_missing_setting_is_named_and_no_value_quoted(
     [
         (Settings, "DEWPOINT_SESSION_IDLE_MINUTES"),
         (TemporalConnection, "DEWPOINT_TEMPORAL_PLAINTEXT"),
-        (RetentionSettings, "DEWPOINT_RETENTION_BATCH"),
+        (Settings, "DEWPOINT_RETENTION_BATCH"),
         (IngressSettings, "DEWPOINT_INGRESS_MAX_IN_FLIGHT"),
     ],
 )

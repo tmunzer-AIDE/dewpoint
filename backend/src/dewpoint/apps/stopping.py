@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""How a long-running process stops (`dewpoint worker`, `dispatcher`, `retention`). SIGTERM or SIGINT asks it to
+"""How a long-running process stops (`dewpoint worker`, `dispatcher`). SIGTERM or SIGINT asks it to
 (Compose's stop, a recreate on deploy, Ctrl-C): it stops at its own safe points, taking no new work and ending the work
 in hand within its grace, and exits 0. A second signal ends it at once, 128 + its number, as a supervisor's SIGKILL
 would. It handles the signals itself, so it stops as PID 1 too, where the kernel drops a signal without a handler.

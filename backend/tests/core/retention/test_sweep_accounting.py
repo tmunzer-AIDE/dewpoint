@@ -83,7 +83,7 @@ async def test_one_sweep_runs_at_a_time(monkeypatch, owner_sessionmaker, retenti
 
     monkeypatch.setattr(sweep, "sweep_tenant", slow)
     first = asyncio.create_task(sweep.sweep(retention_sessionmaker))
-    other = make_engine(_url_for(pg_url, "dewpoint_retention"))  # another process's own connections
+    other = make_engine(_url_for(pg_url, "dewpoint_engine"))  # another process's own connections
     try:
         await asyncio.wait_for(started.wait(), 10)
         second = asyncio.create_task(sweep.sweep(make_sessionmaker(other)))
@@ -166,7 +166,7 @@ async def test_two_batches_whose_plans_take_the_same_rows_in_opposite_orders_bot
     table, column = FIRST[kind]
     engines = {
         name: create_async_engine(
-            _url_for(pg_url, "dewpoint_retention"),
+            _url_for(pg_url, "dewpoint_engine"),
             hide_parameters=True,
             connect_args={"server_settings": {"application_name": name, **forced}},
         )

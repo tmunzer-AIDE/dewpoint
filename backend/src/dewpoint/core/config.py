@@ -50,6 +50,10 @@ class Settings(TemporalConnection):  # Temporal's §10.4 security settings with 
     worker_set_current: bool = False
     audit_signing_key_b64: str | None = None  # Ed25519 private key (raw 32 bytes, base64)
     audit_anchor_path: str | None = None  # the signed anchors' file: copy it off the database host
+    # The dispatcher's periodic tasks. A failed sweep or anchor is tried again an interval later.
+    retention_interval_s: float = Field(default=3600, ge=60, le=6 * 3600)
+    retention_batch: int = Field(default=100, ge=1, le=10_000)  # rows a sweep deletes per transaction
+    audit_anchor_interval_s: float = Field(default=900, ge=10, le=1800)  # under the freshness check's 30 minutes
 
 
 @lru_cache

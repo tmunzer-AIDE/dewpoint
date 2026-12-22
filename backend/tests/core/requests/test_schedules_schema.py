@@ -58,7 +58,7 @@ async def test_a_schedule_is_seen_only_within_its_tenant(
                 assert found.scalar_one() == seen
 
 
-async def test_each_role_writes_only_its_part_and_none_deletes(
+async def test_each_role_writes_only_its_part_and_only_the_engines_deletes(
     api_sessionmaker, dispatch_sessionmaker, owner_sessionmaker
 ) -> None:
     tenant, schedule_id = await schedule(api_sessionmaker, owner_sessionmaker)
@@ -70,8 +70,7 @@ async def test_each_role_writes_only_its_part_and_none_deletes(
         (dispatch_sessionmaker, "update schedules set cron = '* * * * *' where id = :i"),
         (dispatch_sessionmaker, "update schedules set input = null where id = :i"),
         (api_sessionmaker, "update schedules set synced_generation = 1 where id = :i"),
-        (api_sessionmaker, "delete from schedules where id = :i"),
-        (dispatch_sessionmaker, "delete from schedules where id = :i"),
+        (api_sessionmaker, "delete from schedules where id = :i"),  # the retention sweep's alone, as the engine role
     ):
         with pytest.raises(DBAPIError, match="permission denied"):
             await change(maker, tenant, statement, schedule_id)

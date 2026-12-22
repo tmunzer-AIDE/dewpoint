@@ -90,14 +90,13 @@ ALLOWED = {
     ("admin", "run_secret_index"): {"select"},
     ("api", "run_inputs"): {"select", "insert"},
     ("api", "run_secret_index"): {"select", "insert", "update"},
-    ("dispatch", "run_inputs"): {"select", "insert"},
-    ("dispatch", "run_secret_index"): {"select", "insert", "update"},
-    ("worker", "run_inputs"): {"select", "insert"},
-    ("worker", "step_outputs"): {"select", "insert"},
-    ("worker", "claim_grants"): {"select", "insert"},
-    ("worker", "run_secret_index"): {"select", "insert", "update"},
+    # the dispatcher and the worker write them, the retention sweep deletes them
+    ("engine", "run_inputs"): {"select", "insert", "delete"},
+    ("engine", "step_outputs"): {"select", "insert", "delete"},
+    ("engine", "claim_grants"): {"select", "insert", "delete"},
+    ("engine", "run_secret_index"): {"select", "insert", "update", "delete"},
 }
-ROLES = ("api", "dispatch", "worker", "admin", "auditor")
+ROLES = ("api", "engine", "ingress", "admin")
 OPS = ("select", "insert", "update", "delete")
 
 

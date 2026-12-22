@@ -15,15 +15,7 @@ down_revision = None
 branch_labels = None
 depends_on = None
 
-ROLES = (
-    "dewpoint_admin",
-    "dewpoint_api",
-    "dewpoint_auditor",
-    "dewpoint_dispatch",
-    "dewpoint_ingress",
-    "dewpoint_retention",
-    "dewpoint_worker",
-)
+ROLES = ("dewpoint_admin", "dewpoint_api", "dewpoint_engine", "dewpoint_ingress")
 BASELINE = Path(__file__).parents[1] / "baseline.sql"
 
 

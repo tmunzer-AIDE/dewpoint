@@ -18,15 +18,7 @@ from dewpoint.core.db import make_engine, make_sessionmaker
 from dewpoint.core.platform.service import record_namespace
 
 BACKEND = Path(__file__).resolve().parents[1]
-TEST_ROLES = [
-    "dewpoint_api",
-    "dewpoint_ingress",
-    "dewpoint_dispatch",
-    "dewpoint_worker",
-    "dewpoint_admin",
-    "dewpoint_auditor",
-    "dewpoint_retention",
-]
+TEST_ROLES = ["dewpoint_api", "dewpoint_engine", "dewpoint_ingress", "dewpoint_admin"]
 
 
 @pytest.fixture(scope="session")
@@ -46,8 +38,6 @@ async def _test_users(pg_url: str) -> None:
             await c.execute(
                 text(
                     f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='t_{role}') "
-                    # group roles appear as migrations land
-                    f"AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname='{role}') "
                     f"THEN CREATE ROLE t_{role} LOGIN PASSWORD 'pw' IN ROLE {role}; END IF; END $$"
                 )
             )
@@ -73,17 +63,27 @@ async def api_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[asyn
 
 
 @pytest.fixture(scope="session")
-async def dispatch_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    eng = make_engine(_url_for(pg_url, "dewpoint_dispatch"))
+async def engine_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    eng = make_engine(_url_for(pg_url, "dewpoint_engine"))
     yield make_sessionmaker(eng)
     await eng.dispose()
+
+
+# The dispatcher, the worker and the retention sweep share one role, `dewpoint_engine`, and the anchor's commands run
+# as `dewpoint_admin`: each keeps the fixture name its tests ask for.
+@pytest.fixture(scope="session")
+def dispatch_sessionmaker(engine_sessionmaker: async_sessionmaker[AsyncSession]) -> async_sessionmaker[AsyncSession]:
+    return engine_sessionmaker
 
 
 @pytest.fixture(scope="session")
-async def worker_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    eng = make_engine(_url_for(pg_url, "dewpoint_worker"))
-    yield make_sessionmaker(eng)
-    await eng.dispose()
+def worker_sessionmaker(engine_sessionmaker: async_sessionmaker[AsyncSession]) -> async_sessionmaker[AsyncSession]:
+    return engine_sessionmaker
+
+
+@pytest.fixture(scope="session")
+def retention_sessionmaker(engine_sessionmaker: async_sessionmaker[AsyncSession]) -> async_sessionmaker[AsyncSession]:
+    return engine_sessionmaker
 
 
 @pytest.fixture(scope="session")
@@ -101,17 +101,8 @@ async def ingress_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[
 
 
 @pytest.fixture(scope="session")
-async def retention_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    eng = make_engine(_url_for(pg_url, "dewpoint_retention"))
-    yield make_sessionmaker(eng)
-    await eng.dispose()
-
-
-@pytest.fixture(scope="session")
-async def auditor_sessionmaker(pg_url: str, _test_users: None) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    eng = make_engine(_url_for(pg_url, "dewpoint_auditor"))
-    yield make_sessionmaker(eng)
-    await eng.dispose()
+def auditor_sessionmaker(admin_sessionmaker: async_sessionmaker[AsyncSession]) -> async_sessionmaker[AsyncSession]:
+    return admin_sessionmaker
 
 
 @pytest.fixture(autouse=True)

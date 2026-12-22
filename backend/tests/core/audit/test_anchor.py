@@ -94,19 +94,25 @@ async def test_lag_is_judged_on_the_database_clock(
         assert await anchor_freshness(s, timedelta(0), now=datetime(2000, 1, 1, tzinfo=UTC)) == []
 
 
-async def test_auditor_role_is_narrow(auditor_sessionmaker) -> None:
+async def test_the_roles_that_anchor_never_write_the_chain_or_change_an_anchor(
+    admin_sessionmaker, dispatch_sessionmaker
+) -> None:
+    """An admin login and the dispatcher's read the chain whole and add anchors: neither writes a row of the chain but
+    through `audit_append`, nor changes or deletes an anchor."""
     import pytest
     from sqlalchemy.exc import DBAPIError
 
-    for stmt in (
-        "select 1 from users",
-        "select 1 from connections",
-        "select 1 from data_keys",
-        "insert into audit_log(scope,action,prev_hash,hash,created_at) values ('x','y','\\x00','\\x00',now())",
-    ):
-        with pytest.raises(DBAPIError, match="permission denied"):
-            async with auditor_sessionmaker() as s, s.begin():
-                await s.execute(text(stmt))
+    for maker in (admin_sessionmaker, dispatch_sessionmaker):
+        for stmt in (
+            "insert into audit_log(scope,action,prev_hash,hash,created_at) values ('x','y','\\x00','\\x00',now())",
+            "update audit_log set action = 'z'",
+            "delete from audit_log",
+            "update audit_anchors set seq = 0",
+            "delete from audit_anchors",
+        ):
+            with pytest.raises(DBAPIError, match="permission denied"):
+                async with maker() as s, s.begin():
+                    await s.execute(text(stmt))
 
 
 async def test_anchor_freshness_flags_unanchored_rows(tmp_path, api_sessionmaker, auditor_sessionmaker) -> None:

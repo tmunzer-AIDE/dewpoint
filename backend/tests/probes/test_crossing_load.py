@@ -79,7 +79,7 @@ async def _projecting(store: DbRunStore, runs: list[tuple[uuid.UUID, uuid.UUID]]
 async def test_a_ten_thousand_claim_crossing_beside_a_loaded_worker_and_a_runs_closed_batches(
     pg_url, _test_users, owner_sessionmaker, dispatch_sessionmaker
 ) -> None:  # fmt: skip
-    shared = make_engine(_url_for(pg_url, "dewpoint_worker"), pool_size=main.SHARED_POOL,
+    shared = make_engine(_url_for(pg_url, "dewpoint_engine"), pool_size=main.SHARED_POOL,
                          max_overflow=main.SHARED_OVERFLOW)  # fmt: skip
     store = DbRunStore(make_sessionmaker(shared), FixtureKeys())
     tenant, holder, parent, child = await a_tenant(owner_sessionmaker), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()

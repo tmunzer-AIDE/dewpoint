@@ -3322,10 +3322,10 @@ ALTER TABLE ONLY public.workflows
     ADD CONSTRAINT workflows_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 --
--- Name: audit_log audit_auditor_read; Type: POLICY; Schema: public; Owner: -
+-- Name: audit_log audit_chain_read; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY audit_auditor_read ON public.audit_log FOR SELECT TO dewpoint_auditor USING (true);
+CREATE POLICY audit_chain_read ON public.audit_log FOR SELECT TO dewpoint_admin, dewpoint_engine USING (true);
 
 --
 -- Name: audit_log; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3397,7 +3397,7 @@ CREATE POLICY csv_uploads_key_admin ON public.csv_uploads TO dewpoint_admin USIN
 -- Name: csv_uploads csv_uploads_retention; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY csv_uploads_retention ON public.csv_uploads TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY csv_uploads_retention ON public.csv_uploads TO dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: csv_uploads csv_uploads_scope; Type: POLICY; Schema: public; Owner: -
@@ -3457,7 +3457,7 @@ CREATE POLICY egress_allowlist_admin ON public.egress_allowlist TO dewpoint_admi
 -- Name: egress_allowlist egress_allowlist_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY egress_allowlist_scope ON public.egress_allowlist FOR SELECT TO dewpoint_api, dewpoint_worker USING (((tenant_id IS NULL) OR (tenant_id = public.app_tenant_id())));
+CREATE POLICY egress_allowlist_scope ON public.egress_allowlist FOR SELECT TO dewpoint_api, dewpoint_engine USING (((tenant_id IS NULL) OR (tenant_id = public.app_tenant_id())));
 
 --
 -- Name: inbound_events; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3472,16 +3472,10 @@ ALTER TABLE public.inbound_events ENABLE ROW LEVEL SECURITY;
 CREATE POLICY inbound_events_key_admin ON public.inbound_events TO dewpoint_admin USING ((tenant_id = public.app_tenant_id()));
 
 --
--- Name: inbound_events inbound_events_retention; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY inbound_events_retention ON public.inbound_events TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: inbound_events inbound_events_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY inbound_events_scope ON public.inbound_events TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY inbound_events_scope ON public.inbound_events TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: memberships; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3511,7 +3505,7 @@ CREATE POLICY plugin_calls_key_admin ON public.plugin_calls TO dewpoint_admin US
 -- Name: plugin_calls plugin_calls_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY plugin_calls_scope ON public.plugin_calls TO dewpoint_api, dewpoint_worker USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY plugin_calls_scope ON public.plugin_calls TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: rate_buckets; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3523,7 +3517,7 @@ ALTER TABLE public.rate_buckets ENABLE ROW LEVEL SECURITY;
 -- Name: rate_buckets rate_buckets_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY rate_buckets_scope ON public.rate_buckets TO dewpoint_api, dewpoint_worker USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY rate_buckets_scope ON public.rate_buckets TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: rate_scope_keys; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3541,7 +3535,7 @@ CREATE POLICY rate_scope_keys_key_admin ON public.rate_scope_keys TO dewpoint_ad
 -- Name: rate_scope_keys rate_scope_keys_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY rate_scope_keys_scope ON public.rate_scope_keys TO dewpoint_api, dewpoint_worker USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY rate_scope_keys_scope ON public.rate_scope_keys TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: retention_sweep_tenants; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3553,7 +3547,7 @@ ALTER TABLE public.retention_sweep_tenants ENABLE ROW LEVEL SECURITY;
 -- Name: retention_sweep_tenants retention_sweep_tenants_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY retention_sweep_tenants_scope ON public.retention_sweep_tenants TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY retention_sweep_tenants_scope ON public.retention_sweep_tenants TO dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: run_inputs; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3580,16 +3574,10 @@ ALTER TABLE public.run_requests ENABLE ROW LEVEL SECURITY;
 CREATE POLICY run_requests_platform_read ON public.run_requests FOR SELECT TO dewpoint_admin USING (true);
 
 --
--- Name: run_requests run_requests_retention; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY run_requests_retention ON public.run_requests TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: run_requests run_requests_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY run_requests_scope ON public.run_requests TO dewpoint_api, dewpoint_dispatch, dewpoint_worker USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY run_requests_scope ON public.run_requests TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: run_secret_index; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3613,7 +3601,7 @@ ALTER TABLE public.run_slots ENABLE ROW LEVEL SECURITY;
 -- Name: run_slots run_slots_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY run_slots_scope ON public.run_slots TO dewpoint_api, dewpoint_dispatch, dewpoint_worker USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY run_slots_scope ON public.run_slots TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: run_step_connections; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3667,7 +3655,7 @@ ALTER TABLE public.schedule_incarnations ENABLE ROW LEVEL SECURITY;
 -- Name: schedule_incarnations schedule_incarnations_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY schedule_incarnations_scope ON public.schedule_incarnations TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY schedule_incarnations_scope ON public.schedule_incarnations TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: schedule_intervals; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3679,7 +3667,7 @@ ALTER TABLE public.schedule_intervals ENABLE ROW LEVEL SECURITY;
 -- Name: schedule_intervals schedule_intervals_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY schedule_intervals_scope ON public.schedule_intervals TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY schedule_intervals_scope ON public.schedule_intervals TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: schedules; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3694,16 +3682,10 @@ ALTER TABLE public.schedules ENABLE ROW LEVEL SECURITY;
 CREATE POLICY schedules_key_admin ON public.schedules TO dewpoint_admin USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
--- Name: schedules schedules_retention; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY schedules_retention ON public.schedules TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: schedules schedules_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY schedules_scope ON public.schedules TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY schedules_scope ON public.schedules TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: step_outputs; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3724,16 +3706,10 @@ CREATE POLICY step_outputs_scope ON public.step_outputs USING ((tenant_id = publ
 ALTER TABLE public.tenant_event_counters ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: tenant_event_counters tenant_event_counters_retention; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_event_counters_retention ON public.tenant_event_counters TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: tenant_event_counters tenant_event_counters_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY tenant_event_counters_scope ON public.tenant_event_counters TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY tenant_event_counters_scope ON public.tenant_event_counters TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: tenant_event_keys; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3751,7 +3727,7 @@ CREATE POLICY tenant_event_keys_key_admin ON public.tenant_event_keys TO dewpoin
 -- Name: tenant_event_keys tenant_event_keys_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY tenant_event_keys_scope ON public.tenant_event_keys TO dewpoint_admin, dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY tenant_event_keys_scope ON public.tenant_event_keys TO dewpoint_admin, dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: tenant_retention; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3760,16 +3736,10 @@ CREATE POLICY tenant_event_keys_scope ON public.tenant_event_keys TO dewpoint_ad
 ALTER TABLE public.tenant_retention ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: tenant_retention tenant_retention_retention; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY tenant_retention_retention ON public.tenant_retention TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: tenant_retention tenant_retention_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY tenant_retention_scope ON public.tenant_retention TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY tenant_retention_scope ON public.tenant_retention TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: tenant_run_limits; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3781,7 +3751,7 @@ ALTER TABLE public.tenant_run_limits ENABLE ROW LEVEL SECURITY;
 -- Name: tenant_run_limits tenant_run_limits_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY tenant_run_limits_scope ON public.tenant_run_limits TO dewpoint_api, dewpoint_dispatch, dewpoint_worker USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY tenant_run_limits_scope ON public.tenant_run_limits TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: tenants; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3799,7 +3769,7 @@ CREATE POLICY tenants_key_admin ON public.tenants FOR SELECT TO dewpoint_admin U
 -- Name: tenants tenants_retention; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY tenants_retention ON public.tenants FOR SELECT TO dewpoint_retention USING (true);
+CREATE POLICY tenants_retention ON public.tenants FOR SELECT TO dewpoint_engine USING (true);
 
 --
 -- Name: tenants tenants_scope; Type: POLICY; Schema: public; Owner: -
@@ -3819,7 +3789,7 @@ ALTER TABLE public.trigger_bindings ENABLE ROW LEVEL SECURITY;
 -- Name: trigger_bindings trigger_bindings_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY trigger_bindings_scope ON public.trigger_bindings TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY trigger_bindings_scope ON public.trigger_bindings TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: webhook_endpoints; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3834,16 +3804,10 @@ ALTER TABLE public.webhook_endpoints ENABLE ROW LEVEL SECURITY;
 CREATE POLICY webhook_endpoints_key_admin ON public.webhook_endpoints TO dewpoint_admin USING (true) WITH CHECK (true);
 
 --
--- Name: webhook_endpoints webhook_endpoints_retention; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY webhook_endpoints_retention ON public.webhook_endpoints TO dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
-
---
 -- Name: webhook_endpoints webhook_endpoints_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY webhook_endpoints_scope ON public.webhook_endpoints TO dewpoint_api, dewpoint_dispatch USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY webhook_endpoints_scope ON public.webhook_endpoints TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: work_failures; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3855,7 +3819,7 @@ ALTER TABLE public.work_failures ENABLE ROW LEVEL SECURITY;
 -- Name: work_failures work_failures_scope; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY work_failures_scope ON public.work_failures TO dewpoint_dispatch, dewpoint_retention USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
+CREATE POLICY work_failures_scope ON public.work_failures TO dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: workflow_versions; Type: ROW SECURITY; Schema: public; Owner: -
@@ -3900,11 +3864,8 @@ CREATE POLICY workflows_scope ON public.workflows USING ((tenant_id = public.app
 REVOKE USAGE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO dewpoint_api;
 GRANT USAGE ON SCHEMA public TO dewpoint_ingress;
-GRANT USAGE ON SCHEMA public TO dewpoint_dispatch;
-GRANT USAGE ON SCHEMA public TO dewpoint_worker;
 GRANT USAGE ON SCHEMA public TO dewpoint_admin;
-GRANT USAGE ON SCHEMA public TO dewpoint_auditor;
-GRANT USAGE ON SCHEMA public TO dewpoint_retention;
+GRANT USAGE ON SCHEMA public TO dewpoint_engine;
 
 --
 -- Name: LANGUAGE plpgsql; Type: ACL; Schema: -; Owner: -
@@ -3919,10 +3880,7 @@ REVOKE ALL ON LANGUAGE plpgsql FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.app_tenant_id() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.app_tenant_id() TO dewpoint_admin;
 GRANT ALL ON FUNCTION public.app_tenant_id() TO dewpoint_api;
-GRANT ALL ON FUNCTION public.app_tenant_id() TO dewpoint_auditor;
-GRANT ALL ON FUNCTION public.app_tenant_id() TO dewpoint_dispatch;
-GRANT ALL ON FUNCTION public.app_tenant_id() TO dewpoint_retention;
-GRANT ALL ON FUNCTION public.app_tenant_id() TO dewpoint_worker;
+GRANT ALL ON FUNCTION public.app_tenant_id() TO dewpoint_engine;
 
 --
 -- Name: FUNCTION app_user_id(); Type: ACL; Schema: public; Owner: -
@@ -3931,9 +3889,7 @@ GRANT ALL ON FUNCTION public.app_tenant_id() TO dewpoint_worker;
 REVOKE ALL ON FUNCTION public.app_user_id() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.app_user_id() TO dewpoint_admin;
 GRANT ALL ON FUNCTION public.app_user_id() TO dewpoint_api;
-GRANT ALL ON FUNCTION public.app_user_id() TO dewpoint_dispatch;
-GRANT ALL ON FUNCTION public.app_user_id() TO dewpoint_retention;
-GRANT ALL ON FUNCTION public.app_user_id() TO dewpoint_worker;
+GRANT ALL ON FUNCTION public.app_user_id() TO dewpoint_engine;
 
 --
 -- Name: FUNCTION armor(bytea); Type: ACL; Schema: public; Owner: -
@@ -3953,11 +3909,9 @@ REVOKE ALL ON FUNCTION public.armor(bytea, text[], text[]) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION public.audit_append(p_tenant uuid, p_actor uuid, p_action text, p_target_type text, p_target_id text, p_details jsonb) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.audit_append(p_tenant uuid, p_actor uuid, p_action text, p_target_type text, p_target_id text, p_details jsonb) TO dewpoint_api;
-GRANT ALL ON FUNCTION public.audit_append(p_tenant uuid, p_actor uuid, p_action text, p_target_type text, p_target_id text, p_details jsonb) TO dewpoint_worker;
-GRANT ALL ON FUNCTION public.audit_append(p_tenant uuid, p_actor uuid, p_action text, p_target_type text, p_target_id text, p_details jsonb) TO dewpoint_dispatch;
 GRANT ALL ON FUNCTION public.audit_append(p_tenant uuid, p_actor uuid, p_action text, p_target_type text, p_target_id text, p_details jsonb) TO dewpoint_ingress;
 GRANT ALL ON FUNCTION public.audit_append(p_tenant uuid, p_actor uuid, p_action text, p_target_type text, p_target_id text, p_details jsonb) TO dewpoint_admin;
-GRANT ALL ON FUNCTION public.audit_append(p_tenant uuid, p_actor uuid, p_action text, p_target_type text, p_target_id text, p_details jsonb) TO dewpoint_retention;
+GRANT ALL ON FUNCTION public.audit_append(p_tenant uuid, p_actor uuid, p_action text, p_target_type text, p_target_id text, p_details jsonb) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone); Type: ACL; Schema: public; Owner: -
@@ -3966,11 +3920,8 @@ GRANT ALL ON FUNCTION public.audit_append(p_tenant uuid, p_actor uuid, p_action 
 REVOKE ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone) TO dewpoint_admin;
 GRANT ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone) TO dewpoint_api;
-GRANT ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone) TO dewpoint_auditor;
-GRANT ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone) TO dewpoint_dispatch;
 GRANT ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone) TO dewpoint_ingress;
-GRANT ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone) TO dewpoint_retention;
-GRANT ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone) TO dewpoint_worker;
+GRANT ALL ON FUNCTION public.audit_canonical(p_seq bigint, p_scope text, p_actor uuid, p_action text, p_tt text, p_tid text, p_details jsonb, p_ts timestamp with time zone) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION audit_reject(); Type: ACL; Schema: public; Owner: -
@@ -3983,7 +3934,7 @@ REVOKE ALL ON FUNCTION public.audit_reject() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION public.cancel_candidates(max_rows integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.cancel_candidates(max_rows integer) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.cancel_candidates(max_rows integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION crypt(text, text); Type: ACL; Schema: public; Owner: -
@@ -4026,14 +3977,14 @@ REVOKE ALL ON FUNCTION public.digest(text, text) FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION public.dispatch_candidates(max_tenants integer, after_queued_at timestamp with time zone, after_request uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.dispatch_candidates(max_tenants integer, after_queued_at timestamp with time zone, after_request uuid) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.dispatch_candidates(max_tenants integer, after_queued_at timestamp with time zone, after_request uuid) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION dispatch_next(tenants uuid[]); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.dispatch_next(tenants uuid[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.dispatch_next(tenants uuid[]) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.dispatch_next(tenants uuid[]) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION draft_snapshots_immutable(); Type: ACL; Schema: public; Owner: -
@@ -4059,21 +4010,21 @@ REVOKE ALL ON FUNCTION public.encrypt_iv(bytea, bytea, bytea, text) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION public.end_unstarted_run(run uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.end_unstarted_run(run uuid) TO dewpoint_api;
-GRANT ALL ON FUNCTION public.end_unstarted_run(run uuid) TO dewpoint_retention;
+GRANT ALL ON FUNCTION public.end_unstarted_run(run uuid) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION event_candidates(max_events integer); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.event_candidates(max_events integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.event_candidates(max_events integer) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.event_candidates(max_events integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION event_candidates(max_events integer, busy_endpoints uuid[], busy_tenants uuid[]); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.event_candidates(max_events integer, busy_endpoints uuid[], busy_tenants uuid[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.event_candidates(max_events integer, busy_endpoints uuid[], busy_tenants uuid[]) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.event_candidates(max_events integer, busy_endpoints uuid[], busy_tenants uuid[]) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION gen_random_bytes(integer); Type: ACL; Schema: public; Owner: -
@@ -4116,7 +4067,7 @@ REVOKE ALL ON FUNCTION public.hmac(text, text, text) FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION public.incarnation_miss_candidates(max_rows integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.incarnation_miss_candidates(max_rows integer) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.incarnation_miss_candidates(max_rows integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION ingress_deployment_recorded(); Type: ACL; Schema: public; Owner: -
@@ -4130,7 +4081,7 @@ GRANT ALL ON FUNCTION public.ingress_deployment_recorded() TO dewpoint_ingress;
 --
 
 REVOKE ALL ON FUNCTION public.orphan_subruns(grace interval, max_rows integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.orphan_subruns(grace interval, max_rows integer) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.orphan_subruns(grace interval, max_rows integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION pgp_armor_headers(text, OUT key text, OUT value text); Type: ACL; Schema: public; Owner: -
@@ -4263,21 +4214,21 @@ REVOKE ALL ON FUNCTION public.platform_settings_recorded_once() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION public.plugin_call_candidates(refs text[], types text[], hashes text[], max_calls integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.plugin_call_candidates(refs text[], types text[], hashes text[], max_calls integer) TO dewpoint_worker;
+GRANT ALL ON FUNCTION public.plugin_call_candidates(refs text[], types text[], hashes text[], max_calls integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION plugin_calls_sweep(); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.plugin_calls_sweep() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.plugin_calls_sweep() TO dewpoint_worker;
+GRANT ALL ON FUNCTION public.plugin_calls_sweep() TO dewpoint_engine;
 
 --
 -- Name: FUNCTION reconcile_candidates(grace interval, recheck interval, max_rows integer); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.reconcile_candidates(grace interval, recheck interval, max_rows integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.reconcile_candidates(grace interval, recheck interval, max_rows integer) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.reconcile_candidates(grace interval, recheck interval, max_rows integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION record_inbound_events(p_endpoint uuid, p_refusal text, p_bytes_read bigint, p_ids uuid[], p_sealed bytea[], p_key_versions integer[], p_dedupe bytea[], p_digests bytea[]); Type: ACL; Schema: public; Owner: -
@@ -4291,7 +4242,7 @@ GRANT ALL ON FUNCTION public.record_inbound_events(p_endpoint uuid, p_refusal te
 --
 
 REVOKE ALL ON FUNCTION public.recount_candidates(max_tenants integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.recount_candidates(max_tenants integer) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.recount_candidates(max_tenants integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION resolve_webhook_endpoint(p_endpoint uuid); Type: ACL; Schema: public; Owner: -
@@ -4305,14 +4256,14 @@ GRANT ALL ON FUNCTION public.resolve_webhook_endpoint(p_endpoint uuid) TO dewpoi
 --
 
 REVOKE ALL ON FUNCTION public.retention_sweep_summary(p_sweep bigint, OUT tenants bigint, OUT unaudited bigint, OUT failed boolean, OUT lag_s double precision) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.retention_sweep_summary(p_sweep bigint, OUT tenants bigint, OUT unaudited bigint, OUT failed boolean, OUT lag_s double precision) TO dewpoint_retention;
+GRANT ALL ON FUNCTION public.retention_sweep_summary(p_sweep bigint, OUT tenants bigint, OUT unaudited bigint, OUT failed boolean, OUT lag_s double precision) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION retention_sweep_unaudited(p_sweep bigint); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.retention_sweep_unaudited(p_sweep bigint) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.retention_sweep_unaudited(p_sweep bigint) TO dewpoint_retention;
+GRANT ALL ON FUNCTION public.retention_sweep_unaudited(p_sweep bigint) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION runs_set_root(); Type: ACL; Schema: public; Owner: -
@@ -4331,7 +4282,7 @@ REVOKE ALL ON FUNCTION public.runs_tree_fixed() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION public.schedule_candidates(max_schedules integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.schedule_candidates(max_schedules integer) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.schedule_candidates(max_schedules integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION schedule_inventoried(); Type: ACL; Schema: public; Owner: -
@@ -4365,28 +4316,28 @@ GRANT ALL ON FUNCTION public.schedule_inventory_cutover_record(capture text) TO 
 --
 
 REVOKE ALL ON FUNCTION public.schedule_miss_candidates(max_schedules integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.schedule_miss_candidates(max_schedules integer) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.schedule_miss_candidates(max_schedules integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION stray_incarnations(max_rows integer); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.stray_incarnations(max_rows integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.stray_incarnations(max_rows integer) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.stray_incarnations(max_rows integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION work_failures_clear(names text[], tenants uuid[], items uuid[]); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.work_failures_clear(names text[], tenants uuid[], items uuid[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.work_failures_clear(names text[], tenants uuid[], items uuid[]) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.work_failures_clear(names text[], tenants uuid[], items uuid[]) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION work_settled_clear(max_rows integer); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.work_settled_clear(max_rows integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.work_settled_clear(max_rows integer) TO dewpoint_dispatch;
+GRANT ALL ON FUNCTION public.work_settled_clear(max_rows integer) TO dewpoint_engine;
 
 --
 -- Name: FUNCTION workflow_versions_immutable(); Type: ACL; Schema: public; Owner: -
@@ -4398,13 +4349,15 @@ REVOKE ALL ON FUNCTION public.workflow_versions_immutable() FROM PUBLIC;
 -- Name: TABLE audit_anchors; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.audit_anchors TO dewpoint_auditor;
+GRANT SELECT,INSERT ON TABLE public.audit_anchors TO dewpoint_admin;
+GRANT SELECT,INSERT ON TABLE public.audit_anchors TO dewpoint_engine;
 
 --
 -- Name: SEQUENCE audit_anchors_id_seq; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE public.audit_anchors_id_seq TO dewpoint_auditor;
+GRANT USAGE ON SEQUENCE public.audit_anchors_id_seq TO dewpoint_admin;
+GRANT USAGE ON SEQUENCE public.audit_anchors_id_seq TO dewpoint_engine;
 
 --
 -- Name: TABLE audit_log; Type: ACL; Schema: public; Owner: -
@@ -4412,7 +4365,7 @@ GRANT USAGE ON SEQUENCE public.audit_anchors_id_seq TO dewpoint_auditor;
 
 GRANT SELECT ON TABLE public.audit_log TO dewpoint_api;
 GRANT SELECT ON TABLE public.audit_log TO dewpoint_admin;
-GRANT SELECT ON TABLE public.audit_log TO dewpoint_auditor;
+GRANT SELECT ON TABLE public.audit_log TO dewpoint_engine;
 
 --
 -- Name: TABLE auth_throttle; Type: ACL; Schema: public; Owner: -
@@ -4426,16 +4379,14 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.auth_throttle TO dewpoint_admi
 --
 
 GRANT SELECT ON TABLE public.cel_profiles TO dewpoint_api;
-GRANT SELECT ON TABLE public.cel_profiles TO dewpoint_worker;
-GRANT SELECT ON TABLE public.cel_profiles TO dewpoint_dispatch;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.cel_profiles TO dewpoint_admin;
+GRANT SELECT ON TABLE public.cel_profiles TO dewpoint_engine;
 
 --
 -- Name: TABLE claim_grants; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.claim_grants TO dewpoint_worker;
-GRANT SELECT,DELETE ON TABLE public.claim_grants TO dewpoint_retention;
+GRANT SELECT,INSERT,DELETE ON TABLE public.claim_grants TO dewpoint_engine;
 
 --
 -- Name: TABLE connections; Type: ACL; Schema: public; Owner: -
@@ -4443,7 +4394,7 @@ GRANT SELECT,DELETE ON TABLE public.claim_grants TO dewpoint_retention;
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.connections TO dewpoint_api;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.connections TO dewpoint_admin;
-GRANT SELECT ON TABLE public.connections TO dewpoint_worker;
+GRANT SELECT ON TABLE public.connections TO dewpoint_engine;
 
 --
 -- Name: TABLE csv_mappings; Type: ACL; Schema: public; Owner: -
@@ -4463,8 +4414,8 @@ GRANT UPDATE(mapping) ON TABLE public.csv_mappings TO dewpoint_admin;
 --
 
 GRANT SELECT,INSERT ON TABLE public.csv_uploads TO dewpoint_api;
-GRANT SELECT,DELETE ON TABLE public.csv_uploads TO dewpoint_retention;
 GRANT SELECT ON TABLE public.csv_uploads TO dewpoint_admin;
+GRANT SELECT,DELETE ON TABLE public.csv_uploads TO dewpoint_engine;
 
 --
 -- Name: COLUMN csv_uploads.staged; Type: ACL; Schema: public; Owner: -
@@ -4490,48 +4441,44 @@ GRANT UPDATE(consumed_at) ON TABLE public.csv_uploads TO dewpoint_api;
 --
 
 GRANT SELECT ON TABLE public.current_build TO dewpoint_api;
-GRANT SELECT,INSERT,UPDATE ON TABLE public.current_build TO dewpoint_dispatch;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.current_build TO dewpoint_engine;
 
 --
 -- Name: TABLE data_keys; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT,INSERT,UPDATE ON TABLE public.data_keys TO dewpoint_api;
-GRANT SELECT,INSERT,UPDATE ON TABLE public.data_keys TO dewpoint_worker;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.data_keys TO dewpoint_admin;
-GRANT SELECT ON TABLE public.data_keys TO dewpoint_dispatch;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.data_keys TO dewpoint_engine;
 
 --
 -- Name: TABLE dispatcher_reports; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,UPDATE ON TABLE public.dispatcher_reports TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.dispatcher_reports TO dewpoint_admin;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.dispatcher_reports TO dewpoint_engine;
 
 --
 -- Name: TABLE draft_snapshots; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT,INSERT ON TABLE public.draft_snapshots TO dewpoint_api;
-GRANT SELECT ON TABLE public.draft_snapshots TO dewpoint_dispatch;
-GRANT SELECT ON TABLE public.draft_snapshots TO dewpoint_worker;
 GRANT SELECT ON TABLE public.draft_snapshots TO dewpoint_admin;
-GRANT SELECT,DELETE ON TABLE public.draft_snapshots TO dewpoint_retention;
+GRANT SELECT,DELETE ON TABLE public.draft_snapshots TO dewpoint_engine;
 
 --
 -- Name: TABLE egress_allowlist; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT ON TABLE public.egress_allowlist TO dewpoint_api;
-GRANT SELECT ON TABLE public.egress_allowlist TO dewpoint_worker;
 GRANT SELECT,INSERT,DELETE ON TABLE public.egress_allowlist TO dewpoint_admin;
+GRANT SELECT ON TABLE public.egress_allowlist TO dewpoint_engine;
 
 --
 -- Name: TABLE inbound_events; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT ON TABLE public.inbound_events TO dewpoint_dispatch;
-GRANT SELECT,DELETE ON TABLE public.inbound_events TO dewpoint_retention;
+GRANT SELECT,DELETE ON TABLE public.inbound_events TO dewpoint_engine;
 
 --
 -- Name: COLUMN inbound_events.id; Type: ACL; Schema: public; Owner: -
@@ -4581,36 +4528,36 @@ GRANT SELECT(size_bytes) ON TABLE public.inbound_events TO dewpoint_api;
 -- Name: COLUMN inbound_events.status; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(status) ON TABLE public.inbound_events TO dewpoint_dispatch;
 GRANT SELECT(status),UPDATE(status) ON TABLE public.inbound_events TO dewpoint_api;
+GRANT UPDATE(status) ON TABLE public.inbound_events TO dewpoint_engine;
 
 --
 -- Name: COLUMN inbound_events.reason; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(reason) ON TABLE public.inbound_events TO dewpoint_dispatch;
 GRANT SELECT(reason),UPDATE(reason) ON TABLE public.inbound_events TO dewpoint_api;
+GRANT UPDATE(reason) ON TABLE public.inbound_events TO dewpoint_engine;
 
 --
 -- Name: COLUMN inbound_events.attempts; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(attempts) ON TABLE public.inbound_events TO dewpoint_dispatch;
 GRANT SELECT(attempts) ON TABLE public.inbound_events TO dewpoint_api;
+GRANT UPDATE(attempts) ON TABLE public.inbound_events TO dewpoint_engine;
 
 --
 -- Name: COLUMN inbound_events.next_attempt_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(next_attempt_at) ON TABLE public.inbound_events TO dewpoint_dispatch;
 GRANT SELECT(next_attempt_at) ON TABLE public.inbound_events TO dewpoint_api;
+GRANT UPDATE(next_attempt_at) ON TABLE public.inbound_events TO dewpoint_engine;
 
 --
 -- Name: COLUMN inbound_events.request_count; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(request_count) ON TABLE public.inbound_events TO dewpoint_dispatch;
 GRANT SELECT(request_count) ON TABLE public.inbound_events TO dewpoint_api;
+GRANT UPDATE(request_count) ON TABLE public.inbound_events TO dewpoint_engine;
 
 --
 -- Name: COLUMN inbound_events.received_at; Type: ACL; Schema: public; Owner: -
@@ -4622,8 +4569,8 @@ GRANT SELECT(received_at) ON TABLE public.inbound_events TO dewpoint_api;
 -- Name: COLUMN inbound_events.ended_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(ended_at) ON TABLE public.inbound_events TO dewpoint_dispatch;
 GRANT SELECT(ended_at),UPDATE(ended_at) ON TABLE public.inbound_events TO dewpoint_api;
+GRANT UPDATE(ended_at) ON TABLE public.inbound_events TO dewpoint_engine;
 
 --
 -- Name: TABLE memberships; Type: ACL; Schema: public; Owner: -
@@ -4631,17 +4578,15 @@ GRANT SELECT(ended_at),UPDATE(ended_at) ON TABLE public.inbound_events TO dewpoi
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.memberships TO dewpoint_api;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.memberships TO dewpoint_admin;
-GRANT SELECT ON TABLE public.memberships TO dewpoint_worker;
-GRANT SELECT ON TABLE public.memberships TO dewpoint_dispatch;
+GRANT SELECT ON TABLE public.memberships TO dewpoint_engine;
 
 --
 -- Name: TABLE node_type_versions; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT ON TABLE public.node_type_versions TO dewpoint_api;
-GRANT SELECT ON TABLE public.node_type_versions TO dewpoint_worker;
-GRANT SELECT ON TABLE public.node_type_versions TO dewpoint_dispatch;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.node_type_versions TO dewpoint_admin;
+GRANT SELECT ON TABLE public.node_type_versions TO dewpoint_engine;
 
 --
 -- Name: TABLE platform_keys; Type: ACL; Schema: public; Owner: -
@@ -4655,73 +4600,70 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.platform_keys TO dewpoint_admi
 --
 
 GRANT SELECT ON TABLE public.platform_settings TO dewpoint_api;
-GRANT SELECT ON TABLE public.platform_settings TO dewpoint_dispatch;
-GRANT SELECT ON TABLE public.platform_settings TO dewpoint_worker;
 GRANT SELECT ON TABLE public.platform_settings TO dewpoint_admin;
-GRANT SELECT ON TABLE public.platform_settings TO dewpoint_retention;
+GRANT SELECT ON TABLE public.platform_settings TO dewpoint_engine;
 
 --
 -- Name: TABLE plugin_calls; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT,INSERT,DELETE ON TABLE public.plugin_calls TO dewpoint_api;
-GRANT SELECT ON TABLE public.plugin_calls TO dewpoint_worker;
 GRANT SELECT ON TABLE public.plugin_calls TO dewpoint_admin;
+GRANT SELECT ON TABLE public.plugin_calls TO dewpoint_engine;
 
 --
 -- Name: COLUMN plugin_calls.state; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(state) ON TABLE public.plugin_calls TO dewpoint_worker;
+GRANT UPDATE(state) ON TABLE public.plugin_calls TO dewpoint_engine;
 
 --
 -- Name: COLUMN plugin_calls.claim_token; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(claim_token) ON TABLE public.plugin_calls TO dewpoint_worker;
+GRANT UPDATE(claim_token) ON TABLE public.plugin_calls TO dewpoint_engine;
 
 --
 -- Name: COLUMN plugin_calls.lease_until; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(lease_until) ON TABLE public.plugin_calls TO dewpoint_worker;
+GRANT UPDATE(lease_until) ON TABLE public.plugin_calls TO dewpoint_engine;
 
 --
 -- Name: COLUMN plugin_calls.result_ct; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(result_ct) ON TABLE public.plugin_calls TO dewpoint_worker;
 GRANT UPDATE(result_ct) ON TABLE public.plugin_calls TO dewpoint_admin;
+GRANT UPDATE(result_ct) ON TABLE public.plugin_calls TO dewpoint_engine;
 
 --
 -- Name: COLUMN plugin_calls.error; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(error) ON TABLE public.plugin_calls TO dewpoint_worker;
+GRANT UPDATE(error) ON TABLE public.plugin_calls TO dewpoint_engine;
 
 --
 -- Name: TABLE plugin_manifests; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT ON TABLE public.plugin_manifests TO dewpoint_api;
-GRANT SELECT ON TABLE public.plugin_manifests TO dewpoint_worker;
-GRANT SELECT ON TABLE public.plugin_manifests TO dewpoint_dispatch;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.plugin_manifests TO dewpoint_admin;
+GRANT SELECT ON TABLE public.plugin_manifests TO dewpoint_engine;
 
 --
 -- Name: TABLE rate_buckets; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,UPDATE ON TABLE public.rate_buckets TO dewpoint_worker;
 GRANT SELECT ON TABLE public.rate_buckets TO dewpoint_api;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.rate_buckets TO dewpoint_engine;
 
 --
 -- Name: TABLE rate_scope_keys; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.rate_scope_keys TO dewpoint_worker;
 GRANT SELECT ON TABLE public.rate_scope_keys TO dewpoint_api;
 GRANT SELECT ON TABLE public.rate_scope_keys TO dewpoint_admin;
+GRANT SELECT,INSERT ON TABLE public.rate_scope_keys TO dewpoint_engine;
 
 --
 -- Name: COLUMN rate_scope_keys.sealed; Type: ACL; Schema: public; Owner: -
@@ -4740,38 +4682,35 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.recovery_codes TO dewpoint_adm
 -- Name: TABLE retention_sweep_tenants; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,UPDATE ON TABLE public.retention_sweep_tenants TO dewpoint_retention;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.retention_sweep_tenants TO dewpoint_engine;
 
 --
 -- Name: TABLE retention_sweeps; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.retention_sweeps TO dewpoint_retention;
-GRANT SELECT ON TABLE public.retention_sweeps TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.retention_sweeps TO dewpoint_admin;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.retention_sweeps TO dewpoint_engine;
 
 --
 -- Name: SEQUENCE retention_sweeps_id_seq; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE public.retention_sweeps_id_seq TO dewpoint_retention;
+GRANT USAGE ON SEQUENCE public.retention_sweeps_id_seq TO dewpoint_engine;
 
 --
 -- Name: TABLE run_duration_limits; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.run_duration_limits TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.run_duration_limits TO dewpoint_admin;
+GRANT SELECT,INSERT ON TABLE public.run_duration_limits TO dewpoint_engine;
 
 --
 -- Name: TABLE run_inputs; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.run_inputs TO dewpoint_dispatch;
-GRANT SELECT,INSERT ON TABLE public.run_inputs TO dewpoint_worker;
 GRANT SELECT,INSERT ON TABLE public.run_inputs TO dewpoint_api;
-GRANT SELECT,DELETE ON TABLE public.run_inputs TO dewpoint_retention;
 GRANT SELECT ON TABLE public.run_inputs TO dewpoint_admin;
+GRANT SELECT,INSERT,DELETE ON TABLE public.run_inputs TO dewpoint_engine;
 
 --
 -- Name: COLUMN run_inputs.ciphertext; Type: ACL; Schema: public; Owner: -
@@ -4784,9 +4723,8 @@ GRANT UPDATE(ciphertext) ON TABLE public.run_inputs TO dewpoint_admin;
 --
 
 GRANT SELECT,INSERT ON TABLE public.run_requests TO dewpoint_api;
-GRANT SELECT,INSERT,UPDATE ON TABLE public.run_requests TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.run_requests TO dewpoint_admin;
-GRANT SELECT,DELETE ON TABLE public.run_requests TO dewpoint_retention;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.run_requests TO dewpoint_engine;
 
 --
 -- Name: COLUMN run_requests.status; Type: ACL; Schema: public; Owner: -
@@ -4816,11 +4754,9 @@ GRANT UPDATE(cancel_requested_at) ON TABLE public.run_requests TO dewpoint_api;
 -- Name: TABLE run_secret_index; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,UPDATE ON TABLE public.run_secret_index TO dewpoint_dispatch;
-GRANT SELECT,INSERT,UPDATE ON TABLE public.run_secret_index TO dewpoint_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.run_secret_index TO dewpoint_api;
-GRANT SELECT,DELETE ON TABLE public.run_secret_index TO dewpoint_retention;
 GRANT SELECT ON TABLE public.run_secret_index TO dewpoint_admin;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.run_secret_index TO dewpoint_engine;
 
 --
 -- Name: COLUMN run_secret_index.ciphertext; Type: ACL; Schema: public; Owner: -
@@ -4833,178 +4769,173 @@ GRANT UPDATE(ciphertext) ON TABLE public.run_secret_index TO dewpoint_admin;
 --
 
 GRANT SELECT ON TABLE public.run_slots TO dewpoint_api;
-GRANT SELECT,INSERT,DELETE ON TABLE public.run_slots TO dewpoint_dispatch;
-GRANT SELECT,DELETE ON TABLE public.run_slots TO dewpoint_worker;
+GRANT SELECT,INSERT,DELETE ON TABLE public.run_slots TO dewpoint_engine;
 
 --
 -- Name: TABLE run_step_connections; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.run_step_connections TO dewpoint_worker;
 GRANT SELECT ON TABLE public.run_step_connections TO dewpoint_api;
+GRANT SELECT,INSERT ON TABLE public.run_step_connections TO dewpoint_engine;
 
 --
 -- Name: TABLE run_steps; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,UPDATE ON TABLE public.run_steps TO dewpoint_worker;
 GRANT SELECT ON TABLE public.run_steps TO dewpoint_api;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.run_steps TO dewpoint_engine;
 
 --
 -- Name: COLUMN run_steps.run_id; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT(run_id) ON TABLE public.run_steps TO dewpoint_dispatch;
+GRANT SELECT(run_id) ON TABLE public.run_steps TO dewpoint_engine;
 
 --
 -- Name: COLUMN run_steps.iteration_key; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT(iteration_key) ON TABLE public.run_steps TO dewpoint_dispatch;
+GRANT SELECT(iteration_key) ON TABLE public.run_steps TO dewpoint_engine;
 
 --
 -- Name: COLUMN run_steps.status; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT(status),UPDATE(status) ON TABLE public.run_steps TO dewpoint_dispatch;
+GRANT SELECT(status),UPDATE(status) ON TABLE public.run_steps TO dewpoint_engine;
 
 --
 -- Name: COLUMN run_steps.ended_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(ended_at) ON TABLE public.run_steps TO dewpoint_dispatch;
+GRANT UPDATE(ended_at) ON TABLE public.run_steps TO dewpoint_engine;
 
 --
 -- Name: COLUMN run_steps.error_code; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(error_code) ON TABLE public.run_steps TO dewpoint_dispatch;
+GRANT UPDATE(error_code) ON TABLE public.run_steps TO dewpoint_engine;
 
 --
 -- Name: COLUMN run_steps.error_message; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(error_message) ON TABLE public.run_steps TO dewpoint_dispatch;
+GRANT UPDATE(error_message) ON TABLE public.run_steps TO dewpoint_engine;
 
 --
 -- Name: TABLE runs; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,UPDATE ON TABLE public.runs TO dewpoint_dispatch;
-GRANT SELECT,INSERT,UPDATE ON TABLE public.runs TO dewpoint_worker;
 GRANT SELECT ON TABLE public.runs TO dewpoint_api;
 GRANT SELECT ON TABLE public.runs TO dewpoint_admin;
-GRANT SELECT,DELETE ON TABLE public.runs TO dewpoint_retention;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.runs TO dewpoint_engine;
 
 --
 -- Name: TABLE schedule_incarnations; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.schedule_incarnations TO dewpoint_api;
+GRANT SELECT,INSERT ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.misses; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(misses) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(misses) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.created_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(created_at) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(created_at) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.landed_generation; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(landed_generation) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(landed_generation) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.landed_row_generation; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(landed_row_generation) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(landed_row_generation) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.landed_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(landed_at) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(landed_at) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.landed_paused; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(landed_paused) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(landed_paused) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.unpause_sent_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(unpause_sent_at) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(unpause_sent_at) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.seen_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(seen_at) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(seen_at) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.checked_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(checked_at) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(checked_at) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.misses_checked_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(misses_checked_at) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(misses_checked_at) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.retired_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(retired_at) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(retired_at) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedule_incarnations.misses_tried_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(misses_tried_at) ON TABLE public.schedule_incarnations TO dewpoint_dispatch;
+GRANT UPDATE(misses_tried_at) ON TABLE public.schedule_incarnations TO dewpoint_engine;
 
 --
 -- Name: TABLE schedule_intervals; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.schedule_intervals TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.schedule_intervals TO dewpoint_api;
+GRANT SELECT,INSERT ON TABLE public.schedule_intervals TO dewpoint_engine;
 
 --
 -- Name: SEQUENCE schedule_intervals_id_seq; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE public.schedule_intervals_id_seq TO dewpoint_dispatch;
+GRANT USAGE ON SEQUENCE public.schedule_intervals_id_seq TO dewpoint_engine;
 
 --
 -- Name: TABLE schedule_inventory_cutover; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT ON TABLE public.schedule_inventory_cutover TO dewpoint_admin;
-GRANT SELECT ON TABLE public.schedule_inventory_cutover TO dewpoint_dispatch;
-GRANT SELECT ON TABLE public.schedule_inventory_cutover TO dewpoint_retention;
 GRANT SELECT ON TABLE public.schedule_inventory_cutover TO dewpoint_api;
+GRANT SELECT ON TABLE public.schedule_inventory_cutover TO dewpoint_engine;
 
 --
 -- Name: TABLE schedules; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT,INSERT ON TABLE public.schedules TO dewpoint_api;
-GRANT SELECT ON TABLE public.schedules TO dewpoint_dispatch;
-GRANT SELECT,DELETE ON TABLE public.schedules TO dewpoint_retention;
 GRANT SELECT ON TABLE public.schedules TO dewpoint_admin;
+GRANT SELECT,DELETE ON TABLE public.schedules TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedules.cron; Type: ACL; Schema: public; Owner: -
@@ -5066,31 +4997,31 @@ GRANT UPDATE(generation) ON TABLE public.schedules TO dewpoint_admin;
 -- Name: COLUMN schedules.synced_generation; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(synced_generation) ON TABLE public.schedules TO dewpoint_dispatch;
+GRANT UPDATE(synced_generation) ON TABLE public.schedules TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedules.misses; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(misses) ON TABLE public.schedules TO dewpoint_dispatch;
+GRANT UPDATE(misses) ON TABLE public.schedules TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedules.misses_checked_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(misses_checked_at) ON TABLE public.schedules TO dewpoint_dispatch;
+GRANT UPDATE(misses_checked_at) ON TABLE public.schedules TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedules.sync_error; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(sync_error) ON TABLE public.schedules TO dewpoint_dispatch;
+GRANT UPDATE(sync_error) ON TABLE public.schedules TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedules.sync_error_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(sync_error_at) ON TABLE public.schedules TO dewpoint_dispatch;
+GRANT UPDATE(sync_error_at) ON TABLE public.schedules TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedules.updated_at; Type: ACL; Schema: public; Owner: -
@@ -5108,19 +5039,19 @@ GRANT UPDATE(deleted_at) ON TABLE public.schedules TO dewpoint_api;
 -- Name: COLUMN schedules.action_key_version; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(action_key_version) ON TABLE public.schedules TO dewpoint_dispatch;
+GRANT UPDATE(action_key_version) ON TABLE public.schedules TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedules.creation_misses; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(creation_misses) ON TABLE public.schedules TO dewpoint_dispatch;
+GRANT UPDATE(creation_misses) ON TABLE public.schedules TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedules.sync_visited_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(sync_visited_at) ON TABLE public.schedules TO dewpoint_dispatch;
+GRANT UPDATE(sync_visited_at) ON TABLE public.schedules TO dewpoint_engine;
 
 --
 -- Name: COLUMN schedules.names; Type: ACL; Schema: public; Owner: -
@@ -5140,9 +5071,8 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.sessions TO dewpoint_admin;
 -- Name: TABLE step_outputs; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE public.step_outputs TO dewpoint_worker;
-GRANT SELECT,DELETE ON TABLE public.step_outputs TO dewpoint_retention;
 GRANT SELECT ON TABLE public.step_outputs TO dewpoint_admin;
+GRANT SELECT,INSERT,DELETE ON TABLE public.step_outputs TO dewpoint_engine;
 
 --
 -- Name: COLUMN step_outputs.ciphertext; Type: ACL; Schema: public; Owner: -
@@ -5155,55 +5085,51 @@ GRANT UPDATE(ciphertext) ON TABLE public.step_outputs TO dewpoint_admin;
 --
 
 GRANT SELECT,INSERT ON TABLE public.tenant_event_counters TO dewpoint_api;
-GRANT SELECT ON TABLE public.tenant_event_counters TO dewpoint_dispatch;
+GRANT SELECT ON TABLE public.tenant_event_counters TO dewpoint_engine;
 
 --
 -- Name: COLUMN tenant_event_counters.tenant_id; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT(tenant_id) ON TABLE public.tenant_event_counters TO dewpoint_retention;
+GRANT SELECT(tenant_id) ON TABLE public.tenant_event_counters TO dewpoint_engine;
 
 --
 -- Name: COLUMN tenant_event_counters.pending_events; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(pending_events) ON TABLE public.tenant_event_counters TO dewpoint_dispatch;
 GRANT UPDATE(pending_events) ON TABLE public.tenant_event_counters TO dewpoint_api;
-GRANT SELECT(pending_events),UPDATE(pending_events) ON TABLE public.tenant_event_counters TO dewpoint_retention;
+GRANT SELECT(pending_events),UPDATE(pending_events) ON TABLE public.tenant_event_counters TO dewpoint_engine;
 
 --
 -- Name: COLUMN tenant_event_counters.pending_bytes; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(pending_bytes) ON TABLE public.tenant_event_counters TO dewpoint_dispatch;
 GRANT UPDATE(pending_bytes) ON TABLE public.tenant_event_counters TO dewpoint_api;
-GRANT SELECT(pending_bytes),UPDATE(pending_bytes) ON TABLE public.tenant_event_counters TO dewpoint_retention;
+GRANT SELECT(pending_bytes),UPDATE(pending_bytes) ON TABLE public.tenant_event_counters TO dewpoint_engine;
 
 --
 -- Name: COLUMN tenant_event_counters.retained_events; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(retained_events) ON TABLE public.tenant_event_counters TO dewpoint_dispatch;
-GRANT SELECT(retained_events),UPDATE(retained_events) ON TABLE public.tenant_event_counters TO dewpoint_retention;
+GRANT SELECT(retained_events),UPDATE(retained_events) ON TABLE public.tenant_event_counters TO dewpoint_engine;
 
 --
 -- Name: COLUMN tenant_event_counters.retained_bytes; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(retained_bytes) ON TABLE public.tenant_event_counters TO dewpoint_dispatch;
-GRANT SELECT(retained_bytes),UPDATE(retained_bytes) ON TABLE public.tenant_event_counters TO dewpoint_retention;
+GRANT SELECT(retained_bytes),UPDATE(retained_bytes) ON TABLE public.tenant_event_counters TO dewpoint_engine;
 
 --
 -- Name: COLUMN tenant_event_counters.recounted_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(recounted_at) ON TABLE public.tenant_event_counters TO dewpoint_dispatch;
+GRANT UPDATE(recounted_at) ON TABLE public.tenant_event_counters TO dewpoint_engine;
 
 --
 -- Name: COLUMN tenant_event_counters.recount_tried_at; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(recount_tried_at) ON TABLE public.tenant_event_counters TO dewpoint_dispatch;
+GRANT UPDATE(recount_tried_at) ON TABLE public.tenant_event_counters TO dewpoint_engine;
 
 --
 -- Name: TABLE tenant_event_keys; Type: ACL; Schema: public; Owner: -
@@ -5211,7 +5137,7 @@ GRANT UPDATE(recount_tried_at) ON TABLE public.tenant_event_counters TO dewpoint
 
 GRANT INSERT ON TABLE public.tenant_event_keys TO dewpoint_api;
 GRANT SELECT,INSERT,DELETE ON TABLE public.tenant_event_keys TO dewpoint_admin;
-GRANT SELECT ON TABLE public.tenant_event_keys TO dewpoint_dispatch;
+GRANT SELECT ON TABLE public.tenant_event_keys TO dewpoint_engine;
 
 --
 -- Name: COLUMN tenant_event_keys.tenant_id; Type: ACL; Schema: public; Owner: -
@@ -5248,8 +5174,7 @@ GRANT SELECT(created_at) ON TABLE public.tenant_event_keys TO dewpoint_api;
 --
 
 GRANT SELECT,INSERT ON TABLE public.tenant_retention TO dewpoint_api;
-GRANT SELECT ON TABLE public.tenant_retention TO dewpoint_dispatch;
-GRANT SELECT ON TABLE public.tenant_retention TO dewpoint_retention;
+GRANT SELECT ON TABLE public.tenant_retention TO dewpoint_engine;
 
 --
 -- Name: COLUMN tenant_retention.runs_days; Type: ACL; Schema: public; Owner: -
@@ -5274,7 +5199,7 @@ GRANT UPDATE(updated_at) ON TABLE public.tenant_retention TO dewpoint_api;
 --
 
 GRANT SELECT ON TABLE public.tenant_run_limits TO dewpoint_api;
-GRANT SELECT,INSERT,UPDATE ON TABLE public.tenant_run_limits TO dewpoint_dispatch;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.tenant_run_limits TO dewpoint_engine;
 
 --
 -- Name: TABLE tenants; Type: ACL; Schema: public; Owner: -
@@ -5282,14 +5207,13 @@ GRANT SELECT,INSERT,UPDATE ON TABLE public.tenant_run_limits TO dewpoint_dispatc
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.tenants TO dewpoint_api;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.tenants TO dewpoint_admin;
-GRANT SELECT ON TABLE public.tenants TO dewpoint_worker;
-GRANT SELECT ON TABLE public.tenants TO dewpoint_dispatch;
+GRANT SELECT ON TABLE public.tenants TO dewpoint_engine;
 
 --
 -- Name: COLUMN tenants.id; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT(id) ON TABLE public.tenants TO dewpoint_retention;
+GRANT SELECT(id) ON TABLE public.tenants TO dewpoint_engine;
 
 --
 -- Name: TABLE tick_cutover; Type: ACL; Schema: public; Owner: -
@@ -5302,7 +5226,7 @@ GRANT SELECT,INSERT ON TABLE public.tick_cutover TO dewpoint_admin;
 --
 
 GRANT SELECT,INSERT,DELETE ON TABLE public.trigger_bindings TO dewpoint_api;
-GRANT SELECT ON TABLE public.trigger_bindings TO dewpoint_dispatch;
+GRANT SELECT ON TABLE public.trigger_bindings TO dewpoint_engine;
 
 --
 -- Name: COLUMN trigger_bindings.filter; Type: ACL; Schema: public; Owner: -
@@ -5349,20 +5273,20 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.webauthn_credentials TO dewpoi
 --
 
 GRANT SELECT,INSERT ON TABLE public.webhook_endpoints TO dewpoint_api;
-GRANT SELECT ON TABLE public.webhook_endpoints TO dewpoint_dispatch;
+GRANT SELECT ON TABLE public.webhook_endpoints TO dewpoint_engine;
 
 --
 -- Name: COLUMN webhook_endpoints.id; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT(id) ON TABLE public.webhook_endpoints TO dewpoint_retention;
 GRANT SELECT(id) ON TABLE public.webhook_endpoints TO dewpoint_admin;
+GRANT SELECT(id) ON TABLE public.webhook_endpoints TO dewpoint_engine;
 
 --
 -- Name: COLUMN webhook_endpoints.tenant_id; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT(tenant_id) ON TABLE public.webhook_endpoints TO dewpoint_retention;
+GRANT SELECT(tenant_id) ON TABLE public.webhook_endpoints TO dewpoint_engine;
 
 --
 -- Name: COLUMN webhook_endpoints.name; Type: ACL; Schema: public; Owner: -
@@ -5435,31 +5359,27 @@ GRANT UPDATE(byte_burst) ON TABLE public.webhook_endpoints TO dewpoint_api;
 -- Name: COLUMN webhook_endpoints.pending_events; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(pending_events) ON TABLE public.webhook_endpoints TO dewpoint_dispatch;
 GRANT UPDATE(pending_events) ON TABLE public.webhook_endpoints TO dewpoint_api;
-GRANT SELECT(pending_events),UPDATE(pending_events) ON TABLE public.webhook_endpoints TO dewpoint_retention;
+GRANT SELECT(pending_events),UPDATE(pending_events) ON TABLE public.webhook_endpoints TO dewpoint_engine;
 
 --
 -- Name: COLUMN webhook_endpoints.pending_bytes; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(pending_bytes) ON TABLE public.webhook_endpoints TO dewpoint_dispatch;
 GRANT UPDATE(pending_bytes) ON TABLE public.webhook_endpoints TO dewpoint_api;
-GRANT SELECT(pending_bytes),UPDATE(pending_bytes) ON TABLE public.webhook_endpoints TO dewpoint_retention;
+GRANT SELECT(pending_bytes),UPDATE(pending_bytes) ON TABLE public.webhook_endpoints TO dewpoint_engine;
 
 --
 -- Name: COLUMN webhook_endpoints.retained_events; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(retained_events) ON TABLE public.webhook_endpoints TO dewpoint_dispatch;
-GRANT SELECT(retained_events),UPDATE(retained_events) ON TABLE public.webhook_endpoints TO dewpoint_retention;
+GRANT SELECT(retained_events),UPDATE(retained_events) ON TABLE public.webhook_endpoints TO dewpoint_engine;
 
 --
 -- Name: COLUMN webhook_endpoints.retained_bytes; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT UPDATE(retained_bytes) ON TABLE public.webhook_endpoints TO dewpoint_dispatch;
-GRANT SELECT(retained_bytes),UPDATE(retained_bytes) ON TABLE public.webhook_endpoints TO dewpoint_retention;
+GRANT SELECT(retained_bytes),UPDATE(retained_bytes) ON TABLE public.webhook_endpoints TO dewpoint_engine;
 
 --
 -- Name: COLUMN webhook_endpoints.updated_at; Type: ACL; Schema: public; Owner: -
@@ -5471,58 +5391,54 @@ GRANT UPDATE(updated_at) ON TABLE public.webhook_endpoints TO dewpoint_api;
 -- Name: TABLE work_failures; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.work_failures TO dewpoint_dispatch;
-GRANT DELETE ON TABLE public.work_failures TO dewpoint_retention;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.work_failures TO dewpoint_engine;
 
 --
 -- Name: COLUMN work_failures.tenant_id; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT(tenant_id) ON TABLE public.work_failures TO dewpoint_retention;
+GRANT SELECT(tenant_id) ON TABLE public.work_failures TO dewpoint_engine;
 
 --
 -- Name: COLUMN work_failures.kind; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT(kind) ON TABLE public.work_failures TO dewpoint_retention;
+GRANT SELECT(kind) ON TABLE public.work_failures TO dewpoint_engine;
 
 --
 -- Name: COLUMN work_failures.item_id; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT(item_id) ON TABLE public.work_failures TO dewpoint_retention;
+GRANT SELECT(item_id) ON TABLE public.work_failures TO dewpoint_engine;
 
 --
 -- Name: TABLE worker_instances; Type: ACL; Schema: public; Owner: -
 --
 
-GRANT SELECT,INSERT,UPDATE ON TABLE public.worker_instances TO dewpoint_worker;
-GRANT SELECT ON TABLE public.worker_instances TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.worker_instances TO dewpoint_admin;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.worker_instances TO dewpoint_engine;
 
 --
 -- Name: TABLE workflow_versions; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT,INSERT ON TABLE public.workflow_versions TO dewpoint_api;
-GRANT SELECT ON TABLE public.workflow_versions TO dewpoint_worker;
-GRANT SELECT ON TABLE public.workflow_versions TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.workflow_versions TO dewpoint_admin;
+GRANT SELECT ON TABLE public.workflow_versions TO dewpoint_engine;
 
 --
 -- Name: TABLE workflows; Type: ACL; Schema: public; Owner: -
 --
 
 GRANT SELECT,INSERT,UPDATE ON TABLE public.workflows TO dewpoint_api;
-GRANT SELECT ON TABLE public.workflows TO dewpoint_worker;
-GRANT SELECT ON TABLE public.workflows TO dewpoint_dispatch;
 GRANT SELECT ON TABLE public.workflows TO dewpoint_admin;
+GRANT SELECT ON TABLE public.workflows TO dewpoint_engine;
 
 --
 -- Name: DEFAULT PRIVILEGES FOR FUNCTIONS; Type: DEFAULT ACL; Schema: -; Owner: -
 --
 
-ALTER DEFAULT PRIVILEGES FOR ROLE test REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 
 --
 -- The rows a new database starts with
