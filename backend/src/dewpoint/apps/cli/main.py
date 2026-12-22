@@ -44,6 +44,7 @@ from dewpoint.core.auth.users import (
     PasswordPolicyError,
     create_user,
     get_user_by_email,
+    locked_user,
     set_password,
 )
 from dewpoint.core.config import Settings, get_settings
@@ -184,10 +185,10 @@ async def _reset_password(email: str, password: str) -> bool:
     engine = make_engine(get_settings().database_url)
     try:
         async with make_sessionmaker(engine)() as s, s.begin():
-            user = await get_user_by_email(s, email)
+            found = await get_user_by_email(s, email)
+            user = await locked_user(s, found.id) if found else None  # a sign-in or another change waits for this
             if user is None:
                 return False
-            await s.refresh(user, with_for_update=True)  # locked: no other change to the account runs beside this
             await set_password(s, user, password)
             await audit_log.record(s, tenant_id=None, actor_id=None, action="user.password_set", target_type="user",
                                    target_id=str(user.id), details={"by": "cli"})  # fmt: skip

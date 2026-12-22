@@ -10,7 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dewpoint.apps.api.responses import UserOut
 from dewpoint.core.audit.service import record
-from dewpoint.core.auth.users import Email, EmailTakenError, PasswordPolicyError, create_user, set_password
+from dewpoint.core.auth.users import (
+    Email,
+    EmailTakenError,
+    PasswordPolicyError,
+    create_user,
+    locked_user,
+    set_password,
+)
 from dewpoint.core.config import Settings
 from dewpoint.core.http import (
     active_session,
@@ -82,7 +89,7 @@ async def set_user_password(
     ensure_fresh_reauth(sess, settings)
     if user_id == admin.id:
         raise HTTPException(409, detail={"error": "own_password"})
-    user = await db.get(User, user_id, with_for_update=True)
+    user = await locked_user(db, user_id)
     if user is None:
         raise HTTPException(404, detail={"error": "not_found"})
     try:
