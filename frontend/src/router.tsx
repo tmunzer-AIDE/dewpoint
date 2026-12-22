@@ -10,6 +10,7 @@ import { LazyEditor } from "./routes/editor/LazyEditor";
 import { EnrollPage } from "./routes/Enroll";
 import { LoginPage } from "./routes/Login";
 import { MembersPage } from "./routes/Members";
+import { NotFound, ScreenError } from "./routes/Problems";
 import { MfaPage } from "./routes/Mfa";
 import { LazyRunPage, LazyRunsPage } from "./routes/runs/LazyRuns";
 import { SecurityPage } from "./routes/Security";
@@ -100,7 +101,9 @@ function WebhookEndpoints() {
   return <WebhookEndpointsPage key={tenantId} tenantId={tenantId} />;
 }
 
-const rootRoute = createRootRoute({ component: Outlet });
+// A screen that throws while it's drawn, and an address that names none, are said in the page's place: never a blank
+// page. On the root, so every router made from these routes (the app's, a test's) has both.
+const rootRoute = createRootRoute({ component: Outlet, errorComponent: ScreenError, notFoundComponent: NotFound });
 const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: "/login", component: Login });
 const mfaRoute = createRoute({ getParentRoute: () => rootRoute, path: "/mfa", component: MfaPage });
 const enrollRoute = createRoute({ getParentRoute: () => rootRoute, path: "/enroll", component: EnrollPage });
