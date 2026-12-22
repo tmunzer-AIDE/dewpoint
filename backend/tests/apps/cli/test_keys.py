@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 from dewpoint.apps.cli.main import app
 from dewpoint.core.config import get_settings
 from dewpoint.core.db import make_engine, make_sessionmaker
-from dewpoint.core.platform.service import DEVELOPMENT, record_environment
+from dewpoint.core.platform.service import record_namespace
 from tests.conftest import _url_for
 
 OLD, NEW = base64.b64encode(os.urandom(32)).decode(), base64.b64encode(os.urandom(32)).decode()
@@ -21,7 +21,7 @@ def _env(monkeypatch, pg_url: str, **kek: str) -> None:
     for k, v in {
         "DEWPOINT_DATABASE_URL": pg_url,
         "DEWPOINT_PUBLIC_ORIGIN": "https://dewpoint.test",
-        "DEWPOINT_TEMPORAL_INSECURE_DEV": "true",
+        "DEWPOINT_TEMPORAL_PLAINTEXT": "true",
         **kek,
     }.items():  # §10.4: a development deployment
         monkeypatch.setenv(k, v)
@@ -53,7 +53,7 @@ def _recorded(pg_url: str, namespace: str = "default") -> None:
     async def _record() -> None:
         engine = make_engine(pg_url)
         async with make_sessionmaker(engine)() as s, s.begin():
-            await record_environment(s, environment=DEVELOPMENT, namespace=namespace)
+            await record_namespace(s, namespace=namespace)
         await engine.dispose()
 
     asyncio.run(_record())
@@ -234,12 +234,10 @@ def test_retire_lists_its_checks_and_retires_only_with_confirm(pg_url, monkeypat
 
     from dewpoint.apps.cli import main as cli
 
-    async def one_day(settings: object, environment: str) -> timedelta:
+    async def one_day(settings: object) -> timedelta:
         return timedelta(days=1)
 
-    async def proven(
-        settings: object, environment: str, s: object, tenant: object, version: int, **_: object
-    ) -> object:
+    async def proven(settings: object, s: object, tenant: object, version: int, **_: object) -> object:
         from dewpoint.core.crypto.retire import RunProof
 
         return RunProof()  # Temporal shows none of its run executions (here, a stand-in)
@@ -268,7 +266,7 @@ def test_retire_lists_its_checks_and_retires_only_with_confirm(pg_url, monkeypat
     dry = r.invoke(app, ["keys", "retire", "--tenant", t, "--version", "1"])
     assert dry.exit_code == 0 and "payload_floor: yes" in dry.output and "not retired" in dry.output, dry.output
 
-    async def unknown(settings: object, environment: str, s: object, tenant: object, version: int, **_: object) -> None:
+    async def unknown(settings: object, s: object, tenant: object, version: int, **_: object) -> None:
         return None
 
     monkeypatch.setattr(cli, "_run_histories", unknown)  # Temporal can't be asked: never assumed gone
@@ -293,7 +291,7 @@ def test_the_tick_cutover_is_recorded_once_and_never_while_an_old_dispatcher_pol
 
     pollers: list[str] = ["4242@an-old-dispatcher"]
 
-    async def admission_pollers(settings: object, environment: str) -> list[str]:
+    async def admission_pollers(settings: object) -> list[str]:
         return pollers
 
     monkeypatch.setattr(cli, "_admission_pollers", admission_pollers)
@@ -388,7 +386,7 @@ def test_a_retire_dry_run_changes_nothing(pg_url, monkeypatch) -> None:
     from dewpoint.apps.cli import main as cli
     from dewpoint.apps.dispatcher import evidence
 
-    async def one_day(settings: object, environment: str) -> timedelta:
+    async def one_day(settings: object) -> timedelta:
         return timedelta(days=1)
 
     async def connected(*args: object, **kwargs: object) -> object:

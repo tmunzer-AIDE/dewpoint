@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""How every process connects to Temporal (engine 2b spec §10.4; 2b-4b M4, the owner's rulings on its design).
+"""How every process connects to Temporal.
 
-Verified TLS always: the server's certificate is checked against `DEWPOINT_TEMPORAL_TLS_CA`, or the system roots when
-it's unset. The client is authenticated by exactly one of mTLS (`DEWPOINT_TEMPORAL_TLS_CERT` and `…_KEY`; production's
-mode) or a JWT bearer token read from `DEWPOINT_TEMPORAL_BEARER_TOKEN_FILE`, validated by the server's claim mapper (not
-a Temporal Cloud API key). Plaintext only with `DEWPOINT_TEMPORAL_INSECURE_DEV`, in a deployment recorded as
-development, and warned about. Anything else is refused before a connection is tried; a refusal names the setting,
-never its value."""
+With TLS, the server's certificate is checked against `DEWPOINT_TEMPORAL_TLS_CA`, or the system roots when it's unset,
+and the client is authenticated by exactly one of mTLS (`DEWPOINT_TEMPORAL_TLS_CERT` and `…_KEY`) or a JWT bearer token
+read from `DEWPOINT_TEMPORAL_BEARER_TOKEN_FILE`, validated by the server's claim mapper (not a Temporal Cloud API key).
+`DEWPOINT_TEMPORAL_PLAINTEXT` connects without TLS or authentication, for a Temporal on a private network (Compose's),
+and is warned about. Any other combination is refused before a connection is tried; a refusal names the setting, never
+its value."""
 
 import asyncio
 from pathlib import Path
@@ -21,7 +21,6 @@ from dewpoint.core.temporal_settings import TLS_SETTINGS as TLS_SETTINGS
 from dewpoint.core.temporal_settings import TemporalConnection as TemporalConnection
 
 log = structlog.get_logger("dewpoint.temporal")
-DEVELOPMENT = "development"
 TOKEN_REFRESH_S = 60.0  # a long-running process rereads its token file this often
 
 
@@ -47,17 +46,13 @@ def _token(path: str) -> str:
     return token
 
 
-def options(settings: TemporalConnection, recorded_environment: str) -> dict[str, Any]:
-    """`Client.connect`'s `tls` (and `api_key`) for these settings, in a deployment recorded as `recorded_environment`.
-    Raises TemporalConfigError when they're refused."""
-    if settings.temporal_insecure_dev:
-        if recorded_environment != DEVELOPMENT:
-            raise TemporalConfigError(f"{_setting('temporal_insecure_dev')} is for a deployment recorded as "
-                                      "development only.")  # fmt: skip
+def options(settings: TemporalConnection) -> dict[str, Any]:
+    """`Client.connect`'s `tls` (and `api_key`) for these settings. Raises TemporalConfigError when they're refused."""
+    if settings.temporal_plaintext:
         if any(getattr(settings, name) is not None for name in TLS_SETTINGS):
-            raise TemporalConfigError(f"{_setting('temporal_insecure_dev')} can't be combined with TLS settings or a "
+            raise TemporalConfigError(f"{_setting('temporal_plaintext')} can't be combined with TLS settings or a "
                                       "bearer token.")  # fmt: skip
-        log.warning("temporal_insecure_dev")
+        log.warning("temporal_plaintext")
         return {"tls": False}
     mtls = settings.temporal_tls_cert is not None, settings.temporal_tls_key is not None
     bearer = settings.temporal_bearer_token_file is not None
@@ -77,10 +72,10 @@ def options(settings: TemporalConnection, recorded_environment: str) -> dict[str
     return {"tls": tls}
 
 
-async def connect(settings: Any, recorded_environment: str, **kwargs: Any) -> Client:
+async def connect(settings: Any, **kwargs: Any) -> Client:
     """A client for this process's `temporal_address` and `temporal_namespace`, with its §10.4 security; `kwargs` are
     `Client.connect`'s others (a data converter, an identity, a retry policy)."""
-    found = options(settings, recorded_environment)
+    found = options(settings)
     return await Client.connect(settings.temporal_address, namespace=settings.temporal_namespace, **found, **kwargs)
 
 

@@ -6,10 +6,8 @@ A sender posts a webhook to `/hooks/<endpoint id>`. `dewpoint ingress` authentic
 records each, sealed to its tenant; the dispatcher matches each event to the endpoint's bindings and admits one run
 request per matching workflow; the run starts as any other does ([runs](runs.md)).
 
-> **A development-only prototype.** Until engine sub-project 2b-4 lifts it (after retention, key rotation and
-> erasure), `dewpoint ingress` refuses to start unless the deployment's recorded environment is `development`, and its
-> database function records nothing otherwise. Nothing here is for production data. Its keys rotate as
-> [key rotation](key-rotation.md) says.
+`dewpoint ingress` refuses to start before the deployment is recorded (`dewpoint platform init-environment`). Its keys
+rotate as [key rotation](key-rotation.md) says.
 
 ## Running it
 
@@ -32,7 +30,7 @@ hardening, no more: the API still makes keypairs, and its process holds the tena
 In Docker Compose it runs only with the `ingress` profile and the development override:
 
 ```
-COMPOSE_PROFILES=ingress docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait
+COMPOSE_PROFILES=ingress docker compose up -d --build --wait
 ```
 
 `web` (nginx) proxies `/hooks/` to it on a network of their own, `hooks` (`DEWPOINT_HOOKS_SUBNET`, by default
@@ -122,7 +120,7 @@ stored: only keyed digests of them.
 | 429 `quota_exceeded`, `Retry-After: 30` | the endpoint's or the tenant's pending backlog is full |
 | 429 `backlog_full`, `Retry-After` | the deployment's outstanding work is at its limit, or the tenant at its share of it ([below](#the-ingress-capacity)); 1 to 60 s, or 30 s while the capacity is unset |
 | 429 `retained_full`, no `Retry-After` | the stored events are at their cap, until retention deletes ended events past the tenant's cutoff ([retention](retention.md)) |
-| 503 | too many requests in flight (`busy`, `Retry-After`), outside a development deployment, the database unavailable, or the tenant without an inbound key |
+| 503 | too many requests in flight (`busy`, `Retry-After`), the deployment not recorded yet, the database unavailable, or the tenant without an inbound key |
 | 503 `key_retired`, `Retry-After: 1` | the tenant's inbound keypair the delivery was sealed to was retired before it was recorded ([key rotation](key-rotation.md)); nothing is stored, and a retry is sealed to the newest |
 
 A refused attempt pays its rate budget as an accepted one does.
@@ -148,8 +146,7 @@ refuses is a `refused` request.
 
 ## What becomes of an event
 
-The dispatcher matches events only while the production gate is on (always, in development), every tenant's oldest
-first. An event is then:
+The dispatcher matches events every tenant's oldest first. An event is then:
 
 - **`matched`**, with the number of requests it admitted, or **`unmatched`** when no binding's filter held. Its
   requests take the credit it was accepted with ([below](#the-ingress-capacity)); bindings enabled since need the

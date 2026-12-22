@@ -15,7 +15,6 @@ import hashlib
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 import asyncpg
@@ -27,7 +26,6 @@ from dewpoint.apps.cli.main import app
 from dewpoint.core.audit.administration import AdministrationSink
 from dewpoint.core.auth.users import create_user
 from dewpoint.core.db import make_engine, make_sessionmaker
-from tests.apps.cli.test_audit_cli import _env
 from tests.core.audit.fake_s3 import FakeS3
 from tests.support.recovery import PREFIX
 
@@ -322,19 +320,3 @@ def test_the_sink_takes_an_empty_endpoint_or_region_as_unset() -> None:
                                audit_s3_region="")  # fmt: skip
     sink = recovery.administration_sink(settings)  # type: ignore[arg-type]
     assert sink is not None and (sink.bucket, sink.prefix) == ("audit-anchors", "dewpoint/database-administration/")
-
-
-def test_the_administrators_commands_refuse_in_production_without_the_administration_sink(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("DEWPOINT_AUDIT_S3_BUCKET", raising=False)
-    _env(monkeypatch, "postgresql+asyncpg://unused@db.example/dewpoint", DEWPOINT_ENVIRONMENT="production")
-    ca = tmp_path / "ca.pem"
-    ca.write_text("unused: refused before")
-    verifier = tmp_path / "verifier"
-    verifier.write_text(recovery.scram_verifier(PASSWORD))
-    dsn = f"postgresql://postgres@db.example/dewpoint?sslmode=verify-full&sslrootcert={ca}"
-    for args in (["add", "rcv_alice", "--user", str(uuid.uuid4()), "--verifier-file", str(verifier)],
-                 ["rotate", "rcv_alice", "--verifier-file", str(verifier)], ["revoke", "rcv_alice"]):  # fmt: skip
-        result = CliRunner().invoke(app, ["recovery", "operator", *args, "--dsn", dsn], input="pw\n")
-        assert result.exit_code == 2 and "administration" in result.output, (args, result.output)

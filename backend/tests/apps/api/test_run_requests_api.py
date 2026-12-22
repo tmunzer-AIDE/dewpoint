@@ -117,17 +117,6 @@ async def test_a_body_with_unknown_fields_is_refused(keyed_app, ready, owner_ses
         assert (answer.status_code, answer.json()["error"]) == (422, "invalid")
 
 
-async def test_production_runs_off_answers_503(keyed_app, ready, owner_sessionmaker, api_settings) -> None:
-    ctx, wf = ready
-    async with owner_sessionmaker() as s, s.begin():
-        await s.execute(text("alter table platform_settings disable trigger user"))
-        await s.execute(text("update platform_settings set environment = 'production', production_runs = false"))
-        await s.execute(text("alter table platform_settings enable trigger user"))
-    client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx)
-    answer = await client.post(runs_url(ctx, wf), json=BODY, headers={"Idempotency-Key": "k1"})
-    assert (answer.status_code, answer.json()["error"]) == (503, "production_runs_disabled")
-
-
 async def test_a_disabled_workflow_answers_409_with_its_reason(
     keyed_app, ready, owner_sessionmaker, api_sessionmaker, api_settings
 ) -> None:

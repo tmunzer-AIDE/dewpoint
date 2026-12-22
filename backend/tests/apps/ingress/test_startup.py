@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Ingress stays a gated prototype until 2b-4 (the owner's rulings 8 and 13): it starts only when the recorded
-environment is `development`, read through `ingress_environment()`, its only way to read it."""
+"""Ingress starts only once the deployment is recorded, which it reads through `ingress_environment()`."""
 
 import base64
 
 import pytest
 
 from dewpoint.apps.ingress.main import IngressRefusedError, create_app
-from dewpoint.core.platform.service import DEVELOPMENT, PRODUCTION, record_environment
+from dewpoint.core.platform.service import record_namespace
 from tests.apps.ingress.support import bearer, bearer_endpoint, client, settings
 from tests.core.ingress.support import events_of
 
@@ -21,25 +20,18 @@ async def _starts(pg_url: str) -> None:
         await app.state.engine.dispose()
 
 
-async def test_without_a_recorded_environment_ingress_refuses_to_start(pg_url, _test_users) -> None:
-    with pytest.raises(IngressRefusedError, match=r"development deployment .*\(recorded: none\)"):
+async def test_before_the_deployment_is_recorded_ingress_refuses_to_start(pg_url, _test_users) -> None:
+    with pytest.raises(IngressRefusedError, match="isn't recorded"):
         await _starts(pg_url)
 
 
-async def test_in_production_ingress_refuses_to_start(pg_url, _test_users, owner_sessionmaker) -> None:
+async def test_once_recorded_ingress_starts(pg_url, _test_users, owner_sessionmaker) -> None:
     async with owner_sessionmaker() as s, s.begin():
-        await record_environment(s, environment=PRODUCTION, namespace="default")
-    with pytest.raises(IngressRefusedError, match=r"\(recorded: production\)"):
-        await _starts(pg_url)
-
-
-async def test_in_development_ingress_starts(pg_url, _test_users, owner_sessionmaker) -> None:
-    async with owner_sessionmaker() as s, s.begin():
-        await record_environment(s, environment=DEVELOPMENT, namespace="default")
+        await record_namespace(s, namespace="default")
     await _starts(pg_url)
 
 
-async def test_an_attempt_outside_development_is_503_and_records_nothing(
+async def test_an_attempt_before_the_deployment_is_recorded_is_503_and_records_nothing(
     pg_url, _test_users, owner_sessionmaker
 ) -> None:
     _, endpoint_id = await bearer_endpoint(owner_sessionmaker)

@@ -65,7 +65,7 @@ from dewpoint.apps.dispatcher.main import RETRY
 from dewpoint.core import temporal_connect
 from dewpoint.core.config import Settings
 from dewpoint.core.db import make_engine, make_sessionmaker
-from dewpoint.core.platform.service import DEVELOPMENT, record_environment
+from dewpoint.core.platform.service import DEVELOPMENT, record_namespace
 from dewpoint.engine.runtime.activities import ENGINE_QUEUE
 from dewpoint.engine.runtime.ids import run_workflow_id
 from tests.apps.dispatcher.support import BUILD, workers
@@ -156,7 +156,7 @@ async def _deployment(db: Database) -> None:
     owner, admin = make_engine(db.url()), make_engine(db.url("t_dewpoint_admin"))
     try:
         async with make_sessionmaker(owner)() as s, s.begin():
-            await record_environment(s, environment=DEVELOPMENT, namespace=NAMESPACE)
+            await record_namespace(s, namespace=NAMESPACE)
         await sync_test_plugins(make_sessionmaker(admin))
     finally:
         await owner.dispose()
@@ -249,7 +249,7 @@ async def stack(server: Server, db: Database) -> AsyncIterator[Stack]:  # noqa: 
             database_url=db.url("t_dewpoint_dispatch"), kek_b64=base64.b64encode(b"k" * 32).decode(),
             public_origin="https://testserver", rp_id="testserver", temporal_address=server.grpc,
             temporal_namespace=NAMESPACE, temporal_tls_ca=str(server.run.root / "pki" / "ca.pem"),
-            temporal_tls_server_name=environment.SERVER_NAME, temporal_insecure_dev=False,
+            temporal_tls_server_name=environment.SERVER_NAME, temporal_plaintext=False,
             temporal_bearer_token_file=str(server.token_file("dewpoint-proof")), start_check_reasons_confirmed=True,
         )  # fmt: skip
         client = await temporal_connect.connect(settings, DEVELOPMENT, data_converter=data_converter(KEYS),

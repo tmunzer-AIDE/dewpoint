@@ -81,10 +81,10 @@ async def test_only_the_deployments_recorded_namespace(app, owner_sessionmaker, 
 
 async def test_a_production_deployment_waits_for_real_target_qualification(app, owner_sessionmaker,
                                                                            api_settings) -> None:  # fmt: skip
-    from dewpoint.core.platform.service import PRODUCTION, record_environment
+    from tests.support.platform import record_production
 
     async with owner_sessionmaker() as s, s.begin():
-        await record_environment(s, environment=PRODUCTION, namespace="default")
+        await record_production(s)
     admin, _ = await admin_of(app, owner_sessionmaker, api_settings)
     async with admin:
         refused = await admin.post(URL, json=BODY)

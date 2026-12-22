@@ -61,7 +61,7 @@ from dewpoint.core.models.requests import CurrentBuild, RunRequest
 from dewpoint.core.models.tenancy import Tenant
 from dewpoint.core.models.uploads import CsvUpload
 from dewpoint.core.models.workflows import Workflow, WorkflowVersion
-from dewpoint.core.platform.service import NOT_RECORDED, PRODUCTION, recorded
+from dewpoint.core.platform.service import NOT_RECORDED, recorded
 from dewpoint.core.plugins import lifecycle
 from dewpoint.core.requests import digest as digests
 from dewpoint.core.tenancy import lifecycle as tenant_lifecycle
@@ -79,7 +79,6 @@ DURABLE = ("schedule", "webhook")  # recorded while the gate is off (§2.5); a r
 BUILD_STALE = timedelta(minutes=2)
 
 TENANT_ERASING = "tenant_erasing"
-PRODUCTION_RUNS_DISABLED = "production_runs_disabled"
 ENVIRONMENT_NOT_RECORDED = "environment_not_recorded"
 WORKFLOW_DISABLED = "workflow_disabled"
 NOT_ACTIVE = "not_active"
@@ -102,10 +101,6 @@ CSV_NOT_SIMULATED_MESSAGE = (
 SEED_CODES = (seeds.SEED_ALIAS, seeds.SEED_UNKNOWN, seeds.SEED_MISSING, seeds.SEED_INVALID)
 _LISTED = 5  # a refusal lists this many of the CSV's problems
 
-GATE_OFF = (
-    "Production runs are off in this deployment: no run starts in a production deployment until its gate lifts "
-    "(engine 2b spec §2)."
-)
 NO_BUILD = (
     "No current build has been recorded lately, so this run's engine ABI can't be checked: the dispatcher records "
     "it while it runs."
@@ -613,8 +608,6 @@ async def _open(s: AsyncSession, tenant_id: uuid.UUID, fields: dict[str, Any]) -
         platform = await recorded(s)
         if platform is None:
             raise _Refused(ENVIRONMENT_NOT_RECORDED, [NOT_RECORDED])
-        if platform.environment == PRODUCTION and not platform.production_runs:
-            raise _Refused(PRODUCTION_RUNS_DISABLED, [GATE_OFF])
 
 
 async def _current_build(s: AsyncSession) -> int | None:

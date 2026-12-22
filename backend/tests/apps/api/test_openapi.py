@@ -58,7 +58,6 @@ SLICE_4A = [
     ("get", "/api/v1/t/{tenant_id}/connections/{connection_id}"),
     ("patch", "/api/v1/t/{tenant_id}/connections/{connection_id}"),
     ("post", "/api/v1/t/{tenant_id}/connections/{connection_id}/verify"),
-    ("get", "/api/v1/platform/status"),
 ]
 
 

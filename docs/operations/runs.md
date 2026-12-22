@@ -31,12 +31,12 @@ talks to Temporal.
   retention deletes the request the key is free again, so a retry under it admits a new request
   ([retention](retention.md)).
 - Admission takes the workflow's active version, if the workflow is enabled, and freezes it in the request. It checks
-  the deployment's environment is recorded and, in `production`, that production runs are on; that the dispatcher
+  the deployment is recorded; that the dispatcher
   recorded a current build within the last 2 minutes, of the version's engine ABI; that nothing the version uses is
   retired; and the input: at most 64 levels deep, its numbers finite, then against the version's input schema. Then it
   claims the input, as any run's ([below](#sensitive-and-large-values-claims)), and keeps the request's input, with
   handles in place of its claimed values, encrypted beside them (its trigger envelope).
-- A refusal answers with its code and fixed messages that never quote a value: 503 `production_runs_disabled`,
+- A refusal answers with its code and fixed messages that never quote a value: 503
   `environment_not_recorded`, `no_current_build` or `key_unusable` (the tenant's data key can't be read); 422
   `input_invalid` or `secret_index_limit`, with each place and rule the input breaks; 409 `workflow_disabled`,
   `not_active`, `version_changed`, `version_unusable`, `node_type_retired`, `cel_profile_retired` or
@@ -134,7 +134,7 @@ draft's graph, pins, CEL profile and engine ABI as a version holds them, shared 
 
 - An input or a seed nested deeper than 64 levels, or holding NaN or an infinity, is refused first, 422 `input_invalid`,
   whatever its key holds. Admission checks the key next: an exact retry returns its request even after the draft
-  changed. Then the tenant and the production gate, as a start; the revision (409 `draft_conflict`, with the draft's
+  changed. Then the tenant, as a start; the revision (409 `draft_conflict`, with the draft's
   `draft_revision`); the draft, validated: an error diagnostic, `declassify.forbidden` (a draft that declassifies,
   without `workflow.declassify`), `version.unbounded`, a sub-flow's cycle, depth or engine version and a retired type
   refuse it (422 `invalid`, with the diagnostics); so do no current build or one of another engine ABI, with the start's
@@ -270,9 +270,9 @@ and hands its lead over: it exits 0, and a second signal ends it at once. Every 
 1. reads the current build from Temporal and records it, for admission's engine ABI check;
 2. picks each tenant's oldest due request (through `dispatch_candidates()`, which returns ids and when they were
    queued), up to 50 tenants, going on from where the last full pick ended so that tenants that can't start never
-   hold the others back, and, in one transaction under the production gate's and the tenant's shared locks, checks
+   hold the others back, and, in one transaction under the tenant's shared lock, checks
    again what must hold at a start:
-   - production runs on (in `production`), and the tenant not being erased;
+   - the tenant not being erased;
    - every live worker of the current build healthy, with every capability the build needs;
    - nothing the frozen version uses retired, else the request is `cancelled` (`node_type_retired`,
      `cel_profile_retired`), and the version of the build's engine ABI, else `cancelled` (`engine_abi_changed`);
@@ -513,8 +513,7 @@ It admits the workflow's active version with the source `dev`, as any start is a
 - `--idempotency-key` retries a request; by default each invocation admits a new one. A retry, or a wait, on a
   request past its tenant's retention cutoff shows nothing of it (exit 2, `request_not_retained`).
 - Exit codes: 0 when it was admitted (with `--wait`: when its run succeeded); 1 when it ended otherwise; 2 when it
-  wasn't admitted (each message is printed, never a value: in a `production` deployment, "Production runs are off in
-  this deployment"; an input that doesn't match the workflow's input schema, each place and rule it breaks, a map's key
+  wasn't admitted (each message is printed, never a value: an input that doesn't match the workflow's input schema, each place and rule it breaks, a map's key
   shown as `*`; an input that holds the key `$claim`; a version of another engine ABI than the current build's,
   [`deployment.md`](deployment.md)); 3 when the wait ran out.
 - It needs `DEWPOINT_DATABASE_URL` with a login in the `dewpoint_dispatch` role and the KEK: it claims the input with

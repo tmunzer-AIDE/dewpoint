@@ -6,7 +6,6 @@ import { Link, Outlet, useMatches, useNavigate, useParams } from "@tanstack/reac
 import { useEffect, useRef, useState } from "react";
 import { onStepUpRequired } from "../lib/events";
 import { cancelLeaving, mayLeave } from "../lib/leaving";
-import { usePlatformStatus } from "../lib/platform";
 import { signOut } from "../lib/signOut";
 import { authenticatePasskey } from "../lib/webauthn";
 import { Announcer } from "./Announcer";
@@ -41,7 +40,6 @@ export function Shell({ sessionEnded = false }: { sessionEnded?: boolean }) {
   useEffect(() => onStepUpRequired(() => setStepUp(true)), []);
 
   const [signOutError, setSignOutError] = useState<string | null>(null);
-  const platform = usePlatformStatus();
 
   const [signingOut, setSigningOut] = useState(false);
   const signOutRun = useRef<Promise<void> | null>(null);
@@ -156,19 +154,6 @@ export function Shell({ sessionEnded = false }: { sessionEnded?: boolean }) {
         <Button size="md" disabled={signingOut} onClick={() => void handleSignOut()}>Sign out</Button>
       </header>
       <main className="col-start-2 flex min-w-0 flex-col">
-        {platform.isError && (
-          <div role="note" aria-label="Deployment" className="border-b border-warn-line bg-warn-bg px-6 py-2 text-small text-warn-ink">
-            This deployment&apos;s environment couldn&apos;t be read. If it&apos;s a development deployment, its runs start
-            without the production gate.
-          </div>
-        )}
-        {platform.data?.environment === "development" && (
-          // Engine 2b spec §2.1: a development deployment says so on every screen. Amber: check this (D4).
-          <div role="note" aria-label="Deployment" className="border-b border-warn-line bg-warn-bg px-6 py-2 text-small text-warn-ink">
-            <strong className="font-semibold">Development deployment.</strong> Runs start without the production gate.
-            Use synthetic data only.
-          </div>
-        )}
         {sessionEnded && (
           <div role="alert" aria-label="Session ended" className="flex flex-wrap items-center gap-3 border-b border-danger bg-danger-bg px-5 py-2.5 text-small text-ink">
             <span className="grow">

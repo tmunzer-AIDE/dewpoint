@@ -74,7 +74,7 @@ def test_a_missing_setting_is_named_and_no_value_quoted(
     ("settings", "setting"),
     [
         (Settings, "DEWPOINT_SESSION_IDLE_MINUTES"),
-        (TemporalConnection, "DEWPOINT_TEMPORAL_INSECURE_DEV"),
+        (TemporalConnection, "DEWPOINT_TEMPORAL_PLAINTEXT"),
         (RetentionSettings, "DEWPOINT_RETENTION_BATCH"),
         (IngressSettings, "DEWPOINT_INGRESS_MAX_IN_FLIGHT"),
     ],

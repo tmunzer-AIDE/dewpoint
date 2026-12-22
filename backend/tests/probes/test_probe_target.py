@@ -13,7 +13,6 @@ from temporalio.service import TLSConfig
 from temporalio.testing import WorkflowEnvironment
 
 from dewpoint.core import temporal_connect
-from dewpoint.core.temporal_connect import TemporalConfigError
 from tests.support import temporal
 
 
@@ -62,11 +61,3 @@ async def test_an_external_address_is_reached_with_verified_tls_and_its_client_a
         assert environment == "over a client"
     assert connected == {"address": "temporal.test:7233", "namespace": "default", "tls": TLSConfig(),
                          "api_key": "a.jwt.token", "data_converter": "codec"}  # fmt: skip
-
-
-async def test_an_external_server_is_never_reached_in_plaintext(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DEWPOINT_PROBE_TEMPORAL_ADDRESS", "temporal.test:7233")
-    monkeypatch.setenv("DEWPOINT_TEMPORAL_INSECURE_DEV", "true")
-    with pytest.raises(TemporalConfigError, match="DEWPOINT_TEMPORAL_INSECURE_DEV"):
-        async with temporal.probe_temporal():
-            pass

@@ -26,8 +26,6 @@ from dewpoint.apps.cli import recovery as recovery_commands
 from dewpoint.apps.cli.recovery import recovery_cli
 from dewpoint.apps.codec import KeyringKeys, data_converter
 from dewpoint.apps.dispatcher import evidence
-from dewpoint.apps.dispatcher.dispatch import START_DEADLINE
-from dewpoint.apps.dispatcher.gate import disable_and_wait
 from dewpoint.apps.dispatcher.tick import admission_pollers
 from dewpoint.apps.environment import verify_environment
 from dewpoint.apps.plugin_loader import PluginLoadError, installed_plugins, prepare
@@ -59,7 +57,7 @@ from dewpoint.core.platform.service import (
     EnvironmentMismatchError,
     EnvironmentNotRecordedError,
     check_namespace,
-    record_environment,
+    record_namespace,
 )
 from dewpoint.core.plugins import lifecycle
 from dewpoint.core.plugins.lifecycle import Entry
@@ -594,14 +592,13 @@ def keys_reseal_ingress(batch_size: int = typer.Option(100, min=1, max=1000)) ->
     typer.echo("resealed " + " ".join(f"{k}={v}" for k, v in asyncio.run(_run()).items()))
 
 
-async def _verified_namespace(s: AsyncSession, settings: Settings) -> str:
+async def _verified_namespace(s: AsyncSession, settings: Settings) -> None:
     """Engine 2b spec §2.1, before a key command asks Temporal anything: this process's namespace is the deployment's
     recorded one. A mismatch, or none recorded, ends the command (exit 2) before any connection: never read as Temporal
-    being unreachable, an unknown answer (the final review's I1). The recorded environment, which §10.4's settings are
-    checked against."""
+    being unreachable, an unknown answer (the final review's I1)."""
     async with s.begin():
         try:
-            return (await check_namespace(s, settings.temporal_namespace)).environment
+            await check_namespace(s, settings.temporal_namespace)
         except (EnvironmentNotRecordedError, EnvironmentMismatchError) as e:
             typer.echo(f"ERROR: {e}")
             raise typer.Exit(2) from None
@@ -621,9 +618,9 @@ def temporal_check() -> None:
     settings = get_settings()
 
     async def _run(s: AsyncSession) -> list[str]:
-        environment = await _verified_namespace(s, settings)
+        await _verified_namespace(s, settings)
         try:
-            client = await temporal_connect(settings, environment)
+            client = await temporal_connect(settings)
             answer = await client.workflow_service.describe_namespace(
                 DescribeNamespaceRequest(namespace=settings.temporal_namespace)
             )
@@ -632,13 +629,13 @@ def temporal_check() -> None:
         except Exception as e:  # unreachable, refused: a problem, never a pass
             return [f"Temporal couldn't be asked ({type(e).__name__})"]
         ttl = answer.config.workflow_execution_retention_ttl
-        typer.echo(f"temporal: {settings.temporal_address}, namespace {settings.temporal_namespace} ({environment})")
+        typer.echo(f"temporal: {settings.temporal_address}, namespace {settings.temporal_namespace}")
         typer.echo(f"retention: {ttl.seconds // 86400} days")
         archived = [n for n, a in (("history", answer.config.history_archival_state),
                                    ("visibility", answer.config.visibility_archival_state))
                     if a == ArchivalState.ARCHIVAL_STATE_ENABLED]  # fmt: skip
         typer.echo("archival: " + (", ".join(f"{n} enabled" for n in archived) if archived else "disabled"))
-        return temporal_problems(answer, plaintext=settings.temporal_insecure_dev)
+        return temporal_problems(answer, plaintext=settings.temporal_plaintext)
 
     found = asyncio.run(_in_session(_run))
     for problem in found:
@@ -648,11 +645,11 @@ def temporal_check() -> None:
     typer.echo("tls: verified; the namespace is within D3g's rules")
 
 
-async def _namespace_retention(settings: Settings, environment: str) -> timedelta | None:
+async def _namespace_retention(settings: Settings) -> timedelta | None:
     """The Temporal namespace's retention, as it reports it (engine 2b spec §6.4's payload floor); None when it can't
     be read: the floor then can't be reckoned, and nothing retires."""
     try:
-        client = await temporal_connect(settings, environment)
+        client = await temporal_connect(settings)
         answer = await client.workflow_service.describe_namespace(
             DescribeNamespaceRequest(namespace=settings.temporal_namespace)
         )
@@ -665,12 +662,12 @@ async def _namespace_retention(settings: Settings, environment: str) -> timedelt
     return timedelta(seconds=ttl.seconds, microseconds=ttl.nanos // 1000)
 
 
-async def _run_histories(settings: Settings, environment: str, s: AsyncSession, tenant_id: uuid.UUID, version: int,
+async def _run_histories(settings: Settings, s: AsyncSession, tenant_id: uuid.UUID, version: int,
                          *, record: bool) -> retire.RunProof | None:  # fmt: skip
     """What Temporal shows of the tenant's run executions that could hold `version` (the owner's M3 rulings), in the
     caller's transaction (`record`: whether to record what it shows); None when Temporal can't be asked."""
     try:
-        client = await temporal_connect(settings, environment)
+        client = await temporal_connect(settings)
         before = await retire.candidates_before(s, tenant_id, version)
         return await evidence.prove(s, client, tenant_id, before=before, record=record)
     except TemporalConfigError as e:
@@ -703,13 +700,14 @@ def keys_retire(
     settings = get_settings()
 
     async def _run(s: AsyncSession) -> tuple[list[retire.Check], bool]:
-        environment = await _verified_namespace(s, settings) if tenant_id else ""
-        retention = await _namespace_retention(settings, environment) if tenant_id else None
+        if tenant_id:
+            await _verified_namespace(s, settings)
+        retention = await _namespace_retention(settings) if tenant_id else None
         async with s.begin():
             if not confirm:  # a dry run changes nothing, what it reads of Temporal included (the final review's I1)
                 await s.execute(text("SET TRANSACTION READ ONLY"))
             await tenant_scope(s, tenant_id)
-            histories = (await _run_histories(settings, environment, s, tenant_id, version, record=confirm)
+            histories = (await _run_histories(settings, s, tenant_id, version, record=confirm)
                          if tenant_id else None)  # fmt: skip
             if not confirm:
                 found = await retire.checks(s, tenant_id, version, namespace_retention=retention,
@@ -735,10 +733,10 @@ def keys_retire(
 ATTESTED = "every dispatcher from before 0039 stopped and unable to restart; no image from before 0039 deployable"
 
 
-async def _admission_pollers(settings: Settings, environment: str) -> list[str] | None:
+async def _admission_pollers(settings: Settings) -> list[str] | None:
     """The identities polling the admission queue, as Temporal shows them; None when it can't be asked."""
     try:
-        client = await temporal_connect(settings, environment)
+        client = await temporal_connect(settings)
         return await admission_pollers(client)
     except TemporalConfigError as e:
         raise _refused(e) from None
@@ -767,12 +765,12 @@ def keys_tick_cutover(
     settings = get_settings()
 
     async def _run(s: AsyncSession) -> str:
-        environment = await _verified_namespace(s, settings)
+        await _verified_namespace(s, settings)
         async with s.begin():
             existing = (await s.execute(text("SELECT at FROM tick_cutover"))).scalar_one_or_none()
         if existing is not None:
             return f"already recorded at {existing.isoformat()}"
-        pollers = await _admission_pollers(settings, environment)
+        pollers = await _admission_pollers(settings)
         if pollers is None:
             raise typer.Exit(3)
         old = [p for p in pollers if tick_contract.IDENTITY not in p]
@@ -839,12 +837,12 @@ def schedules_inventory_cutover(
     settings = get_settings()
 
     async def _run(s: AsyncSession) -> str:
-        environment = await _verified_namespace(s, settings)
+        await _verified_namespace(s, settings)
         async with s.begin():
             existing = (await s.execute(text("SELECT at FROM schedule_inventory_cutover"))).scalar_one_or_none()
         if existing is not None:
             return f"already recorded at {existing.isoformat()}"
-        pollers = await _admission_pollers(settings, environment)
+        pollers = await _admission_pollers(settings)
         if pollers is None:
             raise typer.Exit(3)
         old = [p for p in pollers if tick_contract.IDENTITY not in p]
@@ -1077,7 +1075,7 @@ def ingress(host: str = typer.Option("127.0.0.1"), port: int = typer.Option(8001
         IngressRefusedError,
         create_app,
         refuse_key_encryption_key,
-        require_development,
+        require_recorded,
     )
 
     try:
@@ -1090,7 +1088,7 @@ def ingress(host: str = typer.Option("127.0.0.1"), port: int = typer.Option(8001
     async def _check() -> None:
         engine = make_engine(settings.database_url)
         try:
-            await require_development(make_sessionmaker(engine))
+            await require_recorded(make_sessionmaker(engine))
         finally:
             await engine.dispose()
 
@@ -1121,13 +1119,13 @@ async def _temporal() -> AsyncIterator[Client]:
     try:
         sessionmaker = make_sessionmaker(engine)
         try:
-            recorded = await verify_environment(sessionmaker, settings)
+            await verify_environment(sessionmaker, settings)
         except (EnvironmentNotRecordedError, EnvironmentMismatchError) as e:
             typer.echo(f"ERROR: {e}")
             raise typer.Exit(2) from None
         keys = KeyringKeys(sessionmaker, Keyring(KekSet.from_settings(settings)))
         try:
-            client = await temporal_connect(settings, recorded.environment, data_converter=data_converter(keys))
+            client = await temporal_connect(settings, data_converter=data_converter(keys))
         except TemporalConfigError as e:
             raise _refused(e) from None
         yield client
@@ -1137,25 +1135,20 @@ async def _temporal() -> AsyncIterator[Client]:
 
 @platform_cli.command("init-environment")
 def platform_init_environment(
-    environment: str | None = typer.Option(
-        None, "--environment", help="production or development (default: DEWPOINT_ENVIRONMENT, else production)"
-    ),
     namespace: str | None = typer.Option(
         None, "--temporal-namespace", help="the Temporal namespace (default: DEWPOINT_TEMPORAL_NAMESPACE)"
     ),
 ) -> None:
-    """Record, once, whether this deployment is production or development and which Temporal namespace it uses
-    (engine 2b spec §2.1). The same values again change nothing; other values are refused. A development setup needs
-    its own database and namespace: the label proves nothing about the data."""
+    """Record, once, which Temporal namespace this deployment uses. The same value again changes nothing; another is
+    refused: every process that talks to Temporal checks its namespace against the record before it starts."""
     settings = get_settings()
-    env = environment or settings.environment
     ns = namespace or settings.temporal_namespace
 
     async def _go() -> None:
         engine = make_engine(settings.database_url)
         try:
             async with make_sessionmaker(engine)() as s, s.begin():
-                await record_environment(s, environment=env, namespace=ns)
+                await record_namespace(s, namespace=ns)
         finally:
             await engine.dispose()
 
@@ -1164,33 +1157,7 @@ def platform_init_environment(
     except (ValueError, EnvironmentMismatchError) as e:
         typer.echo(f"ERROR: {e}")
         raise typer.Exit(2) from None
-    typer.echo(f"this deployment is {env}, with the Temporal namespace `{ns}`")
-
-
-@platform_cli.command("disable-production-runs")
-def platform_disable_production_runs(
-    wait: float = typer.Option(
-        START_DEADLINE.total_seconds(), "--wait", help="seconds to wait for starts already made to settle"
-    ),
-) -> None:
-    """Turn production runs off (engine 2b spec §2.4), audited: queued requests wait, started runs continue. Then wait
-    for the starts already made to settle; exit 3, with their ids, while any is unresolved (the gate stays off). Run
-    as dewpoint_admin. Turning them on is 2b-4's, with its readiness checks."""
-    settings = get_settings()
-
-    async def _go() -> list[uuid.UUID]:
-        engine = make_engine(settings.database_url)
-        try:
-            return await disable_and_wait(make_sessionmaker(engine), deadline=timedelta(seconds=wait))
-        finally:
-            await engine.dispose()
-
-    left = asyncio.run(_go())
-    if left:
-        many = "start is" if len(left) == 1 else "starts are"
-        typer.echo(f"production runs are off; {len(left)} {many} still unresolved: {', '.join(map(str, left))}")
-        raise typer.Exit(3)
-    typer.echo("production runs are off; no start is left unresolved")
+    typer.echo(f"this deployment uses the Temporal namespace `{ns}`")
 
 
 class CapacityApiError(Exception):
@@ -1283,9 +1250,9 @@ def platform_record_namespace_boundary(
     settings = get_settings()
 
     async def _described(s: AsyncSession) -> Any:
-        environment = await _verified_namespace(s, settings)
+        await _verified_namespace(s, settings)
         try:
-            client = await temporal_connect(settings, environment)
+            client = await temporal_connect(settings)
             return await client.workflow_service.describe_namespace(
                 DescribeNamespaceRequest(namespace=settings.temporal_namespace)
             )
@@ -1296,7 +1263,7 @@ def platform_record_namespace_boundary(
             raise typer.Exit(1) from None
 
     answer = asyncio.run(_in_session(_described))
-    problems = temporal_problems(answer, plaintext=settings.temporal_insecure_dev)
+    problems = temporal_problems(answer, plaintext=settings.temporal_plaintext)
     for problem in problems:
         typer.echo(f"PROBLEM: {problem}")
     if problems:

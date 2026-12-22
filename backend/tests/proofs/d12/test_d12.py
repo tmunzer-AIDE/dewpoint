@@ -661,7 +661,7 @@ def _dewpoint_settings(server: Server) -> dict[str, str]:
 def _pytest_on_this_server(server: Server, *selection: str, probe: bool = False) -> None:
     env = {**os.environ, **_dewpoint_settings(server), "DEWPOINT_PROBE_TEMPORAL_ADDRESS": server.grpc,
            "DEWPOINT_PROBE_TEMPORAL_NAMESPACE": NAMESPACE}  # fmt: skip
-    env.pop("DEWPOINT_TEMPORAL_INSECURE_DEV", None)
+    env.pop("DEWPOINT_TEMPORAL_PLAINTEXT", None)
     env.pop("DEWPOINT_PROOF", None)
     if probe:
         env["DEWPOINT_PROBE"] = "1"
@@ -720,7 +720,7 @@ def test_dw_2_dewpoints_runs_start_and_complete_here(server: Server) -> None:
 
 
 def test_dw_1_plaintext_is_refused_outside_development_and_isnt_served(server: Server) -> None:
-    settings = temporal_connect.TemporalConnection(temporal_insecure_dev=True)
+    settings = temporal_connect.TemporalConnection(temporal_plaintext=True)
     with pytest.raises(temporal_connect.TemporalConfigError):
         temporal_connect.options(settings, "production")
     with pytest.raises(Exception):  # noqa: B017, PT011 - plaintext against the TLS frontend fails
@@ -755,7 +755,7 @@ def test_dw_4_the_check_passes_here(server: Server, pg_url, _test_users, monkeyp
 
     _env(monkeypatch, pg_url, DEWPOINT_KEK_B64=base64.b64encode(bytes(32)).decode())
     _recorded(pg_url, NAMESPACE)
-    monkeypatch.delenv("DEWPOINT_TEMPORAL_INSECURE_DEV", raising=False)
+    monkeypatch.delenv("DEWPOINT_TEMPORAL_PLAINTEXT", raising=False)
     for name, value in {**_dewpoint_settings(server), "DEWPOINT_TEMPORAL_ADDRESS": server.grpc,
                         "DEWPOINT_TEMPORAL_NAMESPACE": NAMESPACE}.items():  # fmt: skip
         monkeypatch.setenv(name, value)

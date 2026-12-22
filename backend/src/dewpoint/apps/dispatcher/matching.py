@@ -43,7 +43,7 @@ from sqlalchemy.orm import undefer
 
 from dewpoint.apps import admission
 from dewpoint.apps.dispatcher import budget, failures
-from dewpoint.apps.dispatcher.dispatch import GATE_LOCK, tenant_lock
+from dewpoint.apps.dispatcher.dispatch import tenant_lock
 from dewpoint.core.audit import service as audit
 from dewpoint.core.crypto import events
 from dewpoint.core.crypto.keys import KeySource, key_unreadable
@@ -54,7 +54,6 @@ from dewpoint.core.ingress.filters import MAX_BINDINGS, matches
 from dewpoint.core.models.ingress import InboundEvent, TenantEventCounters, TriggerBinding, WebhookEndpoint
 from dewpoint.core.models.platform import PlatformSettings
 from dewpoint.core.models.tenancy import Tenant
-from dewpoint.core.platform.service import PRODUCTION
 from dewpoint.core.plugins import lifecycle
 from dewpoint.engine.runtime.activities import LIVE
 
@@ -62,7 +61,6 @@ log = structlog.get_logger("dewpoint.dispatcher.matching")
 BATCH = 50  # events a cycle (§15, provisional)
 WAIT = timedelta(minutes=1)  # a wait that's no fault of the event's: retried after it, its attempts untouched
 SOURCE = "webhook"
-GATE_OFF = "gate_off"
 ENVIRONMENT_NOT_RECORDED = "environment_not_recorded"
 TENANT_ERASING = "tenant_erasing"
 SKIPPED = "skipped"
@@ -82,7 +80,7 @@ BACKOFF = timedelta(seconds=30)  # after the first event-specific failure, doubl
 PAGES = 4  # a pass picks this many batches' candidates: one busy (D9) gives its place to the next; a batch is still
 # all it tries
 BUDGET_PAST = "DPB02"  # the database's bound on the ingress budget (0050), refusing a commit adding past the limit
-ROLLED_BACK = (GATE_OFF, ENVIRONMENT_NOT_RECORDED, TENANT_ERASING, SKIPPED, BUSY, BUSY_TENANT, BACKLOG_FULL)
+ROLLED_BACK = (ENVIRONMENT_NOT_RECORDED, TENANT_ERASING, SKIPPED, BUSY, BUSY_TENANT, BACKLOG_FULL)
 ALERTS = "dewpoint.matching.alerts"  # in the session's `info`: alerts logged once its transaction commits
 
 
@@ -112,13 +110,9 @@ def _alert(s: AsyncSession, event: str, **fields: object) -> None:
     s.info.setdefault(ALERTS, []).append((event, fields))
 
 
-def gate_off(platform: PlatformSettings | None) -> str | None:
-    """Why nothing is matched now, or None: no recorded environment, or a production deployment's runs off."""
-    if platform is None:
-        return ENVIRONMENT_NOT_RECORDED
-    if platform.environment == PRODUCTION and not platform.production_runs:
-        return GATE_OFF
-    return None
+def not_recorded(platform: PlatformSettings | None) -> str | None:
+    """Why nothing is matched now, or None: the deployment has no record yet."""
+    return ENVIRONMENT_NOT_RECORDED if platform is None else None
 
 
 async def _lock(s: AsyncSession, key: str) -> None:
@@ -143,10 +137,10 @@ async def match_once(
     batch: int = BATCH,
     busy: Busy | None = None,
 ) -> dict[str, int]:
-    """One cycle's matching: nothing while the gate is off; otherwise each candidate in turn. What happened, counted.
-    A match that fails (a bug, an outage) is logged by type and leaves its event as it was."""
+    """One cycle's matching: nothing before the deployment is recorded; otherwise each candidate in turn. What
+    happened, counted. A match that fails (a bug, an outage) is logged by type and leaves its event as it was."""
     async with sessionmaker() as s:
-        waiting = gate_off(await s.get(PlatformSettings, 1))
+        waiting = not_recorded(await s.get(PlatformSettings, 1))
         if waiting is not None:
             return {waiting: 1}
         busy = busy if busy is not None else Busy()
@@ -229,10 +223,9 @@ async def _match(
 ) -> str:  # fmt: skip
     await lifecycle.assert_read_committed(s)
     await tenant_scope(s, tenant_id)
-    await _lock(s, GATE_LOCK)
     await _lock(s, tenant_lock(tenant_id))
     platform = await s.get(PlatformSettings, 1, populate_existing=True)
-    waiting = gate_off(platform)
+    waiting = not_recorded(platform)
     if waiting is not None or platform is None:
         return waiting or ENVIRONMENT_NOT_RECORDED
     tenant = await s.get(Tenant, tenant_id, populate_existing=True)

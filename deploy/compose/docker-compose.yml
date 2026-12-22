@@ -15,8 +15,11 @@ x-app: &app
     DEWPOINT_KEK_PREVIOUS_ID: ${DEWPOINT_KEK_PREVIOUS_ID:-}
     DEWPOINT_PUBLIC_ORIGIN: ${DEWPOINT_PUBLIC_ORIGIN:-http://localhost:8080}
     DEWPOINT_RP_ID: ${DEWPOINT_RP_ID:-localhost}
-    # Recorded once by the migrate step, and checked by every process that talks to Temporal (engine 2b spec §2.1).
+    # Recorded once by the migrate step, and checked by every process that talks to Temporal.
     DEWPOINT_TEMPORAL_NAMESPACE: ${DEWPOINT_TEMPORAL_NAMESPACE:-default}
+    # Compose's Temporal is reached on the internal network only, without TLS. For an external Temporal, unset this
+    # and set the TLS settings instead (docs/operations/deployment.md).
+    DEWPOINT_TEMPORAL_PLAINTEXT: ${DEWPOINT_TEMPORAL_PLAINTEXT:-true}
 
 services:
   postgres:
@@ -54,8 +57,8 @@ services:
 
   migrate:
     <<: *app
-    # The schema, then what this deployment is, recorded once (engine 2b spec §2.1): production and gated unless a
-    # development setup opts in with its own database and Temporal namespace. Every later run checks the same values.
+    # The schema, then the deployment's Temporal namespace, recorded once: every process that talks to Temporal checks
+    # its own against it.
     # Then a data key for any tenant without one (created before 2b-1a): the payload codec only reads keys (§6.3). The
     # key admin lists every tenant under row-level security (migration 0013), so it needs no role that bypasses it.
     # The schema goes through `dewpoint deployment migrate` (2b-4b M4 recovery): its intent and outcome recorded off this
@@ -74,7 +77,6 @@ services:
       # PostgreSQL cluster)
       DEWPOINT_EXPECTED_DATABASE: dewpoint
       DEWPOINT_ADMIN_DATABASE_URL: postgresql+asyncpg://dewpoint_admin_login:${DEWPOINT_ADMIN_DB_PASSWORD}@postgres/dewpoint
-      DEWPOINT_ENVIRONMENT: ${DEWPOINT_ENVIRONMENT:-production}
       # The operator's word, for an upgrade with the application connected: docs/operations/deployment.md
       DEWPOINT_UPGRADE_SETTINGS_ATTESTED: ${DEWPOINT_UPGRADE_SETTINGS_ATTESTED:-}
       # The administration sink (2b-4b M4 recovery): D6's bucket, where `dewpoint deployment migrate` records its intent
@@ -197,6 +199,7 @@ services:
       # It carries tenant erasures on too (docs/operations/erasure.md), through Temporal, decoding no payload.
       DEWPOINT_TEMPORAL_ADDRESS: temporal:7233
       DEWPOINT_TEMPORAL_NAMESPACE: ${DEWPOINT_TEMPORAL_NAMESPACE:-default}
+      DEWPOINT_TEMPORAL_PLAINTEXT: ${DEWPOINT_TEMPORAL_PLAINTEXT:-true}
     # SIGTERM: the step in hand ends, and it exits 0; a sweep still running after this is cut, and resumes
     stop_grace_period: 10s
     restart: unless-stopped  # the SLO needs a successful sweep a day: one that ends comes back
@@ -226,10 +229,8 @@ services:
 
   ingress:
     <<: *app
-    # Webhook ingress (engine 2b spec §8.3; docs/operations/ingress.md): a gated prototype until engine 2b-4, so only
-    # the `ingress` profile starts it, and it refuses to start unless the deployment is `development` (the development
-    # override). Its environment is its own, never the KEK: it refuses to start with one. It publishes no port: `web`
-    # proxies /hooks/ to it on the `hooks` network.
+    # Webhook ingress (docs/operations/ingress.md), started by the `ingress` profile. Its environment is its own, never
+    # the KEK: it refuses to start with one. It publishes no port: `web` proxies /hooks/ to it on the `hooks` network.
     profiles: [ingress]
     command: ["dewpoint", "ingress", "--host", "0.0.0.0", "--port", "8001"]
     environment:

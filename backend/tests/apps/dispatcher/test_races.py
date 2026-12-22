@@ -11,10 +11,9 @@ import asyncio
 from typing import Any
 
 import pytest
-from sqlalchemy import text
 
 from dewpoint.apps import admission
-from dewpoint.apps.dispatcher import dispatch, gate
+from dewpoint.apps.dispatcher import dispatch
 from dewpoint.core.plugins import lifecycle
 from tests.apps.dispatcher.support import begin, state
 from tests.apps.test_admission import admit, count, current, published
@@ -135,27 +134,3 @@ async def test_retirement_first_cancels_a_queued_request_without_deadlocking_a_s
     assert preview.applied and [q.request_id for q in preview.queued] == [request.id]
     assert (await state(owner_sessionmaker, request.id))["request"][:2] == ("cancelled", "node_type_retired")
     assert await begin(dispatch_sessionmaker, request, api_settings) is None  # nothing left to start
-
-
-async def test_an_admission_that_read_the_gate_on_queues_a_request_that_never_starts(
-    ready, owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings, pause
-) -> None:
-    """§2.4: admission reads the gate without its lock; one in flight when the gate goes off still queues its request,
-    and the starting transaction, under the gate's lock, never starts it."""
-    from tests.apps.dispatcher.support import workers
-
-    ctx, wf = ready
-    await workers(owner_sessionmaker)
-    async with owner_sessionmaker() as s, s.begin():
-        await s.execute(text("alter table platform_settings disable trigger user"))
-        await s.execute(text("update platform_settings set environment = 'production', production_runs = true"))
-        await s.execute(text("alter table platform_settings enable trigger user"))
-    reached, release = pause("admission")
-    admitting = asyncio.create_task(admit(api_sessionmaker, ctx, wf))
-    await asyncio.wait_for(reached.wait(), 10)
-    async with admin_sessionmaker() as a, a.begin():
-        assert await gate.disable_production_runs(a, actor_id=None) is True
-    release.set()
-    request = (await asyncio.wait_for(admitting, 10)).request
-    assert request.status == "queued"
-    assert await begin(dispatch_sessionmaker, request, api_settings) == dispatch.Waiting("gate_off")

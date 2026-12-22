@@ -61,7 +61,7 @@ def _alembic(monkeypatch: pytest.MonkeyPatch, bucket: FakeS3 | None, code: int =
 def test_migrate_records_its_intent_runs_alembic_then_records_its_outcome(
     pg_url: str, monkeypatch: pytest.MonkeyPatch, sink: FakeS3
 ) -> None:
-    _env(monkeypatch, pg_url, DEWPOINT_ENVIRONMENT="production")
+    _env(monkeypatch, pg_url)
     ran = _alembic(monkeypatch, sink)
     result = CliRunner().invoke(app, ["deployment", "migrate"])
     assert result.exit_code == 0, result.output
@@ -78,19 +78,8 @@ def test_migrate_records_its_intent_runs_alembic_then_records_its_outcome(
     assert intent["action_id"] == outcome["action_id"]
 
 
-def test_migrate_refuses_in_production_without_the_sink_and_runs_nothing(
-    pg_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _env(monkeypatch, pg_url, DEWPOINT_ENVIRONMENT="production")
-    monkeypatch.setattr(recovery, "administration_sink", lambda settings: None)
-    ran = _alembic(monkeypatch, None)
-    result = CliRunner().invoke(app, ["deployment", "migrate"])
-    assert result.exit_code == 2 and "administration" in result.output, result.output
-    assert ran == []
-
-
 def test_a_failed_intent_runs_nothing(pg_url: str, monkeypatch: pytest.MonkeyPatch, sink: FakeS3) -> None:
-    _env(monkeypatch, pg_url, DEWPOINT_ENVIRONMENT="production")
+    _env(monkeypatch, pg_url)
     monkeypatch.setattr(AdministrationSink, "write", lambda self, record: (_ for _ in ()).throw(OSError("refused")))
     ran = _alembic(monkeypatch, sink)
     result = CliRunner().invoke(app, ["deployment", "migrate"])
@@ -100,7 +89,7 @@ def test_a_failed_intent_runs_nothing(pg_url: str, monkeypatch: pytest.MonkeyPat
 def test_a_failed_migration_is_recorded_and_its_code_returned(
     pg_url: str, monkeypatch: pytest.MonkeyPatch, sink: FakeS3
 ) -> None:
-    _env(monkeypatch, pg_url, DEWPOINT_ENVIRONMENT="production")
+    _env(monkeypatch, pg_url)
     _alembic(monkeypatch, sink, code=3)
     result = CliRunner().invoke(app, ["deployment", "migrate"])
     assert result.exit_code == 3, result.output
@@ -108,8 +97,8 @@ def test_a_failed_migration_is_recorded_and_its_code_returned(
     assert (outcome["status"], outcome["exit"]) == ("failed", 3)
 
 
-def test_development_migrates_without_the_sink_and_says_so(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    _env(monkeypatch, pg_url, DEWPOINT_ENVIRONMENT="development")
+def test_it_migrates_without_the_sink_and_says_so(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _env(monkeypatch, pg_url)
     monkeypatch.setattr(recovery, "administration_sink", lambda settings: None)
     ran = _alembic(monkeypatch, None)
     result = CliRunner().invoke(app, ["deployment", "migrate"])

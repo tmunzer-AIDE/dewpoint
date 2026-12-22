@@ -62,8 +62,8 @@ class _External(temporal_connect.TemporalConnection):
 @asynccontextmanager
 async def probe_temporal(**kwargs: Any) -> AsyncIterator[WorkflowEnvironment]:
     """A probe's Temporal: a dev server of its own (`start_local`'s `kwargs`), unless `DEWPOINT_PROBE_TEMPORAL_ADDRESS`
-    names an external server, reached with §10.4's security from the `DEWPOINT_TEMPORAL_*` settings as a production
-    deployment would (never plaintext). A `data_converter` is passed to the external client too."""
+    names an external server, reached with the `DEWPOINT_TEMPORAL_*` settings as a deployment
+    would. A `data_converter` is passed to the external client too."""
     address = os.environ.get(PROBE_ADDRESS)
     if not address:
         async with await start_local(**kwargs) as environment:
@@ -71,5 +71,5 @@ async def probe_temporal(**kwargs: Any) -> AsyncIterator[WorkflowEnvironment]:
         return
     settings = _External(temporal_address=address, temporal_namespace=os.environ.get(PROBE_NAMESPACE, "default"))
     converter = {"data_converter": kwargs["data_converter"]} if "data_converter" in kwargs else {}
-    client = await temporal_connect.connect(settings, "production", **converter)
+    client = await temporal_connect.connect(settings, **converter)
     yield WorkflowEnvironment.from_client(client)

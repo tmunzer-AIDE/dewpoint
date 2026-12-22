@@ -96,7 +96,6 @@ def test_the_migrate_step_gives_tenants_keys_as_the_key_admin() -> None:
     )
 
 
-OVERRIDE = COMPOSE.with_name("docker-compose.dev.yml")
 CI = COMPOSE.parents[2] / ".github" / "workflows" / "ci.yml"
 
 
@@ -119,31 +118,19 @@ def test_a_stopping_dispatcher_outlasts_a_starts_deadline() -> None:
     assert grace.endswith("s") and int(grace[:-1]) > START_DEADLINE.total_seconds()
 
 
-# The processes that talk to Temporal: in development, Compose's dev server, without TLS (§10.4)
+# The processes that talk to Temporal: Compose's own, on the internal network, without TLS
 TEMPORAL_CLIENTS = ("worker", "dispatcher", "retention", "api")
 
 
-def test_plain_compose_is_production_and_the_development_override_initializes_development() -> None:
-    """§2.1: ordinary Compose is `production`, and gated, and none of its services may reach Temporal in plaintext. CI
-    and local development opt in through their own override: `migrate` records `development`, and each process that
-    talks to Temporal may connect to the dev server in plaintext, which only a recorded `development` environment
-    accepts (§10.4). The override changes nothing else (the owner's ruling on gate C: its scope is right, the earlier
-    assertion that only `migrate` changes was stale)."""
-    assert environment("migrate")["DEWPOINT_ENVIRONMENT"] == "production"
-    compose: dict[str, Any] = yaml.safe_load(COMPOSE.read_text())
-    plaintext = [name for name, plain in compose["services"].items()
-                 if "DEWPOINT_TEMPORAL_INSECURE_DEV" in (plain.get("environment") or {})]  # fmt: skip
-    assert plaintext == []
-    override: dict[str, Any] = yaml.safe_load(OVERRIDE.read_text())
-    assert override["services"] == {
-        "migrate": {"environment": {"DEWPOINT_ENVIRONMENT": "development"}},
-        **{name: {"environment": {"DEWPOINT_TEMPORAL_INSECURE_DEV": "true"}} for name in TEMPORAL_CLIENTS},
-    }
-
-
-def test_ci_runs_every_compose_command_with_the_development_override() -> None:
+def test_plain_compose_reaches_its_own_temporal_in_plaintext_and_needs_no_override() -> None:
+    """Compose runs as it is: every process that talks to Temporal connects to Compose's own server in plaintext, by
+    one setting an operator turns off for an external Temporal. CI runs the same file, with no override."""
+    for name in TEMPORAL_CLIENTS:
+        assert environment(name)["DEWPOINT_TEMPORAL_PLAINTEXT"] == "true"
+    assert "DEWPOINT_ENVIRONMENT" not in environment("migrate")
+    assert not COMPOSE.with_name("docker-compose.dev.yml").exists()
     e2e = yaml.safe_load(CI.read_text())["jobs"]["e2e"]
-    assert e2e["env"]["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.dev.yml"
+    assert "COMPOSE_FILE" not in e2e["env"]
 
 
 def test_a_dispatcher_that_exits_is_restarted() -> None:
@@ -189,6 +176,7 @@ def test_retention_runs_as_its_own_login_without_a_key_and_comes_back() -> None:
         "DEWPOINT_DATABASE_URL": "postgresql+asyncpg://dewpoint_retention_login:retention-pw@postgres/dewpoint",
         "DEWPOINT_TEMPORAL_ADDRESS": "temporal:7233",
         "DEWPOINT_TEMPORAL_NAMESPACE": "dewpoint-ci",
+        "DEWPOINT_TEMPORAL_PLAINTEXT": "true",
     }
     assert not [name for name in env if "KEK" in name]
     assert retention["restart"] == "unless-stopped" and "ports" not in retention
@@ -202,8 +190,7 @@ HOOKS_SUBNET = "172.31.255.248/29"
 
 
 def test_ingress_runs_behind_its_profile_as_its_own_login_without_a_key_encryption_key() -> None:
-    """2b-3b (engine 2b spec §8.3): ingress is a gated prototype until 2b-4, so plain Compose never starts it; the
-    `ingress` profile does, and it still refuses to start unless the deployment is `development`. Its environment is its
+    """Ingress starts under the `ingress` profile. Its environment is its
     own (it refuses one holding the key-encryption key), its database login has no table privilege, and it publishes no
     port: it's reached through `web` only."""
     ingress = service("ingress")

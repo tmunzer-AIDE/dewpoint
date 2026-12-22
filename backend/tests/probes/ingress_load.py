@@ -160,14 +160,14 @@ class Database:
         from sqlalchemy import text
 
         from dewpoint.core.db import make_engine, make_sessionmaker
-        from dewpoint.core.platform.service import DEVELOPMENT, record_environment
+        from dewpoint.core.platform.service import record_namespace
 
         engine = make_engine(self.url)
         async with engine.begin() as c:
             for role in ROLES:
                 await c.execute(text(f"CREATE ROLE t_{role} LOGIN PASSWORD 'pw' IN ROLE {role}"))
         async with make_sessionmaker(engine)() as s, s.begin():
-            await record_environment(s, environment=DEVELOPMENT, namespace="default")
+            await record_namespace(s, namespace="default")
         await engine.dispose()
 
 

@@ -87,11 +87,8 @@ by its error's type, its counts so far are still audited, and its failure is kep
 not, is recorded as unsuccessful, so it never meets the SLO; the other tenants are still swept. Sweep records go after
 30 days.
 
-**The SLO:** a successful sweep within the last 24 hours, with a lag under 24 hours. In a `production` deployment, the
-dispatcher checks it before every start: while it's breached, requests stay queued (`retention_unhealthy`, with a
-warning), no attempt counted, until retention recovers; a new production deployment starts nothing until its first
-successful sweep. A `development` deployment doesn't check it. Alert on a sweep
-older than a few intervals, an unsuccessful one, or a lag approaching a day.
+**The target:** a successful sweep within the last 24 hours, with a lag under 24 hours. Nothing holds runs back when
+it's missed: alert on a sweep older than a few intervals, an unsuccessful one, or a lag approaching a day.
 
 ## What a tenant's retention can't reach
 

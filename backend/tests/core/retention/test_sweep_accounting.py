@@ -232,8 +232,7 @@ async def test_a_tenant_that_failed_keeps_the_sweep_unsuccessful_across_a_crash(
     monkeypatch, owner_sessionmaker, retention_sessionmaker
 ) -> None:
     """The owner's second M2 review: a tenant's failure is kept with its counts, so a sweep that dies after auditing
-    it and before ending, once resumed, still ends unsuccessful, and never meets the SLO."""
-    from dewpoint.core.retention import slo
+    it and before ending, once resumed, still ends unsuccessful."""
 
     broken, fine = await tenant(owner_sessionmaker), await tenant(owner_sessionmaker)
     real_tenant, real_close = sweep.sweep_tenant, sweep._close
@@ -256,8 +255,6 @@ async def test_a_tenant_that_failed_keeps_the_sweep_unsuccessful_across_a_crash(
     assert resumed is not None and not resumed.succeeded
     assert [e[0] for e in await _entries(owner_sessionmaker, broken["t"])] == [str(resumed.id)]
     assert [e[0] for e in await _entries(owner_sessionmaker, fine["t"])] == [str(resumed.id)]
-    async with owner_sessionmaker() as s:
-        assert await slo.healthy(s) is False
 
 
 async def test_a_tenant_erased_after_a_crash_has_its_counts_audited_and_nothing_more_deleted(

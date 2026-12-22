@@ -46,10 +46,10 @@ class RetentionSettings(TemporalConnection):
     temporal_namespace: str = "default"
 
 
-async def connect(settings: RetentionSettings, recorded_environment: str) -> Client:
+async def connect(settings: RetentionSettings) -> Client:
     """A plain client: the erasure calls the service directly and decodes no payload, so it needs no key. Its
     security is §10.4's (`core/temporal_connect.py`)."""
-    return await temporal_connect(settings, recorded_environment, identity="dewpoint-retention")
+    return await temporal_connect(settings, identity="dewpoint-retention")
 
 
 async def _erasure_client(sessionmaker: async_sessionmaker[AsyncSession], settings: RetentionSettings) -> Client | None:
@@ -57,7 +57,7 @@ async def _erasure_client(sessionmaker: async_sessionmaker[AsyncSession], settin
     before any call otherwise."""
     try:
         async with sessionmaker() as s:
-            recorded = await check_namespace(s, settings.temporal_namespace)
+            await check_namespace(s, settings.temporal_namespace)
     except EnvironmentNotRecordedError:
         log.error("erasure_environment_unrecorded")
         return None
@@ -65,7 +65,7 @@ async def _erasure_client(sessionmaker: async_sessionmaker[AsyncSession], settin
         log.error("erasure_namespace_mismatch", configured=settings.temporal_namespace)
         return None
     try:
-        return await connect(settings, recorded.environment)
+        return await connect(settings)
     except TemporalConfigError as e:  # its §10.4 settings refused: never connected, alerted each interval
         log.error("erasure_temporal_refused", reason=str(e))
         return None

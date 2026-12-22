@@ -46,7 +46,6 @@ beforeEach(() => {
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     if (key === "GET /api/v1/auth/session") return sessionGone ? json({ error: "unauthorized" }, 401) : json(SESSION);
     if (key === "GET /api/v1/tenants") return json(TENANTS);
-    if (key === "GET /api/v1/platform/status") return json({ environment: "production", production_runs: false });
     if (key === "GET /api/v1/connection-types") return json(TYPES);
     if (/^GET \/api\/v1\/t\/t[12]\/(?:connections|members)$/.test(key)) return json([]);
     if (/^GET \/api\/v1\/t\/t[12]\/workflows$/.test(key)) return json([]);

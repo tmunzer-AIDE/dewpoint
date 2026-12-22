@@ -50,7 +50,7 @@ def test_each_breach_is_a_problem(given: DescribeNamespaceResponse, found: str) 
 
 def test_plaintext_is_a_problem() -> None:
     [problem] = problems(answer(), plaintext=True)
-    assert "plaintext" in problem and "DEWPOINT_TEMPORAL_INSECURE_DEV" in problem
+    assert "plaintext" in problem and "DEWPOINT_TEMPORAL_PLAINTEXT" in problem
 
 
 class _Temporal:
@@ -71,8 +71,8 @@ def _connected(monkeypatch: pytest.MonkeyPatch, temporal: _Temporal) -> list[str
 
     environments: list[str] = []
 
-    async def connect(settings: object, environment: str, **kwargs: object) -> _Temporal:
-        environments.append(environment)
+    async def connect(settings: object, **kwargs: object) -> _Temporal:
+        environments.append("connected")
         return temporal
 
     monkeypatch.setattr(cli, "temporal_connect", connect)
@@ -83,7 +83,7 @@ def _tls(monkeypatch: pytest.MonkeyPatch) -> None:
     """A deployment's settings: not plaintext (the connection itself is the stand-in's)."""
     from dewpoint.core.config import get_settings
 
-    monkeypatch.delenv("DEWPOINT_TEMPORAL_INSECURE_DEV", raising=False)
+    monkeypatch.delenv("DEWPOINT_TEMPORAL_PLAINTEXT", raising=False)
     get_settings.cache_clear()
 
 
@@ -95,7 +95,7 @@ def test_the_check_reports_and_passes(pg_url, monkeypatch) -> None:  # type: ign
     environments = _connected(monkeypatch, temporal)
     done = CliRunner().invoke(app, ["temporal", "check"])
     assert done.exit_code == 0, done.output
-    assert temporal.asked == ["default"] and environments == ["development"]
+    assert temporal.asked == ["default"] and environments == ["connected"]
     assert "retention: 30 days" in done.output and "archival: disabled" in done.output
 
 

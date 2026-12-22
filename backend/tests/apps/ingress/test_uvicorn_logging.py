@@ -44,10 +44,10 @@ class _Undisposable:
 
 
 def _served(monkeypatch: pytest.MonkeyPatch) -> tuple[FastAPI, dict[str, Any]]:
-    """The app `dewpoint ingress` serves, and the arguments it gives uvicorn: in a development deployment."""
+    """The app `dewpoint ingress` serves, and the arguments it gives uvicorn: in a recorded deployment."""
     calls: list[tuple[FastAPI, dict[str, Any]]] = []
     monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: calls.append((app, kwargs)))
-    monkeypatch.setattr("dewpoint.apps.ingress.main.require_development", _developed)
+    monkeypatch.setattr("dewpoint.apps.ingress.main.require_recorded", _developed)
     monkeypatch.setenv("DEWPOINT_DATABASE_URL", "postgresql+asyncpg://u:p@localhost:5432/x")
     monkeypatch.setenv("DEWPOINT_INGRESS_KEY_B64", base64.b64encode(os.urandom(32)).decode())
     for name in ("DEWPOINT_KEK_B64", "DEWPOINT_KEK_PREVIOUS_B64"):
@@ -91,7 +91,7 @@ def test_a_failed_startup_is_logged_by_its_type_only_and_still_stops_the_server(
 ) -> None:
     with rendered() as lines, stdlib_restored():
         app, kwargs = _served(monkeypatch)
-        monkeypatch.setattr("dewpoint.apps.ingress.main.require_development", _refused)  # its lifespan's check
+        monkeypatch.setattr("dewpoint.apps.ingress.main.require_recorded", _refused)  # its lifespan's check
         code = asyncio.run(failed_start(uvicorn.Config(app, **kwargs)))
     server, structlog_lines = _logged(capsys.readouterr().err, lines())
     assert code == STARTUP_FAILURE

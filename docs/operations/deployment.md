@@ -1,7 +1,7 @@
 # Deploying builds: Temporal and the engine worker
 
 Specs: `docs/superpowers/specs/2026-09-25-engine-core-design.md` §7, and `2026-09-29-engine-2b-design.md` §2–§6
-(the environment, the production gate, claims, taint, sizes, encrypted payloads, worker health).
+(the deployment's record, claims, taint, sizes, encrypted payloads, worker health).
 
 A run is **pinned** to the build it started on. Its sub-flows, its loop batches and the runs it continues as finish
 on that build too, even after a newer build takes over. That's what lets a new build change how runs execute without
@@ -330,36 +330,20 @@ Until a versioned build is current, the new build admits nothing: no build is cu
 don't check the ABI when they admit a run, but a run they start after the promotion starts on the new build, whose
 loader refuses a version of another ABI.
 
-## The deployment's environment and the production gate
+## The deployment's record
 
-A deployment is `production` or `development`, recorded once with the Temporal namespace it uses:
-
-```bash
-dewpoint platform init-environment --environment production --temporal-namespace dewpoint
-```
-
-- The defaults are `DEWPOINT_ENVIRONMENT` (else `production`) and `DEWPOINT_TEMPORAL_NAMESPACE` (else `default`).
-  Running it again with the same values changes nothing; with other values it refuses: neither can change.
-- Every process that talks to Temporal — the worker, the dispatcher and the CLI's Temporal commands — compares its
-  configured namespace with the record before it connects, and exits 2 when there's no record or it doesn't match. So a
-  development database can't drive a namespace it wasn't set up for, and a production database can't either. The
-  label proves nothing about the data: keep development's database and namespace apart from production's, with
-  synthetic data only.
-- In `production`, no run starts until the production gate is lifted (sub-project 2b-4, after its readiness checks):
-  the run API answers 503 `production_runs_disabled` and `dewpoint dev run` exits 2, with "Production runs are off in
-  this deployment"; the dispatcher starts nothing, and queued requests wait. In `development`, runs start freely.
-
-### Turning production runs off
+A deployment records, once, the Temporal namespace it uses:
 
 ```bash
-dewpoint platform disable-production-runs --wait 10
+dewpoint platform init-environment --temporal-namespace dewpoint
 ```
 
-As `dewpoint_admin`, it turns the gate off at once, audited (`platform.production_runs.disable`): queued requests wait
-and started runs continue. It waits for any starting transaction to finish first, so no request becomes `starting`
-after it. Then it waits up to `--wait` seconds (the dispatcher's start deadline by default) for the starts already made
-to settle, and exits 3 with the ids of any still unresolved: the gate stays off, and the reconciler settles and audits
-them. No role turns the gate on outside 2b-4's command.
+- The default is `DEWPOINT_TEMPORAL_NAMESPACE` (else `default`). Running it again with the same value changes nothing;
+  with another it refuses: the namespace can't change.
+- Every process that talks to Temporal (the worker, the dispatcher and the CLI's Temporal commands) compares its
+  configured namespace with the record before it connects, and exits 2 when there's no record or it doesn't match. So
+  a database never drives a namespace it wasn't set up for.
+- Before the record exists, no run starts: the run API answers 503 `environment_not_recorded`.
 
 ### The ingress capacity
 
@@ -392,7 +376,7 @@ commands) connects with one set of settings (engine 2b spec §10.4):
 | `DEWPOINT_TEMPORAL_TLS_SERVER_NAME` | the name verified, when it isn't the address's host |
 | `DEWPOINT_TEMPORAL_TLS_CERT`, `DEWPOINT_TEMPORAL_TLS_KEY` | mutual TLS: production's target |
 | `DEWPOINT_TEMPORAL_BEARER_TOKEN_FILE` | a file holding a JWT bearer token, read at connection and every minute |
-| `DEWPOINT_TEMPORAL_INSECURE_DEV` | plaintext: a recorded `development` environment only |
+| `DEWPOINT_TEMPORAL_PLAINTEXT` | no TLS and no client authentication: a Temporal on a private network only (Compose sets it for its own) |
 
 - Set exactly one of mutual TLS or the token file. Both, neither, a certificate without its key, or a file that can't
   be read stops the process at startup (exit 2 for a CLI command), the setting named, never its value.
@@ -426,8 +410,7 @@ dewpoint platform record-namespace-boundary --api https://dewpoint.example.com -
 The command refuses a proof record with a failed case, or whose two inventories name different server builds; asks
 Temporal for the namespace's id under the same rules as `dewpoint temporal check`; then signs you in (password, then
 your authenticator's code) and asks the API, which audits the row (`platform.namespace_boundary.record`) with your id.
-Only the deployment's recorded namespace, and only a `development` deployment's for now: a production deployment's
-boundary waits for real-target qualification. Keep the name when you record again after rebuilding the server: an
+Only the deployment's recorded namespace. Keep the name when you record again after rebuilding the server: an
 erasure relying on the boundary holds if the newest one's name changes.
 
 ## Encrypted payloads
@@ -479,8 +462,7 @@ capability.
 
 The check is deliberately light: it proves a grant and a fresh key's round trip, not that stored keys unwrap. A wrong
 KEK configured under the right id passes it, and passes `dewpoint keys status`, which compares KEK ids
-([`key-rotation.md`](key-rotation.md)). Lifting the production gate (sub-project 2b-4) unwraps every stored data key
-and reads each tenant's key the way the workers do, first.
+([`key-rotation.md`](key-rotation.md)).
 
 A worker process opens at most 23 database connections: a pool of 5 with an overflow of 10 for its activities, its
 health check, the plugin calls' `LISTEN` and each call's own short transactions (its claim, its key lookup and
@@ -527,26 +509,18 @@ ends a process at once (exit 143 or 130). In `docker compose ps -a`, exit 0 is a
 Compose's SIGKILL at the end of its wait. A native crash prints each thread's stack (`PYTHONFAULTHANDLER`, set in the
 image) to the service's log.
 
-Compose's services set `DEWPOINT_TEMPORAL_INSECURE_DEV=true` to reach the dev server in plaintext, which only a
-recorded `development` environment accepts: a Compose deployment recorded as `production` needs an external Temporal
-and the settings above.
+Compose's services set `DEWPOINT_TEMPORAL_PLAINTEXT=true` to reach Compose's own Temporal on the internal network.
+For an external Temporal, set `DEWPOINT_TEMPORAL_PLAINTEXT=false` in `.env` and give the TLS settings above.
 
-Compose's `migrate` service upgrades the schema (naming its database for migration 0053, above), records the
-environment (`DEWPOINT_ENVIRONMENT`, `production` unless set) with the Temporal namespace
-(`DEWPOINT_TEMPORAL_NAMESPACE`, `default` unless set), and gives every tenant a data key as `dewpoint_admin_login`. Set
-the namespace in `.env`: every service takes it from there, and the worker exits 2 unless its own matches the record.
-Ordinary Compose is `production`, so no run starts; CI and local development use the development override, on a
-database of their own (a project's own volume), with synthetic data only:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
-```
+Compose's `migrate` service upgrades the schema (naming its database for migration 0053, above), records the Temporal
+namespace (`DEWPOINT_TEMPORAL_NAMESPACE`, `default` unless set), and gives every tenant a data key as
+`dewpoint_admin_login`. Set the namespace in `.env`: every service takes it from there, and the worker exits 2 unless
+its own matches the record. CI and local development run the same Compose file.
 
 **The migration's record, off this host (2b-4b M4 recovery).** `migrate` runs `dewpoint deployment migrate`: it records
 its intent in D6's bucket, runs `alembic upgrade head`, then records its outcome, under
 `<DEWPOINT_AUDIT_S3_PREFIX>database-administration/`. The administrator and the migration run are trusted, so their
-record has to live outside the database they control. **A production deployment refuses to migrate without it:**
-`migrate` exits 2, and no other service starts, since each waits for it. Set in `.env`:
+record has to live outside the database they control. Without a bucket, `migrate` warns and goes on. Set in `.env`:
 
 - `DEWPOINT_AUDIT_S3_BUCKET`, D6's bucket (Object Lock, compliance mode). Set `DEWPOINT_AUDIT_S3_PREFIX` if it isn't
   `dewpoint/`, and `DEWPOINT_AUDIT_S3_ENDPOINT_URL` and `DEWPOINT_AUDIT_S3_REGION` for another S3-compatible server.
@@ -602,7 +576,6 @@ and they read through it. Without it, the insert fence refuses every insert of a
 0043, never an insert let through), the stage gate, the immutability and the status refuse what they check, and the
 candidate lists read nothing, so runs, events, erasures and sweeps wait without an error of their own.
 
-It records `development` (`DEWPOINT_ENVIRONMENT`); CI sets `COMPOSE_FILE` to both files.
 
 Webhook ingress, a development-only prototype until engine 2b-4, runs only with the `ingress` profile
 (`COMPOSE_PROFILES=ingress`, as CI sets it) and the development override; it needs `DEWPOINT_INGRESS_KEY_B64` in

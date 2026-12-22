@@ -168,10 +168,10 @@ async def run(settings: Settings, stop_requested: asyncio.Event | None = None) -
 
 async def _connected(sessionmaker: async_sessionmaker[AsyncSession], settings: Settings) -> tuple[Client, KeySource]:
     """Its start: the deployment checked and its maximum run duration recorded, then Temporal, with tenants' keys."""
-    recorded = await startup(sessionmaker, settings)
+    await startup(sessionmaker, settings)
     keys = KeyringKeys(sessionmaker, Keyring(KekSet.from_settings(settings)))
     client = await temporal_connect(
-        settings, recorded.environment, data_converter=data_converter(keys),
+        settings, data_converter=data_converter(keys),
         identity=f"{os.getpid()}@{socket.gethostname()} {tick_contract.IDENTITY}", retry_config=RETRY,
     )  # fmt: skip
     return client, keys

@@ -158,12 +158,12 @@ describe("a result before the person's edits, and what failed (§7.7; the Stale 
 
   it("shows a refusal in the server's words", () => {
     const s = session();
-    s.local = { kind: "refused", frozen: { key: "k1", revision: 14, body: { input: {} } }, error: new ApiError(503, "production_runs_disabled", { error: "production_runs_disabled", messages: ["Production runs are off in this deployment."] }) };
+    s.local = { kind: "refused", frozen: { key: "k1", revision: 14, body: { input: {} } }, error: new ApiError(503, "environment_not_recorded", { error: "environment_not_recorded", messages: ["This deployment isn't recorded yet."] }) };
     s.state = null;
     s.phase = null;
     show(s);
     expect(screen.getByText("Not simulated")).toBeTruthy();
-    expect(screen.getByText("Production runs are off in this deployment.")).toBeTruthy();
+    expect(screen.getByText("This deployment isn't recorded yet.")).toBeTruthy();
   });
 
   it("for a step test, says it ran the step alone, and shows the values used, not an input", () => {

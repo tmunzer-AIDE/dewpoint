@@ -54,19 +54,14 @@ async def test_a_runs_row_from_an_earlier_attempt_is_reused(
         assert (await s.execute(text("select count(*) from runs"))).scalar_one() == 1
 
 
-@pytest.mark.parametrize("breaks", ["gate_off", "workers_not_ready", "no_slot", "tenant_erasing", "tenant_erased",
-                                    "key_unusable"])  # fmt: skip
+@pytest.mark.parametrize("breaks", ["workers_not_ready", "no_slot", "tenant_erasing", "tenant_erased", "key_unusable"])
 async def test_a_condition_that_doesnt_hold_leaves_the_request_queued_without_an_attempt(
     queued, owner_sessionmaker, dispatch_sessionmaker, api_settings, breaks
 ) -> None:
     ctx, _, request = queued
     keys: Any = KEYS
     async with owner_sessionmaker() as s, s.begin():
-        if breaks == "gate_off":  # a production deployment's gate (§2.3); a development one has none
-            await s.execute(text("alter table platform_settings disable trigger user"))
-            await s.execute(text("update platform_settings set environment = 'production', production_runs = false"))
-            await s.execute(text("alter table platform_settings enable trigger user"))
-        elif breaks == "workers_not_ready":
+        if breaks == "workers_not_ready":
             await s.execute(text("update worker_instances set healthy = false"))
         elif breaks == "no_slot":
             await s.execute(text("insert into tenant_run_limits (tenant_id, max_concurrent) values (:t, 1)"),
