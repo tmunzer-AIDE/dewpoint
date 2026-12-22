@@ -60,7 +60,7 @@ class TeamsConfig(BaseModel):
 
 class TeamsSecret(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    webhook_url: SecretStr = Field(max_length=4096)
+    webhook_url: SecretStr = Field(max_length=4096, title="Webhook URL")
 
 
 TEAMS = ConnectionType(

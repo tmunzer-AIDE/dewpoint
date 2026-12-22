@@ -8,6 +8,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { guardLeaving } from "./lib/leaving";
 import { routeTree } from "./router";
 import { item } from "./test/runs";
+import { MIST_TYPE } from "./test/connectionTypes";
 
 const SESSION = {
   auth_methods: ["password", "totp"],
@@ -22,7 +23,7 @@ const TENANTS = [
 const RUN = {
   ...item("r1", "2026-10-16T09:41:12Z", { status: "failed" }), draft_revision: null, outcomes_recorded: true, parent: null, csv: null,
 };  // prettier-ignore
-const TYPES = [{ key: "mist", label: "Mist", config_schema: {}, secret_fields: ["api_token"], clouds: { global_01: "api.mist.com" } }];
+const TYPES = [MIST_TYPE];
 
 let sent: { method: string; path: string; body: unknown }[];
 /** Answers to hold back, by "METHOD /path": the test settles them. */
@@ -72,7 +73,7 @@ function showApp(path: string) {
 }
 
 async function draftConnection(name: string, token: string) {
-  await userEvent.click(await screen.findByRole("button", { name: "Add Mist connection" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Add connection" }));
   await userEvent.type(screen.getByLabelText("Name"), name);
   await userEvent.type(screen.getByLabelText("Organization ID"), "6a1f6c34-6e8e-4b35-9a4c-1f0b8f1f2c11");
   await userEvent.type(screen.getByLabelText("API token"), token);
@@ -84,8 +85,8 @@ it("drops an unsaved connection draft when the tenant changes, so it can't be sa
   const router = showApp("/t/t1/connections");
   await draftConnection("Acme Prod", "tok_acme");
   await act(() => router.navigate({ to: "/t/$tenantId/connections", params: { tenantId: "t2" } }));
-  await screen.findByRole("button", { name: "Add Mist connection" });
-  expect(screen.queryByRole("form", { name: "Add Mist connection" })).toBeNull();
+  await screen.findByRole("button", { name: "Add connection" });
+  expect(screen.queryByRole("form", { name: "Add connection" })).toBeNull();
   // The new tenant's form starts empty, and its save carries only what was typed for it.
   await draftConnection("Lab", "tok_lab");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -112,7 +113,7 @@ it("lets a save still on its way for one tenant leave the next tenant's form alo
     held.get("POST /api/v1/t/t1/connections")!(new Response(JSON.stringify({ id: "c1" }), { status: 201 }));
     await new Promise((settled) => setTimeout(settled, 50)); // the old screen's success handlers have run
   });
-  expect(screen.getByRole("form", { name: "Add Mist connection" })).toBeTruthy();
+  expect(screen.getByRole("form", { name: "Add connection" })).toBeTruthy();
   expect(screen.getByLabelText("Name")).toHaveProperty("value", "Lab");
   expect(screen.getByLabelText("API token")).toHaveProperty("value", "tok_lab");
   expect(posts().map((r) => r.path)).toEqual(["/api/v1/t/t1/connections"]);
@@ -159,7 +160,7 @@ it("leaves unsaved editor work on screen when the session ends, and says so", as
   const stop = guardLeaving({ unsaved: () => true, decide: () => Promise.resolve(true) });
   try {
     const router = showApp("/t/t1/connections");
-    await screen.findByRole("button", { name: "Add Mist connection" });
+    await screen.findByRole("button", { name: "Add connection" });
     sessionGone = true;
     await act(() => client.invalidateQueries({ queryKey: ["session"] }));
     expect((await screen.findByRole("alert", { name: "Session ended" })).textContent).toContain("Your session has ended");
@@ -171,7 +172,7 @@ it("leaves unsaved editor work on screen when the session ends, and says so", as
 
 it("goes to sign-in when the session ends with nothing unsaved", async () => {
   const router = showApp("/t/t1/connections");
-  await screen.findByRole("button", { name: "Add Mist connection" });
+  await screen.findByRole("button", { name: "Add connection" });
   sessionGone = true;
   await act(() => client.invalidateQueries({ queryKey: ["session"] }));
   await vi.waitFor(() => expect(router.state.location.pathname).toBe("/login"));

@@ -2091,6 +2091,10 @@ export interface components {
             label: string;
             /** Secret Fields */
             secret_fields: string[];
+            /** Secret Schema */
+            secret_schema: {
+                [key: string]: unknown;
+            };
         };
         /** CooldownOut */
         CooldownOut: {

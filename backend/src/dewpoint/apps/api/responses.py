@@ -84,6 +84,7 @@ class ConnectionTypeOut(_Answer):
     label: str
     config_schema: dict[str, Any]
     secret_fields: list[str]
+    secret_schema: dict[str, Any]
     clouds: dict[str, str] | None = None  # Mist's clouds, by key; absent for other types
 
 

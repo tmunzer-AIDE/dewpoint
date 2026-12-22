@@ -61,13 +61,18 @@ JSON = {"Accept": "application/json"}
 
 class MistConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    cloud: MistCloud
-    org_id: uuid.UUID
+    cloud: MistCloud = Field(title="Mist cloud")
+    org_id: uuid.UUID = Field(title="Organization ID")
 
 
 class MistSecret(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    api_token: SecretStr = Field(min_length=20, max_length=200)
+    api_token: SecretStr = Field(
+        min_length=20,
+        max_length=200,
+        title="API token",
+        description="Use a token from a dedicated service account with the least privilege the workflows need.",
+    )
 
 
 def _privileges(body: Any) -> list[dict[str, Any]]:

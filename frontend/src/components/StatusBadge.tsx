@@ -2,7 +2,7 @@
 const LABELS: Record<string, string> = {
   invalid_token: "invalid token",
   no_org_access: "no access to this org",
-  unreachable: "Mist unreachable",
+  unreachable: "unreachable",
   unexpected_status: "unexpected response",
   secret_unreadable: "secret unreadable",
 };

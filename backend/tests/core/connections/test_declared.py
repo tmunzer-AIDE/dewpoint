@@ -91,13 +91,17 @@ def test_a_type_without_a_stream_has_no_url_and_no_stream_scope() -> None:
 
 def test_the_listing_keeps_the_shape_the_web_app_reads() -> None:
     listed = MIST.listing()
-    assert {k: v for k, v in listed.items() if k != "config_schema"} == {
+    assert {k: v for k, v in listed.items() if k not in ("config_schema", "secret_schema")} == {
         "key": "mist",
         "label": "Juniper Mist",
         "secret_fields": ["api_token"],
         "clouds": PLUGIN.manifest()["connection_types"][0]["host"]["hosts"],
     }
-    assert listed["config_schema"]["properties"]["org_id"] == {"format": "uuid", "title": "Org Id", "type": "string"}
+    assert listed["config_schema"]["properties"]["org_id"] == {
+        "format": "uuid", "title": "Organization ID", "type": "string"}  # fmt: skip
+    # What a form asks for: the secret's fields with their titles, never a value
+    assert listed["secret_schema"]["properties"]["api_token"]["title"] == "API token"
+    assert listed["secret_schema"]["required"] == ["api_token"]
 
 
 def test_a_uuid_format_is_checked_only_where_declared() -> None:

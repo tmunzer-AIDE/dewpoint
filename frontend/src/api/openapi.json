@@ -802,13 +802,19 @@
             },
             "title": "Secret Fields",
             "type": "array"
+          },
+          "secret_schema": {
+            "additionalProperties": true,
+            "title": "Secret Schema",
+            "type": "object"
           }
         },
         "required": [
           "key",
           "label",
           "config_schema",
-          "secret_fields"
+          "secret_fields",
+          "secret_schema"
         ],
         "title": "ConnectionTypeOut",
         "type": "object"
