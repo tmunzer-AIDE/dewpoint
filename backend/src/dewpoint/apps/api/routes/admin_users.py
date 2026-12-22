@@ -11,8 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dewpoint.apps.api.responses import UserOut
 from dewpoint.core.audit.service import record
 from dewpoint.core.auth.users import Email, EmailTakenError, PasswordPolicyError, create_user, set_password
-from dewpoint.core.http import get_db, require_platform_admin
-from dewpoint.core.models.identity import User
+from dewpoint.core.config import Settings
+from dewpoint.core.http import (
+    active_session,
+    ensure_fresh_reauth,
+    get_db,
+    get_settings_dep,
+    require_platform_admin,
+)
+from dewpoint.core.models.identity import AuthSession, User
 
 router = APIRouter(prefix="/api/v1/admin/users", tags=["admin"])
 
@@ -64,10 +71,17 @@ async def set_user_password(
     user_id: uuid.UUID,
     body: PasswordSetIn,
     admin: User = Depends(require_platform_admin),
+    sess: AuthSession = Depends(active_session),
     db: AsyncSession = Depends(get_db, scope="function"),
+    settings: Settings = Depends(get_settings_dep),
 ) -> Response:
-    """A new password for a user who lost theirs. Every session of theirs ends (the admin's own included, when the
-    admin sets their own here); their second factor is untouched, so the new password alone signs no one in."""
+    """A new password for a user who lost theirs, by an admin who proved a second factor just now. Every session of
+    that user ends. Their second factor is untouched, so the new password alone signs in no one who has enrolled
+    one; a user who never enrolled is asked to at their next sign-in, as after their account was created. An admin's
+    own password changes only where the current one is asked for (`POST /auth/password`)."""
+    ensure_fresh_reauth(sess, settings)
+    if user_id == admin.id:
+        raise HTTPException(409, detail={"error": "own_password"})
     user = await db.get(User, user_id, with_for_update=True)
     if user is None:
         raise HTTPException(404, detail={"error": "not_found"})

@@ -10,7 +10,9 @@ import { Field } from "../components/Field";
 import { LoadError } from "../components/LoadError";
 import { Table, Td, Th } from "../components/Table";
 import { ApiError, client, ok, type Schemas } from "../lib/client";
+import { needsReauth } from "../lib/reauth";
 import { useDocumentTitle } from "../lib/title";
+import { ReauthPrompt } from "./Security";
 
 type User = Schemas["UserOut"];
 
@@ -29,6 +31,7 @@ function refusal(e: unknown): string {
     const said = (Array.isArray(body.violations) ? body.violations : []).map((v) => VIOLATIONS[String(v)]).filter(Boolean);
     return said.length > 0 ? `The password was refused. ${said.join(" ")}` : "The password was refused.";
   }
+  if (e.code === "own_password") return "Change your own password under Security, where your current one is asked for.";
   if (e.status === 403) return "Only a platform admin manages users.";
   return "Check the fields and try again.";
 }
@@ -45,6 +48,8 @@ export function UsersPage({ tenantId }: { tenantId: string }) {
   const [resetting, setResetting] = useState<User | null>(null);
   const [newPassword, setNewPassword] = useState("");
   const [resetError, setResetError] = useState<string | null>(null);
+  // The user whose new password waits for the admin's second factor: asked for when it wasn't proven just now.
+  const [proving, setProving] = useState<User | null>(null);
   useDocumentTitle("Users");
 
   const add = useMutation({
@@ -67,7 +72,11 @@ export function UsersPage({ tenantId }: { tenantId: string }) {
       setNewPassword("");
       setDone(`${user.email} has a new password. Their sessions were ended.`);
     },
-    onError: (e) => setResetError(refusal(e)),
+    onError: (e, user) => {
+      if (!needsReauth(e)) return setResetError(refusal(e));
+      setResetting(null); // the typed password is kept: it's sent again once the second factor is proven
+      setProving(user);
+    },
   });
 
   function submit(e: FormEvent) {
@@ -90,6 +99,11 @@ export function UsersPage({ tenantId }: { tenantId: string }) {
         </p>
       </div>
       {done && <p role="status" className="text-body">{done}</p>}
+      {proving && (
+        <ReauthPrompt why={`Confirm it's you before setting a new password for ${proving.email}.`}
+          onDone={() => { const user = proving; setProving(null); reset.mutate(user); }}
+          onCancel={() => { setProving(null); setNewPassword(""); }} />
+      )}
       {users.isError ? <LoadError what="The users" /> : <Table label="Users" className="max-w-3xl">
         <thead>
           <tr><Th>Email</Th><Th>Account</Th><Th>Added</Th><Th><span className="sr-only">Actions</span></Th></tr>

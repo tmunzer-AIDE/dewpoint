@@ -187,6 +187,7 @@ async def _reset_password(email: str, password: str) -> bool:
             user = await get_user_by_email(s, email)
             if user is None:
                 return False
+            await s.refresh(user, with_for_update=True)  # locked: no other change to the account runs beside this
             await set_password(s, user, password)
             await audit_log.record(s, tenant_id=None, actor_id=None, action="user.password_set", target_type="user",
                                    target_id=str(user.id), details={"by": "cli"})  # fmt: skip

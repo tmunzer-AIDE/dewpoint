@@ -100,3 +100,33 @@ it("says so when the users can't be loaded: someone who isn't a platform admin",
   expect((await screen.findByRole("alert")).textContent).toContain("The users couldn't be loaded");
   expect(screen.queryByRole("table")).toBeNull();
 });
+
+it("asks for the admin's second factor when it wasn't proven just now, then sets the password", async () => {
+  refuse = (method, path) =>
+    method === "POST" && path.endsWith("/password") && sent.filter((r) => r.path.endsWith("/password")).length === 1
+      ? new Response(JSON.stringify({ error: "reauth_required" }), { status: 403 }) : null;
+  show();
+  await userEvent.click(await screen.findByRole("button", { name: "Set password of ops@example.com" }));
+  await userEvent.type(screen.getByLabelText("New password"), "copper-lantern-meadow-77");
+  await userEvent.click(screen.getByRole("button", { name: "Set password", hidden: true }));
+  const prompt = await screen.findByRole("form", { name: "Confirm it's you" });
+  expect(prompt.textContent).toContain("before setting a new password for ops@example.com");
+  await userEvent.type(within(prompt).getByLabelText("Authenticator code"), "123456");
+  await userEvent.click(within(prompt).getByRole("button", { name: "Confirm" }));
+  expect((await screen.findByRole("status")).textContent).toBe("ops@example.com has a new password. Their sessions were ended.");
+  expect(sent.map((r) => r.path)).toEqual([
+    "/api/v1/admin/users/u2/password", "/api/v1/auth/mfa/totp/reauth", "/api/v1/admin/users/u2/password",
+  ]);
+  expect(sent[2]?.body).toEqual({ password: "copper-lantern-meadow-77" });
+});
+
+it("sends an admin to Security for their own password", async () => {
+  refuse = (method) => (method === "POST" ? new Response(JSON.stringify({ error: "own_password" }), { status: 409 }) : null);
+  show();
+  await userEvent.click(await screen.findByRole("button", { name: "Set password of admin@example.com" }));
+  await userEvent.type(screen.getByLabelText("New password"), "copper-lantern-meadow-77");
+  await userEvent.click(screen.getByRole("button", { name: "Set password", hidden: true }));
+  await waitFor(() =>
+    expect(screen.getByRole("alert", { hidden: true }).textContent).toBe("Change your own password under Security, where your current one is asked for."),
+  );
+});
