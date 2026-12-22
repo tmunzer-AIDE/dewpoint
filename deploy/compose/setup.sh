@@ -42,10 +42,10 @@ docker compose up -d --build --wait
 
 # Schedules are refused until this is recorded, once (an upgrade step of earlier builds; nothing to catch up on a
 # new database). The API's container, as the key admin, with Temporal's address for the command's own check.
+# The URL is passed by name, from this script's environment: never on a command line, where `ps` shows it.
 admin_password=$(sed -n 's/^DEWPOINT_ADMIN_DB_PASSWORD=//p' .env)
-docker compose exec -T \
-  -e DEWPOINT_DATABASE_URL="postgresql+asyncpg://dewpoint_admin_login:${admin_password}@postgres/dewpoint" \
-  -e DEWPOINT_TEMPORAL_ADDRESS=temporal:7233 \
+DEWPOINT_DATABASE_URL="postgresql+asyncpg://dewpoint_admin_login:${admin_password}@postgres/dewpoint" \
+  docker compose exec -T -e DEWPOINT_DATABASE_URL -e DEWPOINT_TEMPORAL_ADDRESS=temporal:7233 \
   api dewpoint schedules inventory-cutover --attest --confirm >/dev/null
 
 origin=$(sed -n 's/^DEWPOINT_PUBLIC_ORIGIN=//p' .env)
