@@ -11,6 +11,7 @@ import { EnrollPage } from "./routes/Enroll";
 import { LoginPage } from "./routes/Login";
 import { MembersPage } from "./routes/Members";
 import { NotFound, ScreenError } from "./routes/Problems";
+import { UsersPage } from "./routes/Users";
 import { MfaPage } from "./routes/Mfa";
 import { LazyRunPage, LazyRunsPage } from "./routes/runs/LazyRuns";
 import { SecurityPage } from "./routes/Security";
@@ -96,6 +97,11 @@ function Members() {
   return <MembersPage key={tenantId} tenantId={tenantId} />;
 }
 
+function Users() {
+  const { tenantId } = useParams({ from: "/app/t/$tenantId/settings/users" });
+  return <UsersPage tenantId={tenantId} />;
+}
+
 function WebhookEndpoints() {
   const { tenantId } = useParams({ from: "/app/t/$tenantId/settings/webhooks" });
   return <WebhookEndpointsPage key={tenantId} tenantId={tenantId} />;
@@ -147,6 +153,7 @@ const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: "/t/$t
 const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/", component: SettingsIndex });
 const membersRoute = createRoute({ getParentRoute: () => settingsRoute, path: "members", component: Members });
 const webhooksRoute = createRoute({ getParentRoute: () => settingsRoute, path: "webhooks", component: WebhookEndpoints });
+const usersRoute = createRoute({ getParentRoute: () => settingsRoute, path: "users", component: Users });
 
 /** The app's routes; the router below serves them from the browser's history (tests serve them from memory). */
 export const routeTree = rootRoute.addChildren([
@@ -163,7 +170,7 @@ export const routeTree = rootRoute.addChildren([
     runsRoute,
     runRoute,
     connectionsRoute,
-    settingsRoute.addChildren([settingsIndexRoute, membersRoute, webhooksRoute]),
+    settingsRoute.addChildren([settingsIndexRoute, membersRoute, webhooksRoute, usersRoute]),
   ]),
 ]);
 

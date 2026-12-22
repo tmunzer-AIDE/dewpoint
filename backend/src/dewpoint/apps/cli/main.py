@@ -39,7 +39,13 @@ from dewpoint.core.audit.anchor import AnchorSink, FileAnchorSink, anchor_all, a
 from dewpoint.core.audit.monitor import Catalog, Login, Roster, Scope, drift, watch
 from dewpoint.core.audit.s3 import S3AnchorSink, bucket_problems, read_anchors
 from dewpoint.core.auth.sessions import SESSION_COOKIE
-from dewpoint.core.auth.users import PasswordPolicyError, create_user
+from dewpoint.core.auth.users import (
+    EmailTakenError,
+    PasswordPolicyError,
+    create_user,
+    get_user_by_email,
+    set_password,
+)
 from dewpoint.core.config import Settings, get_settings
 from dewpoint.core.crypto import reencrypt, retire
 from dewpoint.core.crypto.ingress import IngressKey
@@ -140,6 +146,71 @@ def admin_init(email: str = typer.Option(...)) -> None:
         typer.echo(f"password rejected: {', '.join(e.violations)}")
         raise typer.Exit(2) from None
     typer.echo(f"platform admin {email} created. Sign in to enroll MFA.")
+
+
+async def _create_user(email: str, password: str, platform_admin: bool) -> None:
+    engine = make_engine(get_settings().database_url)
+    try:
+        async with make_sessionmaker(engine)() as s, s.begin():
+            user = await create_user(s, email=email, password=password, platform_admin=platform_admin)
+            await audit_log.record(s, tenant_id=None, actor_id=None, action="user.create", target_type="user",
+                                   target_id=str(user.id), details={"by": "cli"})  # fmt: skip
+    finally:
+        await engine.dispose()
+
+
+@admin.command("create-user")
+def admin_create_user(
+    email: str = typer.Option(...),
+    platform_admin: bool = typer.Option(False, "--platform-admin", help="may create tenants and manage users"),
+) -> None:
+    """Create a local account, when no platform admin can reach the web app. The user enrolls MFA at first sign-in.
+    Exit 1 when the email is taken, 2 when the password is refused."""
+    password = os.environ.get("DEWPOINT_INIT_PASSWORD") or typer.prompt(
+        "Password", hide_input=True, confirmation_prompt=True
+    )
+    try:
+        asyncio.run(_create_user(email, password, platform_admin))
+    except PasswordPolicyError as e:
+        typer.echo(f"password rejected: {', '.join(e.violations)}")
+        raise typer.Exit(2) from None
+    except EmailTakenError:
+        typer.echo(f"an account with the email {email} exists")
+        raise typer.Exit(1) from None
+    typer.echo(f"user {email} created. They sign in to enroll MFA.")
+
+
+async def _reset_password(email: str, password: str) -> bool:
+    engine = make_engine(get_settings().database_url)
+    try:
+        async with make_sessionmaker(engine)() as s, s.begin():
+            user = await get_user_by_email(s, email)
+            if user is None:
+                return False
+            await set_password(s, user, password)
+            await audit_log.record(s, tenant_id=None, actor_id=None, action="user.password_set", target_type="user",
+                                   target_id=str(user.id), details={"by": "cli"})  # fmt: skip
+            return True
+    finally:
+        await engine.dispose()
+
+
+@admin.command("reset-password")
+def admin_reset_password(email: str = typer.Option(...)) -> None:
+    """Set a new password for a user, when no platform admin can reach the web app. Their sessions end; their second
+    factor stays as it is. Exit 1 when no account has the email, 2 when the password is refused."""
+    password = os.environ.get("DEWPOINT_INIT_PASSWORD") or typer.prompt(
+        "New password", hide_input=True, confirmation_prompt=True
+    )
+    try:
+        found = asyncio.run(_reset_password(email, password))
+    except PasswordPolicyError as e:
+        typer.echo(f"password rejected: {', '.join(e.violations)}")
+        raise typer.Exit(2) from None
+    if not found:
+        typer.echo(f"no account has the email {email}")
+        raise typer.Exit(1)
+    typer.echo(f"password set for {email}. Their sessions were ended.")
 
 
 def _signing_key() -> Ed25519PrivateKey:

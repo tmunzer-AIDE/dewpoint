@@ -264,13 +264,35 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List Users */
+        get: operations["list_users_api_v1_admin_users_get"];
         put?: never;
         /**
          * Create
          * @description Create a local account. The new user must enroll MFA at first sign-in.
          */
         post: operations["create_api_v1_admin_users_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set User Password
+         * @description A new password for a user who lost theirs. Every session of theirs ends (the admin's own included, when the
+         *     admin sets their own here); their second factor is untouched, so the new password alone signs no one in.
+         */
+        post: operations["set_user_password_api_v1_admin_users__user_id__password_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1187,7 +1209,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Workflows */
+        /**
+         * List Workflows
+         * @description The workflows in use; with `archived=true`, the archived ones instead.
+         */
         get: operations["list_workflows_api_v1_t__tenant_id__workflows_get"];
         put?: never;
         /** Create */
@@ -1249,6 +1274,26 @@ export interface paths {
         put?: never;
         /** Activate */
         post: operations["activate_api_v1_t__tenant_id__workflows__workflow_id__activate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/t/{tenant_id}/workflows/{workflow_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archive
+         * @description Take a workflow out of use: disabled, so nothing starts it, and out of the list. Nothing is deleted.
+         */
+        post: operations["archive_api_v1_t__tenant_id__workflows__workflow_id__archive_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1576,6 +1621,26 @@ export interface paths {
         put?: never;
         /** Publish */
         post: operations["publish_api_v1_t__tenant_id__workflows__workflow_id__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/t/{tenant_id}/workflows/{workflow_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore
+         * @description Bring an archived workflow back into the list. It stays disabled until it's enabled.
+         */
+        post: operations["restore_api_v1_t__tenant_id__workflows__workflow_id__restore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2985,6 +3050,11 @@ export interface components {
             /** New Password */
             new_password: string;
         };
+        /** PasswordSetIn */
+        PasswordSetIn: {
+            /** Password */
+            password: string;
+        };
         /**
          * PickerListOut
          * @description The list a picker's choices come from, in words (the 4f-3 design §4.4): "Mist", "Org sites", "sites".
@@ -4222,6 +4292,17 @@ export interface components {
             /** Password */
             password: string;
         };
+        /** UserOut */
+        UserOut: {
+            /** Created At */
+            created_at: string;
+            /** Email */
+            email: string;
+            /** Id */
+            id: string;
+            /** Is Platform Admin */
+            is_platform_admin: boolean;
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -4385,6 +4466,8 @@ export interface components {
             active_version_id: string | null;
             /** Active Version Number */
             active_version_number: number | null;
+            /** Archived At */
+            archived_at: string | null;
             /** Blocked By */
             blocked_by: string[];
             /** Created At */
@@ -4450,6 +4533,8 @@ export interface components {
             active_version_id: string | null;
             /** Active Version Number */
             active_version_number: number | null;
+            /** Archived At */
+            archived_at: string | null;
             /** Blocked By */
             blocked_by: string[];
             /** Created At */
@@ -4490,6 +4575,8 @@ export interface components {
             active_version_id: string | null;
             /** Active Version Number */
             active_version_number: number | null;
+            /** Archived At */
+            archived_at: string | null;
             /** Blocked By */
             blocked_by: string[];
             /** Created At */
@@ -5047,6 +5134,26 @@ export interface operations {
             };
         };
     };
+    list_users_api_v1_admin_users_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"][];
+                };
+            };
+        };
+    };
     create_api_v1_admin_users_post: {
         parameters: {
             query?: never;
@@ -5066,10 +5173,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["UserOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_user_password_api_v1_admin_users__user_id__password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordSetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -6995,7 +7133,9 @@ export interface operations {
     };
     list_workflows_api_v1_t__tenant_id__workflows_get: {
         parameters: {
-            query?: never;
+            query?: {
+                archived?: boolean;
+            };
             header?: never;
             path: {
                 tenant_id: string;
@@ -7185,6 +7325,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ActivatedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_api_v1_t__tenant_id__workflows__workflow_id__archive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workflow_id: string;
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowOut"];
                 };
             };
             /** @description Validation Error */
@@ -7786,6 +7958,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublishedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_api_v1_t__tenant_id__workflows__workflow_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workflow_id: string;
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowOut"];
                 };
             };
             /** @description Validation Error */

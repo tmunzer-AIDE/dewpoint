@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dewpoint.core.auth.passwords import hash_password, policy_violations
+from dewpoint.core.auth.sessions import revoke_all
 from dewpoint.core.models.identity import User
 
 # Deliberately lenient: self-hosted customers use internal/special-use domains (.local, .internal, .test)
@@ -44,3 +45,13 @@ async def create_user(s: AsyncSession, *, email: str, password: str, platform_ad
     s.add(user)
     await s.flush()
     return user
+
+
+async def set_password(s: AsyncSession, user: User, password: str) -> None:
+    """A new password set for the user by someone else (an administrator, the CLI): every session of theirs ends.
+    Their second factor stays as it is, so the password alone signs no one in."""
+    if v := policy_violations(password, user.email):
+        raise PasswordPolicyError(v)
+    user.password_hash, user.password_changed_at = hash_password(password), datetime.now(UTC)
+    await revoke_all(s, user.id)
+    await s.flush()

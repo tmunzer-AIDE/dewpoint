@@ -3234,6 +3234,21 @@
         "title": "PasswordIn",
         "type": "object"
       },
+      "PasswordSetIn": {
+        "properties": {
+          "password": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "title": "PasswordSetIn",
+        "type": "object"
+      },
       "PickerListOut": {
         "additionalProperties": false,
         "description": "The list a picker's choices come from, in words (the 4f-3 design \u00a74.4): \"Mist\", \"Org sites\", \"sites\".",
@@ -6869,6 +6884,35 @@
         "title": "UserIn",
         "type": "object"
       },
+      "UserOut": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "is_platform_admin": {
+            "title": "Is Platform Admin",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "is_platform_admin",
+          "created_at"
+        ],
+        "title": "UserOut",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -7332,6 +7376,17 @@
             ],
             "title": "Active Version Number"
           },
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
           "blocked_by": {
             "items": {
               "type": "string"
@@ -7435,6 +7490,7 @@
           "id",
           "name",
           "enabled",
+          "archived_at",
           "draft_revision",
           "active_version_id",
           "active_version_number",
@@ -7548,6 +7604,17 @@
             ],
             "title": "Active Version Number"
           },
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
           "blocked_by": {
             "items": {
               "type": "string"
@@ -7648,6 +7715,7 @@
           "id",
           "name",
           "enabled",
+          "archived_at",
           "draft_revision",
           "active_version_id",
           "active_version_number",
@@ -7720,6 +7788,17 @@
               }
             ],
             "title": "Active Version Number"
+          },
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
           },
           "blocked_by": {
             "items": {
@@ -7828,6 +7907,7 @@
           "id",
           "name",
           "enabled",
+          "archived_at",
           "draft_revision",
           "active_version_id",
           "active_version_number",
@@ -8590,6 +8670,29 @@
       }
     },
     "/api/v1/admin/users": {
+      "get": {
+        "operationId": "list_users_api_v1_admin_users_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UserOut"
+                  },
+                  "title": "Response List Users Api V1 Admin Users Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Users",
+        "tags": [
+          "admin"
+        ]
+      },
       "post": {
         "description": "Create a local account. The new user must enroll MFA at first sign-in.",
         "operationId": "create_api_v1_admin_users_post",
@@ -8608,11 +8711,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Create Api V1 Admin Users Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/UserOut"
                 }
               }
             },
@@ -8630,6 +8729,53 @@
           }
         },
         "summary": "Create",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{user_id}/password": {
+      "post": {
+        "description": "A new password for a user who lost theirs. Every session of theirs ends (the admin's own included, when the\nadmin sets their own here); their second factor is untouched, so the new password alone signs no one in.",
+        "operationId": "set_user_password_api_v1_admin_users__user_id__password_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordSetIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set User Password",
         "tags": [
           "admin"
         ]
@@ -11728,6 +11874,7 @@
     },
     "/api/v1/t/{tenant_id}/workflows": {
       "get": {
+        "description": "The workflows in use; with `archived=true`, the archived ones instead.",
         "operationId": "list_workflows_api_v1_t__tenant_id__workflows_get",
         "parameters": [
           {
@@ -11738,6 +11885,16 @@
               "format": "uuid",
               "title": "Tenant Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Archived",
+              "type": "boolean"
             }
           }
         ],
@@ -12050,6 +12207,60 @@
           }
         },
         "summary": "Activate",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/api/v1/t/{tenant_id}/workflows/{workflow_id}/archive": {
+      "post": {
+        "description": "Take a workflow out of use: disabled, so nothing starts it, and out of the list. Nothing is deleted.",
+        "operationId": "archive_api_v1_t__tenant_id__workflows__workflow_id__archive_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Archive",
         "tags": [
           "workflows"
         ]
@@ -13338,6 +13549,60 @@
           }
         },
         "summary": "Publish",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/api/v1/t/{tenant_id}/workflows/{workflow_id}/restore": {
+      "post": {
+        "description": "Bring an archived workflow back into the list. It stays disabled until it's enabled.",
+        "operationId": "restore_api_v1_t__tenant_id__workflows__workflow_id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore",
         "tags": [
           "workflows"
         ]
