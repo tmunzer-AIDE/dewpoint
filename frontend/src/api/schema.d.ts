@@ -640,28 +640,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/platform/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Platform Status
-         * @description What this deployment is, for the UI's banner (engine 2b spec §2.1: a development deployment says so on every
-         *     screen): its environment, or null before it's recorded, and whether production runs are on. Never the Temporal
-         *     namespace or anything else about the infrastructure.
-         */
-        get: operations["platform_status_api_v1_platform_status_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/t/{tenant_id}": {
         parameters: {
             query?: never;
@@ -3028,13 +3006,6 @@ export interface components {
             list: components["schemas"]["PickerListOut"] | null;
             /** Node */
             node: string;
-        };
-        /** PlatformStatusOut */
-        PlatformStatusOut: {
-            /** Environment */
-            environment: ("production" | "development") | null;
-            /** Production Runs */
-            production_runs: boolean;
         };
         /** Position */
         Position: {
@@ -5631,26 +5602,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeTypeOut"][];
-                };
-            };
-        };
-    };
-    platform_status_api_v1_platform_status_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PlatformStatusOut"];
                 };
             };
         };

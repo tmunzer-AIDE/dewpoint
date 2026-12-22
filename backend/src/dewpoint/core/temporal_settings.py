@@ -22,7 +22,7 @@ class TemporalConnection(BaseSettings):
     temporal_tls_cert: str | None = None  # mTLS: the client's certificate file
     temporal_tls_key: str | None = None  # mTLS: its private key file
     temporal_bearer_token_file: str | None = None  # a JWT, reread every TOKEN_REFRESH_S by a long-running process
-    temporal_insecure_dev: bool = False  # plaintext: a deployment recorded as development only
+    temporal_plaintext: bool = False  # no TLS and no client authentication: Temporal on a private network only
 
     @field_validator(*TLS_SETTINGS, mode="before")
     @classmethod

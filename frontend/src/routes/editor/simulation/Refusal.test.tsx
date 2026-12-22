@@ -48,8 +48,8 @@ describe("a refused simulation, in the server's words (§7.7; the Refusals board
   });
 
   it("says why the deployment refused it", () => {
-    const words = "Production runs are off in this deployment: no run starts in a production deployment until its gate lifts (engine 2b spec §2).";
-    show(503, { error: "production_runs_disabled", messages: [words] });
+    const words = "This deployment isn't recorded yet.";
+    show(503, { error: "environment_not_recorded", messages: [words] });
     expect(screen.getByText(words)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });

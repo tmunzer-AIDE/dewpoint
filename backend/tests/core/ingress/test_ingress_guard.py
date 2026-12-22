@@ -4,8 +4,8 @@ nothing unless the recorded environment is `development`, absent included, whate
 
 from sqlalchemy import text
 
-from dewpoint.core.platform.service import PRODUCTION, record_environment
 from tests.core.ingress.support import digest, endpoint, events_of, key, record
+from tests.support.platform import record_production
 
 
 async def test_without_a_recorded_environment_nothing_is_recorded(owner_sessionmaker, ingress_sessionmaker) -> None:
@@ -16,7 +16,7 @@ async def test_without_a_recorded_environment_nothing_is_recorded(owner_sessionm
 
 async def test_in_production_nothing_is_recorded(owner_sessionmaker, ingress_sessionmaker) -> None:
     async with owner_sessionmaker() as s, s.begin():
-        await record_environment(s, environment=PRODUCTION, namespace="default")
+        await record_production(s)
     _, endpoint_id = await endpoint(owner_sessionmaker)
     assert await record(ingress_sessionmaker, endpoint_id, [(key(1), digest(1), b"one")]) == {"outcome": "environment"}
     async with ingress_sessionmaker() as s:

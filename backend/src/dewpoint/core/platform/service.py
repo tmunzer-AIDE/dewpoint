@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What this deployment is (engine 2b spec §2.1): production or development, and the Temporal namespace it uses,
-recorded once. A process that talks to Temporal checks its configured namespace against the record before it starts,
-so a development database can't drive a namespace it wasn't set up for, and a production database can't either. The
-label proves nothing about the data: keeping development's database and namespace apart from production's is the
-operator's job. Its engine worker instances record what they can do (§2.7)."""
+"""The deployment's record: the Temporal namespace it uses, recorded once. A process that talks to Temporal checks
+its configured namespace against the record before it starts, so a database never drives a namespace it wasn't set up
+for. Its engine worker instances record what they can do."""
 
 import json
 import math
@@ -21,11 +19,11 @@ from dewpoint.core.models.platform import DispatcherReport, PlatformSettings, Wo
 from dewpoint.core.models.requests import CurrentBuild
 from dewpoint.core.platform import readiness
 
-PRODUCTION = "production"
-DEVELOPMENT = "development"
-ENVIRONMENTS = (PRODUCTION, DEVELOPMENT)
+# The `environment` column is no longer read. Until the baseline migration drops it, every record holds this value,
+# under which the SQL functions that still look at it restrict nothing.
+_ENVIRONMENT_COLUMN = "development"
 NOT_RECORDED = (
-    "This deployment's environment isn't recorded: run `dewpoint platform init-environment` (Compose's migrate step "
+    "This deployment isn't recorded: run `dewpoint platform init-environment` (Compose's migrate step "
     "does) before starting anything that talks to Temporal."
 )
 
@@ -98,23 +96,20 @@ async def recorded(s: AsyncSession) -> PlatformSettings | None:
     return await s.get(PlatformSettings, 1)
 
 
-async def record_environment(s: AsyncSession, *, environment: str, namespace: str) -> PlatformSettings:
-    """Record it once. Recording the same values again changes nothing; other values are refused: a deployment never
-    changes environment or namespace (a trigger enforces it too)."""
-    if environment not in ENVIRONMENTS:
-        raise ValueError(f"The environment is `production` or `development`, not `{environment}`.")
+async def record_namespace(s: AsyncSession, *, namespace: str) -> PlatformSettings:
+    """Record the deployment's Temporal namespace, once. The same value again changes nothing; another is refused: a
+    deployment never changes namespace (a trigger enforces it too)."""
     if not namespace:
         raise ValueError("The Temporal namespace can't be empty.")
     existing = await recorded(s)
     if existing is None:
-        row = PlatformSettings(id=1, environment=environment, temporal_namespace=namespace)
+        row = PlatformSettings(id=1, environment=_ENVIRONMENT_COLUMN, temporal_namespace=namespace)
         s.add(row)
         await s.flush()
         return row
-    if (existing.environment, existing.temporal_namespace) != (environment, namespace):
+    if existing.temporal_namespace != namespace:
         raise EnvironmentMismatchError(
-            f"This deployment is recorded as {existing.environment}, with the Temporal namespace "
-            f"`{existing.temporal_namespace}`. Neither can change."
+            f"This deployment is recorded with the Temporal namespace `{existing.temporal_namespace}`. It can't change."
         )
     return existing
 

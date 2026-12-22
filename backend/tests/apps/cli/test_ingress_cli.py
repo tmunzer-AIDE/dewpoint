@@ -12,15 +12,15 @@ from typer.testing import CliRunner
 
 from dewpoint.apps.cli.main import app
 from dewpoint.core.db import make_engine, make_sessionmaker
-from dewpoint.core.platform.service import DEVELOPMENT, PRODUCTION, record_environment
+from dewpoint.core.platform.service import record_namespace
 from tests.conftest import _url_for
 
 
-def _record(pg_url: str, environment: str) -> None:
+def _record(pg_url: str) -> None:
     async def run() -> None:
         engine = make_engine(pg_url)
         async with make_sessionmaker(engine)() as s, s.begin():
-            await record_environment(s, environment=environment, namespace="default")
+            await record_namespace(s, namespace="default")
         await engine.dispose()
 
     asyncio.run(run())
@@ -37,8 +37,14 @@ def served(monkeypatch, pg_url, _test_users):  # type: ignore[no-untyped-def]
     return calls
 
 
-def test_in_development_it_serves_without_the_servers_proxy_headers(served, pg_url) -> None:
-    _record(pg_url, DEVELOPMENT)
+def test_before_the_deployment_is_recorded_it_refuses_to_start(served) -> None:
+    result = CliRunner().invoke(app, ["ingress"])
+    assert (result.exit_code, served) == (2, [])
+    assert "isn't recorded" in result.output
+
+
+def test_it_serves_without_the_servers_proxy_headers(served, pg_url) -> None:
+    _record(pg_url)
     result = CliRunner().invoke(app, ["ingress", "--port", "8100"])
     assert result.exit_code == 0, result.output
     # uvicorn's own logging configuration stays off: it would replace the process's
@@ -52,15 +58,6 @@ def test_in_development_it_serves_without_the_servers_proxy_headers(served, pg_u
             "log_level": "info",
         }
     ]
-
-
-def test_outside_development_it_refuses_to_start(served, pg_url) -> None:
-    result = CliRunner().invoke(app, ["ingress"])
-    assert (result.exit_code, served) == (2, [])
-    assert "development deployment" in result.output
-    _record(pg_url, PRODUCTION)
-    result = CliRunner().invoke(app, ["ingress"])
-    assert (result.exit_code, served) == (2, [])
 
 
 @pytest.mark.parametrize("name", ["DEWPOINT_KEK_B64", "DEWPOINT_KEK_PREVIOUS_B64"])

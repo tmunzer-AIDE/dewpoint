@@ -127,9 +127,8 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     needs: [frontend]  # not backend: it builds its own images, and waiting for backend's suite only made CI longer
-    # A development deployment (engine 2b spec §2.1): every compose command below uses the override.
-    # Webhook ingress runs only under its profile (a gated prototype until 2b-4, engine 2b spec §8.3).
-    env: { COMPOSE_FILE: "docker-compose.yml:docker-compose.dev.yml", COMPOSE_PROFILES: ingress }
+    # Webhook ingress runs under its profile.
+    env: { COMPOSE_PROFILES: ingress }
     steps:
       - uses: actions/checkout@v4
       - name: Write CI env

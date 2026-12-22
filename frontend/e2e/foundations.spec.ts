@@ -51,8 +51,6 @@ test.describe.serial("foundations", () => {
     await page.getByRole("link", { name: "Connections" }).click();
     await expect(page).toHaveURL(/\/t\/[0-9a-f-]+\/connections/);
     const connectionsPath = new URL(page.url()).pathname;
-    // This stack is a development deployment (Compose's dev override): every signed-in screen says so.
-    await expect(page.getByRole("note", { name: "Deployment" })).toContainText("Development deployment");
     await expect(page.getByText("No Mist connection yet.")).toBeVisible();
     await expectAccessible(page, "connections");
 

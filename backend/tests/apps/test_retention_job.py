@@ -65,7 +65,7 @@ async def test_each_interval_carries_erasures_on_and_each_sweep_reconciles_compl
         calls.append(f"erase {client}")
         return {}
 
-    async def connected(settings: Any, environment: str) -> str:
+    async def connected(settings: Any) -> str:
         return f"temporal@{settings.temporal_address}"
 
     async def pause(requested: asyncio.Event, seconds: float) -> None:
@@ -149,11 +149,11 @@ async def test_no_erasure_work_reaches_temporal_unless_its_namespace_is_the_depl
     """2b-4a M4 (the owner's ruling, a blocker): erasure pauses and deletes Temporal resources, so the retention process
     compares its namespace with the one the deployment recorded (engine 2b spec §2.1) before it connects; on a mismatch
     (or none recorded) it makes no Temporal call, alerts every interval, and keeps sweeping."""
-    from dewpoint.core.platform.service import DEVELOPMENT, record_environment
+    from dewpoint.core.platform.service import record_namespace
 
     if recorded is not None:
         async with owner_sessionmaker() as s, s.begin():
-            await record_environment(s, environment=DEVELOPMENT, namespace=recorded)
+            await record_namespace(s, namespace=recorded)
     calls: list[str] = []
 
     async def swept(_: Any, *, batch: int) -> sweep.Sweep:

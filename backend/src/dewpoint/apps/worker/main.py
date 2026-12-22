@@ -165,12 +165,12 @@ async def _started(
 ) -> Callable[[asyncio.Event], Awaitable[None]]:
     """Everything before it polls; what serves, until its workers stop."""
     sessionmaker = make_sessionmaker(engine)
-    recorded = await verify_environment(sessionmaker, settings)
+    await verify_environment(sessionmaker, settings)
     keyring = Keyring(KekSet.from_settings(settings))
     report = reporter(sessionmaker, uuid.uuid4(), this_build())
     await start_healthy(lambda: self_check(keyring, sessionmaker), report)
     keys = KeyringKeys(sessionmaker, keyring)
-    client = await temporal_connect(settings, recorded.environment, data_converter=data_converter(keys))
+    client = await temporal_connect(settings, data_converter=data_converter(keys))
     store = DbRunStore(sessionmaker, keys)  # claims, sealed with the same keys (engine 2b spec §3.1)
     guard = Guard(resolver=SystemResolver(), allowlist=allowlist.source(sessionmaker))  # plugins-3 D7, D8
     plugins = installed_plugins()

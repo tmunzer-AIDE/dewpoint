@@ -39,7 +39,7 @@ from dewpoint.core.crypto.keys import KeySource
 from dewpoint.core.db import tenant_scope
 from dewpoint.core.models.runs import Run
 from dewpoint.core.models.workflows import WorkflowVersion
-from dewpoint.core.platform.service import NOT_RECORDED, PRODUCTION, recorded
+from dewpoint.core.platform.service import NOT_RECORDED, recorded
 from dewpoint.core.plugins import lifecycle
 from dewpoint.core.runs import service as runs
 from dewpoint.core.workflows.service import lock_for_admission, other_abi
@@ -49,11 +49,6 @@ from dewpoint.engine.runtime.ids import run_workflow_id
 from dewpoint.engine.runtime.workflow import RunGraph
 
 START_FAILED = "start_failed"
-PRODUCTION_RUNS_DISABLED = (
-    "Production runs are off in this deployment: no run starts in a production deployment until its gate lifts "
-    "(engine 2b spec §2). A development deployment, on its own database and Temporal namespace, runs synthetic "
-    "fixtures."
-)
 NO_CURRENT_BUILD = (
     "No Dewpoint build is current in the `dewpoint-engine` deployment, so no worker would run it: make one current "
     "with `dewpoint deployment set-current`."
@@ -125,13 +120,11 @@ async def admit(
     The trigger is claimed last, before the row, in the same transaction (engine 2b spec §3.5): a refused one leaves
     nothing. `keys` seal its claims; a trigger that makes none needs none.
 
-    First, what this deployment is (engine 2b spec §2.3): with no record, or in production while the gate is off, it
-    admits nothing — every start path comes through here, the dev CLI included."""
+    First, the deployment's record: without one (`dewpoint platform init-environment` hasn't run) it admits nothing.
+    Every start path comes through here, the dev CLI included."""
     platform = await recorded(s)
     if platform is None:
         raise NotAdmissibleError([NOT_RECORDED])
-    if platform.environment == PRODUCTION and not platform.production_runs:
-        raise NotAdmissibleError([PRODUCTION_RUNS_DISABLED])
     await tenant_scope(s, tenant_id)
     version = await s.get(WorkflowVersion, version_id)
     if version is None:
@@ -299,7 +292,6 @@ _NO_KEYS = _NoKeys()
 
 __all__ = [
     "START_FAILED",
-    "PRODUCTION_RUNS_DISABLED",
     "NO_CURRENT_BUILD",
     "START_RETRY_S",
     "Admitted",

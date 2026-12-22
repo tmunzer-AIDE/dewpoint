@@ -15,7 +15,6 @@ from sqlalchemy import text
 
 from dewpoint.apps import admission
 from dewpoint.apps.dispatcher import matching
-from dewpoint.core.platform.service import PRODUCTION, record_environment
 from tests.apps.dispatcher.inbound import (
     bind,
     counters,
@@ -25,7 +24,6 @@ from tests.apps.dispatcher.inbound import (
     lock_waiters,
     requests_of,
     send,
-    stored,
 )
 from tests.apps.test_admission import KEYS
 from tests.core.ingress.support import RECORD
@@ -146,18 +144,6 @@ async def test_an_events_request_names_the_endpoint_it_came_through(
                                      "where idempotency_key like :k"), {"k": f"evt:{event_id}:%"})  # fmt: skip
         row = found.one()
     assert (row.status, row.rerun_of, row.trigger_id) == ("queued" if enabled else "refused", None, dev.endpoint_id)
-
-
-async def test_with_the_gate_off_nothing_is_matched(ready, owner_sessionmaker, dispatch_sessionmaker) -> None:
-    async with owner_sessionmaker() as s, s.begin():  # a production deployment, its runs off by default (the gate)
-        await record_environment(s, environment=PRODUCTION, namespace="default")
-    await bind(owner_sessionmaker, ready)
-    event_id = await stored(owner_sessionmaker, ready, ALARM)
-    assert await matched(dispatch_sessionmaker, ready, event_id) == "gate_off"
-    assert await matching.match_once(dispatch_sessionmaker, KEYS, matching.Verified()) == {"gate_off": 1}
-    state = await event_state(owner_sessionmaker, event_id)
-    assert (state["status"], state["attempts"], state["next_attempt_at"]) == ("pending", 0, None)
-    assert await requests_of(owner_sessionmaker, event_id) == []
 
 
 @pytest.mark.parametrize("status", ["erasing", "erased"])  # erased: a retained tombstone (2b-4a M4)

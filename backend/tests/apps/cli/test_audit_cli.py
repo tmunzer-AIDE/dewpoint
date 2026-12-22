@@ -123,12 +123,16 @@ def test_a_failed_run_ends_the_anchor_job_with_exit_1(tmp_path, monkeypatch) -> 
 
 
 async def _deployment(url: str, environment: str) -> None:
-    from dewpoint.core.platform.service import record_environment
+    from dewpoint.core.platform.service import record_namespace
+    from tests.support.platform import record_production
 
     engine = make_engine(url)
     try:
         async with make_sessionmaker(engine)() as s, s.begin():
-            await record_environment(s, environment=environment, namespace="default")
+            if environment == "production":
+                await record_production(s)
+            else:
+                await record_namespace(s, namespace="default")
     finally:
         await engine.dispose()
 

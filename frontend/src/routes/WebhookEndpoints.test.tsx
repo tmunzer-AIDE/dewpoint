@@ -18,10 +18,9 @@ const bound = (id: string, workflow: string, topic: string | null): EndpointBind
   id, endpoint_id: "e1", workflow_id: workflow, enabled: true, filter: topic ? [{ pointer: "/topic", value: topic }] : [],
 });  // prettier-ignore
 
-function api(role: string, environment: string | null = "production", more: Record<string, () => Response | Promise<Response>> = {}) {
+function api(role: string, more: Record<string, () => Response | Promise<Response>> = {}) {
   return fakeApi({
     "GET /api/v1/t/t1": () => json({ id: "t1", name: "Acme", slug: "acme", require_passkey: false, role }),
-    "GET /api/v1/platform/status": () => json({ environment, production_runs: false }),
     "GET /api/v1/trigger-types": () => json([MIST]),
     "GET /api/v1/t/t1/workflows": () => json([{ id: "w1", name: "AP report" }, { id: "w2", name: "Site audit" }]),
     "GET /api/v1/t/t1/webhook-endpoints": () => json({ endpoints: [ENDPOINT, TICKETING, LAB] }),
@@ -60,19 +59,6 @@ describe("Settings → Webhook endpoints", () => {
     expect(screen.getByText(/An endpoint is turned off rather than deleted/)).toBeTruthy();
   });
 
-  it("says a deployment receives no webhooks yet outside development, and nothing in development", async () => {
-    api("editor", "production");
-    await show();
-    expect(await screen.findByText("This deployment doesn't receive webhooks yet: only development deployments do, for now.")).toBeTruthy();
-  });
-
-  it("says nothing of it in a development deployment", async () => {
-    api("editor", "development");
-    await show();
-    await within(table()).findByText("Mist prod");
-    expect(screen.queryByText(/doesn't receive webhooks yet/)).toBeNull();
-  });
-
   it("shows an endpoint's details: the workflows it starts, with their topics, and its path", async () => {
     api("editor");
     await show();
@@ -84,7 +70,7 @@ describe("Settings → Webhook endpoints", () => {
   });
 
   it("makes a Mist endpoint from its name alone, and shows its token once", async () => {
-    const sent = api("editor", "development", { "POST /api/v1/t/t1/webhook-endpoints": () => json({ ...ENDPOINT, id: "e9", secret: "tok-123" }, 201) });
+    const sent = api("editor", { "POST /api/v1/t/t1/webhook-endpoints": () => json({ ...ENDPOINT, id: "e9", secret: "tok-123" }, 201) });
     await show();
     await userEvent.click(await screen.findByRole("button", { name: "＋ Endpoint" })); // once the role is known
     const form = screen.getByRole("form", { name: "New endpoint" });
@@ -102,7 +88,7 @@ describe("Settings → Webhook endpoints", () => {
   });
 
   it("makes another sender's endpoint, its proof, events and ids fixed, and says a refused field at its field", async () => {
-    const sent = api("editor", "development", {
+    const sent = api("editor", {
       "POST /api/v1/t/t1/webhook-endpoints": () => json({ error: "endpoint_invalid", fields: ["id_pointer"] }, 422),
     });
     await show();
@@ -123,7 +109,7 @@ describe("Settings → Webhook endpoints", () => {
   });
 
   it("rotates a token after asking, and shows the new one once", async () => {
-    const sent = api("editor", "development", { "POST /api/v1/t/t1/webhook-endpoints/e1/secret": () => json({ id: "e1", secret: "tok-new" }) });
+    const sent = api("editor", { "POST /api/v1/t/t1/webhook-endpoints/e1/secret": () => json({ id: "e1", secret: "tok-new" }) });
     await show();
     await userEvent.click(await within(table()).findByRole("button", { name: "Mist prod, details" }));
     await userEvent.click(within(table()).getByRole("button", { name: "Rotate the token…" }));
@@ -135,7 +121,7 @@ describe("Settings → Webhook endpoints", () => {
   });
 
   it("edits what may change, beside what was fixed when it was made", async () => {
-    const sent = api("editor", "development", { "PATCH /api/v1/t/t1/webhook-endpoints/e2": () => json({ ...TICKETING, name: "Tickets" }) });
+    const sent = api("editor", { "PATCH /api/v1/t/t1/webhook-endpoints/e2": () => json({ ...TICKETING, name: "Tickets" }) });
     await show();
     await userEvent.click(await within(table()).findByRole("button", { name: "Ticketing, details" }));
     await userEvent.click(within(table()).getByRole("button", { name: "Edit" }));
@@ -152,7 +138,7 @@ describe("Settings → Webhook endpoints", () => {
 
   it("gives focus to a made endpoint's token, and back to an edited one's details once its form closes", async () => {
     // The final review: creating one, or saving or cancelling an edit, left focus on the page's body.
-    api("editor", "development", {
+    api("editor", {
       "POST /api/v1/t/t1/webhook-endpoints": () => json({ ...ENDPOINT, id: "e9", name: "Mist lab 2", secret: "tok-9" }, 201),
       "PATCH /api/v1/t/t1/webhook-endpoints/e2": () => json(TICKETING),
     });
@@ -178,7 +164,7 @@ describe("Settings → Webhook endpoints", () => {
 
   it("names an endpoint's sender by its key while the senders there are can't be read, never as unknown", async () => {
     // The final review: a pending or failed /trigger-types read as "An unknown sender (mist.webhook)".
-    api("editor", "development", { "GET /api/v1/trigger-types": () => json({ error: "unavailable" }, 503) });
+    api("editor", { "GET /api/v1/trigger-types": () => json({ error: "unavailable" }, 503) });
     await show();
     await within(table()).findByRole("button", { name: "Mist prod, details" });
     expect(table().textContent).not.toContain("An unknown sender");
@@ -187,7 +173,7 @@ describe("Settings → Webhook endpoints", () => {
 
   it("says a refused allowlist to whoever reads the allowlist", async () => {
     // The final review: the refusal showed, but the control wasn't described by it.
-    api("editor", "development", { "POST /api/v1/t/t1/webhook-endpoints": () => json({ error: "endpoint_invalid", fields: ["allowlist"] }, 422) });
+    api("editor", { "POST /api/v1/t/t1/webhook-endpoints": () => json({ error: "endpoint_invalid", fields: ["allowlist"] }, 422) });
     await show();
     await userEvent.click(await screen.findByRole("button", { name: "＋ Endpoint" }));
     const form = screen.getByRole("form", { name: "New endpoint" });
@@ -198,7 +184,7 @@ describe("Settings → Webhook endpoints", () => {
 
   it("opens the optional settings a refusal is about, and gives the refused control focus", async () => {
     // The review of the final head: refused while folded away, the allowlist's error stayed hidden; nothing showed.
-    api("editor", "development", { "POST /api/v1/t/t1/webhook-endpoints": () => json({ error: "endpoint_invalid", fields: ["allowlist"] }, 422) });
+    api("editor", { "POST /api/v1/t/t1/webhook-endpoints": () => json({ error: "endpoint_invalid", fields: ["allowlist"] }, 422) });
     await show();
     await userEvent.click(await screen.findByRole("button", { name: "＋ Endpoint" }));
     const form = screen.getByRole("form", { name: "New endpoint" });
@@ -216,7 +202,7 @@ describe("Settings → Webhook endpoints", () => {
   it("says each refused pointer and header to whoever reads it", async () => {
     // The review of the final head: the list's pointer, the id's pointer and header were marked invalid without why.
     let fields = ["events_pointer", "id_pointer"];
-    api("editor", "development", { "POST /api/v1/t/t1/webhook-endpoints": () => json({ error: "endpoint_invalid", fields }, 422) });
+    api("editor", { "POST /api/v1/t/t1/webhook-endpoints": () => json({ error: "endpoint_invalid", fields }, 422) });
     await show();
     await userEvent.click(await screen.findByRole("button", { name: "＋ Endpoint" }));
     const form = screen.getByRole("form", { name: "New endpoint" });
@@ -235,7 +221,7 @@ describe("Settings → Webhook endpoints", () => {
 
   it("tells the workflows an endpoint starts while they load from when they couldn't be read", async () => {
     // 4c-3b's final review: both showed "–".
-    api("editor", "development", {
+    api("editor", {
       "GET /api/v1/t/t1/webhook-endpoints/e1/bindings": () => new Promise<Response>(() => undefined), // still loading
       "GET /api/v1/t/t1/webhook-endpoints/e2/bindings": () => json({ error: "http_error" }, 500),
     });
@@ -249,7 +235,7 @@ describe("Settings → Webhook endpoints", () => {
   it("keeps a known count when a refresh fails, and says the refresh failed", async () => {
     // The review of the deferred minors: a failed background refresh replaced a known count with "couldn't be read".
     let failing = false;
-    api("editor", "development", {
+    api("editor", {
       "GET /api/v1/t/t1/webhook-endpoints/e1/bindings": () =>
         failing ? json({ error: "http_error" }, 500) : json({ bindings: [bound("b1", "w1", "device-events"), bound("b2", "w2", "alarms")] }),
     });
@@ -268,14 +254,14 @@ describe("Settings → Webhook endpoints", () => {
   });
 
   it("turns an endpoint off at once", async () => {
-    const sent = api("editor", "development", { "PATCH /api/v1/t/t1/webhook-endpoints/e1": () => json({ ...ENDPOINT, enabled: false }) });
+    const sent = api("editor", { "PATCH /api/v1/t/t1/webhook-endpoints/e1": () => json({ ...ENDPOINT, enabled: false }) });
     await show();
     await userEvent.click(await within(table()).findByRole("switch", { name: "Mist prod" }));
     await vi.waitFor(() => expect(sent.find((r) => r.method === "PATCH")?.body).toEqual({ enabled: false }));
   });
 
   it("shows a viewer every endpoint, read only, and says why", async () => {
-    api("viewer", "development");
+    api("viewer");
     await show();
     expect(await screen.findByText(/Making and changing endpoints needs the editor role./)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "＋ Endpoint" })).toBeNull();

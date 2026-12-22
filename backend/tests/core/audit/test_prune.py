@@ -17,7 +17,7 @@ from dewpoint.core.audit.anchor import FileAnchorSink, anchor_all, verify_anchor
 from dewpoint.core.audit.prune import PruningDisabledError, prune
 from dewpoint.core.audit.service import record, verify_chain
 from dewpoint.core.db import tenant_scope
-from dewpoint.core.platform.service import PRODUCTION, record_environment
+from tests.support.platform import record_production
 
 DAYS = 400
 CANONICAL = text(
@@ -163,7 +163,7 @@ async def test_audit_pruning_is_refused_in_production_until_an_off_host_sink(age
                                                                              auditor_sessionmaker) -> None:  # fmt: skip
     """Ruling D5: disabled in production until #3's sink is configured; 2b-4a has no such sink."""
     async with owner_sessionmaker() as s, s.begin():
-        await record_environment(s, environment=PRODUCTION, namespace="default")
+        await record_production(s)
     seqs = await _seqs(owner_sessionmaker, aged["scope"])
     entries = len(aged["sink"].entries())
     with pytest.raises(PruningDisabledError):

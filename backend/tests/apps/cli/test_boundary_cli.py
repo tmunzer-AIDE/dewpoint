@@ -56,11 +56,11 @@ def _deployment(monkeypatch: pytest.MonkeyPatch, pg_url: str, answer: DescribeNa
     _env(monkeypatch, pg_url, DEWPOINT_KEK_B64=KEK)
     _recorded(pg_url)
     if tls:
-        monkeypatch.delenv("DEWPOINT_TEMPORAL_INSECURE_DEV", raising=False)
+        monkeypatch.delenv("DEWPOINT_TEMPORAL_PLAINTEXT", raising=False)
     get_settings.cache_clear()
     asked = _Asked(answer)
 
-    async def connect(settings: object, environment: str, **kwargs: object) -> object:
+    async def connect(settings: object, **kwargs: object) -> object:
         return asked.client
 
     async def via_api(_client: object, **kwargs: Any) -> dict[str, Any]:

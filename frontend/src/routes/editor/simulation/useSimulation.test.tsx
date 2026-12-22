@@ -71,10 +71,10 @@ describe("a simulation the editor sends (§7.1, §7.2)", () => {
   });
 
   it("refused by the deployment says so too: a 503 in the server's words isn't a lost answer", async () => {
-    answers.set(`POST ${BASE}`, () => json({ error: "production_runs_disabled", messages: ["Production runs are off in this deployment."] }, 503));
+    answers.set(`POST ${BASE}`, () => json({ error: "environment_not_recorded", messages: ["This deployment isn't recorded yet."] }, 503));
     const { result } = session();
     await act(() => result.current.start(freeze(14, { input: {} })));
-    expect(result.current.local).toMatchObject({ kind: "refused", error: { status: 503, code: "production_runs_disabled" } });
+    expect(result.current.local).toMatchObject({ kind: "refused", error: { status: 503, code: "environment_not_recorded" } });
     answers.set(`POST ${BASE}`, () => new Response("Bad gateway", { status: 502 })); // a proxy's, not the API's
     await act(() => result.current.start(freeze(14, { input: {} })));
     expect(result.current.local.kind).toBe("unknown");

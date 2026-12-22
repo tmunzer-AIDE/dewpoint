@@ -380,17 +380,10 @@ def administration_sink(settings: Settings) -> AdministrationSink | None:
 
 
 def required_sink(settings: Settings) -> AdministrationSink | None:
-    """The administration sink; in production none is a refusal (the plan's ruling 7), elsewhere a warning."""
+    """The administration sink; none is a warning."""
     sink = administration_sink(settings)
     if sink is None:
-        if settings.environment == "production":
-            why = (
-                "refused: production records its administration off the database host first: set "
-                "DEWPOINT_AUDIT_S3_BUCKET (D6's bucket) and this identity's put-only credentials"
-            )
-            typer.echo(why, err=True)
-            raise typer.Exit(2)
-        typer.echo(f"no off-host record: a {settings.environment} deployment without D6's bucket", err=True)
+        typer.echo("no off-host record: DEWPOINT_AUDIT_S3_BUCKET isn't set", err=True)
     return sink
 
 

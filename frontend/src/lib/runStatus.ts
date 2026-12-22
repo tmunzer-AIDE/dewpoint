@@ -56,8 +56,7 @@ export const runId = (id: string) => id.slice(0, 8);
 const REASONS: Record<string, string> = {
   input_invalid: "Its input didn't fit the workflow's input.",
   tenant_erasing: "The tenant is being erased: it starts no run.",
-  production_runs_disabled: "Production runs are off in this deployment.",
-  environment_not_recorded: "This deployment's environment isn't recorded, so it starts no live run.",
+  environment_not_recorded: "This deployment isn't recorded yet, so it starts no live run.",
   workflow_disabled: "The workflow is disabled.",
   not_active: "The workflow has no published version.",
   no_current_build: "No current build was recorded, so its version couldn't be checked.",

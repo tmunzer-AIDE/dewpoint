@@ -37,7 +37,7 @@ from dewpoint.engine.handles import InputTooDeepError, NestingError, StoredClaim
 router = APIRouter(prefix="/api/v1", tags=["runs"])
 KEY_MAX = 255
 CSV_BUSY = {"error": "csv_busy"}  # every CSV slot of this process held: ask again (2b-4b M3)
-UNAVAILABLE = {admission.PRODUCTION_RUNS_DISABLED, admission.ENVIRONMENT_NOT_RECORDED, admission.NO_CURRENT_BUILD}
+UNAVAILABLE = {admission.ENVIRONMENT_NOT_RECORDED, admission.NO_CURRENT_BUILD}
 INVALID = {INPUT_INVALID, SECRET_INDEX_LIMIT, admission.CSV_MAPPING_INVALID}
 NOT_FOUND = {admission.UPLOAD_NOT_FOUND}  # whoever's it is: an upload is its owner's only
 GONE = {admission.UPLOAD_EXPIRED}

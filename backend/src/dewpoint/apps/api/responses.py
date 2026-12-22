@@ -112,11 +112,6 @@ class ConnectionDetailOut(ConnectionOut):
     cooldowns: list[CooldownOut] | None
 
 
-class PlatformStatusOut(_Answer):
-    environment: Literal["production", "development"] | None
-    production_runs: bool
-
-
 SideEffect = Literal["none", "idempotent", "keyed", "reconcilable", "ambiguous"]
 
 

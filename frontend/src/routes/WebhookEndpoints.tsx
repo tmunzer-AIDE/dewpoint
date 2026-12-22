@@ -14,7 +14,6 @@ import { Switch } from "../components/Switch";
 import { Table, Td, Th } from "../components/Table";
 import { announce } from "../lib/announce";
 import { proofWords, secretWords, senderWords } from "../lib/endpoints";
-import { usePlatformStatus } from "../lib/platform";
 import { useDocumentTitle } from "../lib/title";
 import {
   endpointBindingsQuery, endpointsQuery, rotateSecret, topicOf, triggerTypesQuery, updateEndpoint, type Endpoint, type EndpointBinding,
@@ -43,7 +42,6 @@ export function WebhookEndpointsPage({ tenantId }: { tenantId: string }) {
   const manage = canEdit(tenant.data?.role);
   const endpoints = useQuery(endpointsQuery(tenantId));
   const types = useQuery(triggerTypesQuery);
-  const platform = usePlatformStatus();
   const workflows = useQuery(workflowsQuery(tenantId));
   const list = endpoints.data?.endpoints ?? [];
   const bindings = useQueries({ queries: list.map((e) => endpointBindingsQuery(tenantId, e.id)) });
@@ -158,9 +156,6 @@ export function WebhookEndpointsPage({ tenantId }: { tenantId: string }) {
           Where other systems send events. {manage ? "A workflow picks an endpoint in its Triggers." : "Making and changing endpoints needs the editor role."}
         </p>
       </div>
-      {platform.isSuccess && platform.data.environment !== "development" && (
-        <p className="text-small text-warn-ink">This deployment doesn&apos;t receive webhooks yet: only development deployments do, for now.</p>
-      )}
       {error && <p role="alert" className="text-body text-danger">{error}</p>}
       {shown && (
         <div role="status" className="flex max-w-2xl flex-col gap-2 rounded-lg border border-line-strong bg-surface p-4">

@@ -13,10 +13,9 @@ from dewpoint.apps.dispatcher.main import run as run_dispatcher
 from dewpoint.apps.worker.main import run
 from dewpoint.core.config import Settings, get_settings
 from dewpoint.core.platform.service import (
-    DEVELOPMENT,
     EnvironmentMismatchError,
     EnvironmentNotRecordedError,
-    record_environment,
+    record_namespace,
 )
 from tests.conftest import _url_for
 
@@ -42,7 +41,7 @@ async def test_a_worker_wont_serve_another_namespace(
     pg_url: str, owner_sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
     async with owner_sessionmaker() as s, s.begin():
-        await record_environment(s, environment=DEVELOPMENT, namespace="dewpoint-dev")
+        await record_namespace(s, namespace="dewpoint-dev")
     with pytest.raises(EnvironmentMismatchError, match="configured for `default`"):
         await run(worker_settings(pg_url))
 
@@ -65,6 +64,6 @@ async def test_a_dispatcher_wont_drive_another_namespace(
 ) -> None:
     """Engine 2b spec §2.1: every process that talks to Temporal checks its namespace first, the dispatcher too."""
     async with owner_sessionmaker() as s, s.begin():
-        await record_environment(s, environment=DEVELOPMENT, namespace="dewpoint-dev")
+        await record_namespace(s, namespace="dewpoint-dev")
     with pytest.raises(EnvironmentMismatchError, match="configured for `default`"):
         await run_dispatcher(worker_settings(pg_url))

@@ -13,7 +13,7 @@ MAX_RETENTION_S = 30 * 86400
 def problems(answer: DescribeNamespaceResponse, *, plaintext: bool) -> list[str]:
     found: list[str] = []
     if plaintext:
-        found.append("plaintext: TLS isn't verified (DEWPOINT_TEMPORAL_INSECURE_DEV, development only)")
+        found.append("plaintext: TLS isn't verified (DEWPOINT_TEMPORAL_PLAINTEXT)")
     config = answer.config
     if not config.HasField("workflow_execution_retention_ttl"):
         found.append("no retention reported")

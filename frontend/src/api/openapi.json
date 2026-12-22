@@ -3289,36 +3289,6 @@
         "title": "PickerOut",
         "type": "object"
       },
-      "PlatformStatusOut": {
-        "additionalProperties": false,
-        "properties": {
-          "environment": {
-            "anyOf": [
-              {
-                "enum": [
-                  "production",
-                  "development"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Environment"
-          },
-          "production_runs": {
-            "title": "Production Runs",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "environment",
-          "production_runs"
-        ],
-        "title": "PlatformStatusOut",
-        "type": "object"
-      },
       "Position": {
         "additionalProperties": false,
         "properties": {
@@ -9288,28 +9258,6 @@
         "summary": "Node Types",
         "tags": [
           "node-types"
-        ]
-      }
-    },
-    "/api/v1/platform/status": {
-      "get": {
-        "description": "What this deployment is, for the UI's banner (engine 2b spec \u00a72.1: a development deployment says so on every\nscreen): its environment, or null before it's recorded, and whether production runs are on. Never the Temporal\nnamespace or anything else about the infrastructure.",
-        "operationId": "platform_status_api_v1_platform_status_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PlatformStatusOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Platform Status",
-        "tags": [
-          "platform"
         ]
       }
     },

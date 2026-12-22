@@ -119,7 +119,7 @@ class Stack:
     def app_env(self, url: str) -> list[str]:
         values = {"DEWPOINT_KEK_B64": self.kek, "DEWPOINT_KEK_ID": "probe-1", "DEWPOINT_PUBLIC_ORIGIN": ORIGIN,
                   "DEWPOINT_RP_ID": "localhost", "DEWPOINT_TEMPORAL_NAMESPACE": "default",
-                  "DEWPOINT_ENVIRONMENT": "development", "DEWPOINT_DATABASE_URL": url}  # fmt: skip
+                  "DEWPOINT_DATABASE_URL": url}  # fmt: skip
         return [arg for k, v in values.items() for arg in ("-e", f"{k}={v}")]
 
     def up(self) -> dict[str, str]:

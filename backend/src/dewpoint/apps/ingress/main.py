@@ -35,7 +35,6 @@ from dewpoint.core import logs
 from dewpoint.core.crypto.ingress import DEDUPE_KEY, IngressKey, UnknownIngressKeyError, previous_of
 from dewpoint.core.db import make_engine, make_sessionmaker, unavailable
 from dewpoint.core.ingress.parsing import MalformedError
-from dewpoint.core.platform.service import DEVELOPMENT
 
 log = structlog.get_logger("dewpoint.ingress")
 
@@ -62,13 +61,13 @@ def refuse_key_encryption_key(environ: Mapping[str, str]) -> None:
         )
 
 
-async def require_development(sessions: async_sessionmaker[AsyncSession]) -> None:
+async def require_recorded(sessions: async_sessionmaker[AsyncSession]) -> None:
+    """Ingress records nothing before the deployment is: it refuses to start instead of answering 503 to every hook."""
     async with sessions() as s:
-        environment = (await s.execute(text("select ingress_environment()"))).scalar_one_or_none()
-    if environment != DEVELOPMENT:
+        recorded = (await s.execute(text("select ingress_environment()"))).scalar_one_or_none()
+    if recorded is None:
         raise IngressRefusedError(
-            f"refusing to start: ingress serves only a development deployment until engine 2b-4 (recorded: "
-            f"{environment or 'none'})"
+            "refusing to start: this deployment isn't recorded (run `dewpoint platform init-environment`)"
         )
 
 
@@ -114,7 +113,7 @@ def create_app(settings: IngressSettings | None = None, *, clock: Callable[[], f
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        await require_development(app.state.sessionmaker)
+        await require_recorded(app.state.sessionmaker)
         yield
         await app.state.engine.dispose()
 

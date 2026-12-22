@@ -52,9 +52,8 @@ from dewpoint.core.models.requests import RunRequest, RunSlot, TenantRunLimits
 from dewpoint.core.models.runs import ExecutionEvidence
 from dewpoint.core.models.tenancy import Tenant
 from dewpoint.core.models.workflows import DraftSnapshot, WorkflowVersion
-from dewpoint.core.platform.service import PRODUCTION, workers_ready
+from dewpoint.core.platform.service import workers_ready
 from dewpoint.core.plugins import lifecycle
-from dewpoint.core.retention import slo as retention_slo
 from dewpoint.core.runs import service as runs
 from dewpoint.core.workflows.service import other_abi
 from dewpoint.engine.runtime.activities import ENGINE_QUEUE, RunInput
@@ -62,7 +61,6 @@ from dewpoint.engine.runtime.ids import run_workflow_id
 from dewpoint.engine.runtime.workflow import RunGraph
 
 log = structlog.get_logger("dewpoint.dispatcher")
-GATE_LOCK = "dewpoint:production-gate"
 START_DEADLINE = timedelta(seconds=10)  # a start's own deadline: the reconciler's grace period is longer (§7.6)
 MAX_ATTEMPTS = 10  # confirmed refusals before a request is dead (§7.4)
 CANDIDATES = 50  # tenants picked per cycle, each its oldest due request
@@ -79,7 +77,6 @@ START_CHECK_UNAVAILABLE = "start_check_unavailable"  # every send spent, none cr
 START_THROTTLED = "start_throttled"  # every send spent, Temporal throttled or refused each: none created anything
 RETIRING = "retiring"  # a retirement holds the closure's lifecycle lock: back next cycle
 KEY_UNUSABLE = "key_unusable"
-RETENTION_UNHEALTHY = "retention_unhealthy"  # no recent successful sweep, or it left data a day past its cutoff
 ENVELOPE_MESSAGE = (
     "The request's trigger envelope doesn't open or isn't JSON; repairing a key never reopens it (engine 2b spec §7.1)."
 )
@@ -118,15 +115,14 @@ class Starting:
 
 
 # Why a request is left queued, no attempt counted: waiting isn't failing, nor a success that clears its failures
-WAITING = frozenset({"environment_not_recorded", "gate_off", RETENTION_UNHEALTHY, "tenant_erasing", "workers_not_ready",
+WAITING = frozenset({"environment_not_recorded", "tenant_erasing", "workers_not_ready",
                      RETIRING, "no_slot", KEY_UNUSABLE})  # fmt: skip
 
 
 @dataclass(frozen=True)
 class Waiting:
-    """A request left queued, no attempt counted: `gate_off`, `environment_not_recorded`, `retention_unhealthy` (a
-    production deployment's, §10.3), `tenant_erasing`, `workers_not_ready`, `retiring`, `no_slot` or `key_unusable`
-    (`WAITING`)."""
+    """A request left queued, no attempt counted: `environment_not_recorded`, `tenant_erasing`,
+    `workers_not_ready`, `retiring`, `no_slot` or `key_unusable` (`WAITING`)."""
 
     reason: str
 
@@ -278,7 +274,6 @@ async def _begin(
 ) -> Starting | Waiting | Cancelled | Dead | Held | None:
     await lifecycle.assert_read_committed(s)
     await tenant_scope(s, tenant_id)
-    await _lock(s, GATE_LOCK)
     await _lock(s, tenant_lock(tenant_id))
     request = (
         await s.execute(
@@ -312,11 +307,6 @@ async def _begin(
     platform = await s.get(PlatformSettings, 1, populate_existing=True)
     if platform is None:
         return Waiting("environment_not_recorded")
-    if platform.environment == PRODUCTION and not platform.production_runs:
-        return Waiting("gate_off")
-    if platform.environment == PRODUCTION and not await retention_slo.healthy(s):
-        log.warning("dispatch_waiting", reason=RETENTION_UNHEALTHY)
-        return Waiting(RETENTION_UNHEALTHY)
     tenant = await s.get(Tenant, tenant_id, populate_existing=True)
     if tenant is None or tenant.status != "active":
         return Waiting("tenant_erasing")

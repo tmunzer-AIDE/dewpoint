@@ -81,10 +81,10 @@ async def test_a_production_deployment_whose_runs_are_on_keeps_a_whole_capacity(
 ) -> None:  # fmt: skip
     """The owner's ruling on the M3 checkpoint 3: `--unset` never silently restores development rates while production
     ingress is enabled (until D14's own switch: a production deployment with its runs on)."""
-    from dewpoint.core.platform.service import PRODUCTION, record_environment
+    from tests.support.platform import record_production
 
     async with owner_sessionmaker() as s, s.begin():
-        await record_environment(s, environment=PRODUCTION, namespace="default")
+        await record_production(s)
     admin, _ = await admin_of(app, owner_sessionmaker, api_settings)
     async with admin:
         assert (await admin.patch(URL, json=WHOLE | {"attestation": SAID})).status_code == 200

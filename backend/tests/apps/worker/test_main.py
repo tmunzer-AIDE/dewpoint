@@ -43,7 +43,7 @@ def settings(**overrides: Any) -> Settings:
         database_url="postgresql+asyncpg://u:p@localhost/x",
         kek_b64="A" * 43 + "=",
         public_origin="https://dewpoint.test",
-        temporal_insecure_dev=True,  # §10.4: plaintext, in a deployment recorded as development (`recorded` below)
+        temporal_plaintext=True,  # §10.4: plaintext, in a deployment recorded as development (`recorded` below)
         **overrides,
     )
 
