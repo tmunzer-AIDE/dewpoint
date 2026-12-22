@@ -143,8 +143,8 @@ async def delete(
         raise HTTPException(404, detail={"error": "not_found"})
     try:
         await service.delete_connection(db, ctx, conn)
-    except service.ConnectionInUseError:
-        raise HTTPException(409, detail={"error": "connection_in_use"}) from None
+    except service.ConnectionInUseError as e:
+        raise HTTPException(409, detail={"error": "connection_in_use", "workflows": e.workflows}) from None
     return Response(status_code=204)
 
 

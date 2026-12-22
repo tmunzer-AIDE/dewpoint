@@ -51,15 +51,15 @@ test.describe.serial("foundations", () => {
     await page.getByRole("link", { name: "Connections" }).click();
     await expect(page).toHaveURL(/\/t\/[0-9a-f-]+\/connections/);
     const connectionsPath = new URL(page.url()).pathname;
-    await expect(page.getByText("No Mist connection yet.")).toBeVisible();
+    await expect(page.getByText("No connection yet.")).toBeVisible();
     await expectAccessible(page, "connections");
 
     await page.getByTestId("conn-add").click();
     await expectAccessible(page, "connections, adding one");
     await page.getByTestId("conn-name").fill("Acme Prod");
-    await page.getByTestId("conn-cloud").selectOption("emea_01");
-    await page.getByTestId("conn-org").fill("6a1f6c34-6e8e-4b35-9a4c-1f0b8f1f2c11");
-    await page.getByTestId("conn-token").fill("tok_" + "a".repeat(36));
+    await page.getByTestId("conn-config-cloud").selectOption("emea_01");
+    await page.getByTestId("conn-config-org_id").fill("6a1f6c34-6e8e-4b35-9a4c-1f0b8f1f2c11");
+    await page.getByTestId("conn-secret-api_token").fill("tok_" + "a".repeat(36));
     await page.getByTestId("conn-save").click();
     const row = page.getByTestId("conn-row").filter({ hasText: "Acme Prod" });
     await expect(row).toContainText("api.eu.mist.com");
@@ -70,6 +70,27 @@ test.describe.serial("foundations", () => {
     );
     expect(tokenInAField, "the saved token stays in a field").toBe(false);
     await expectAccessible(page, "connections, with a connection");
+
+    // A connection of another type: added with that type's own fields, renamed with its secret kept, then deleted.
+    await page.getByTestId("conn-add").click();
+    await page.getByTestId("conn-type").selectOption("slack");
+    await page.getByTestId("conn-name").fill("Ops channel");
+    await page.getByTestId("conn-secret-webhook_url").fill("https://hooks.slack.com/services/T000/B000/" + "x".repeat(24));
+    await page.getByTestId("conn-save").click();
+    const slack = page.getByTestId("conn-row").filter({ hasText: "Ops channel" });
+    await expect(slack).toContainText("Slack");
+    await expect(page.locator("body")).not.toContainText("hooks.slack.com");
+    await slack.getByRole("button", { name: "Edit Ops channel" }).click();
+    await expectAccessible(page, "connections, editing one");
+    await page.getByTestId("conn-name").fill("Ops alerts");
+    await page.getByTestId("conn-save").click();
+    const renamed = page.getByTestId("conn-row").filter({ hasText: "Ops alerts" });
+    await expect(renamed).toBeVisible();
+    await renamed.getByRole("button", { name: "Delete Ops alerts" }).click();
+    await expectAccessible(page, "connections, deleting one");
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+    await expect(renamed).toHaveCount(0);
+    await expect(row).toBeVisible();
 
     // Settings → Members & roles: the platform admin created the tenant, so owns it.
     await page.getByRole("link", { name: "Settings" }).click();

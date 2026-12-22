@@ -139,7 +139,30 @@ async def update_connection(
 
 
 class ConnectionInUseError(Exception):
-    """An enabled workflow's active closure, or a request that hasn't started, names the connection (plugins-3 D6)."""
+    """An enabled workflow's active closure, or a request that hasn't started, names the connection (plugins-3 D6).
+    `workflows`: the enabled workflows that do, by name; empty when only a request that hasn't started does."""
+
+    def __init__(self, workflows: list[str]) -> None:
+        super().__init__("connection in use")
+        self.workflows = workflows
+
+
+async def using_workflows(s: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> list[str]:
+    """The enabled workflows whose active version, or a workflow it calls, names the connection: by name."""
+    active, closure = aliased(WorkflowVersion), aliased(WorkflowVersion)
+    rows = await s.execute(
+        select(Workflow.name)
+        .join(active, active.id == Workflow.active_version_id)
+        .join(closure, closure.id == any_(active.closure_version_ids))
+        .where(
+            Workflow.tenant_id == tenant_id,
+            Workflow.enabled.is_(True),
+            literal(connection_id, PgUUID(as_uuid=True)) == any_(closure.connection_ids),
+        )
+        .distinct()
+        .order_by(Workflow.name)
+    )
+    return list(rows.scalars())
 
 
 async def get_for_update(s: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> Connection | None:
@@ -199,7 +222,7 @@ async def delete_connection(s: AsyncSession, ctx: TenantContext, conn: Connectio
     names the connection. The row is locked first, so a publish naming it either waits or is seen."""
     await s.execute(select(Connection.id).where(Connection.id == conn.id).with_for_update())
     if await in_use(s, ctx.tenant_id, conn.id):
-        raise ConnectionInUseError()
+        raise ConnectionInUseError(await using_workflows(s, ctx.tenant_id, conn.id))
     await s.delete(conn)
     await record(
         s,

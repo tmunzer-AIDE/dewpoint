@@ -54,8 +54,8 @@ WS_CLOUDS = {
 CONFIG_SCHEMA = {
     "additionalProperties": False,
     "properties": {
-        "cloud": {"enum": list(CLOUDS), "title": "Cloud", "type": "string"},
-        "org_id": {"format": "uuid", "title": "Org Id", "type": "string"},
+        "cloud": {"enum": list(CLOUDS), "title": "Mist cloud", "type": "string"},
+        "org_id": {"format": "uuid", "title": "Organization ID", "type": "string"},
     },
     "required": ["cloud", "org_id"],
     "title": "MistConfig",
@@ -64,7 +64,9 @@ CONFIG_SCHEMA = {
 SECRET_SCHEMA = {
     "additionalProperties": False,
     "properties": {
-        "api_token": {"format": "password", "maxLength": 200, "minLength": 20, "title": "Api Token", "type": "string",
+        "api_token": {"description": "Use a token from a dedicated service account with the least privilege the "
+                                     "workflows need.",
+                      "format": "password", "maxLength": 200, "minLength": 20, "title": "API token", "type": "string",
                       "writeOnly": True, "x-sensitive": True},
     },
     "required": ["api_token"],

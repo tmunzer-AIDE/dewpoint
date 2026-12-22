@@ -60,7 +60,7 @@ class ChatConfig(BaseModel):
 
 class ChatSecret(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    webhook_url: SecretStr = Field(max_length=2048)
+    webhook_url: SecretStr = Field(max_length=2048, title="Webhook URL")
 
 
 CHAT = ConnectionType(

@@ -84,10 +84,14 @@ done. The detail of a task is worked out when the task starts, in its pull reque
 ### 1.3 Connections of every type
 
 - **Changes:** `frontend/src/routes/Connections.tsx`. The add form lists every type from `GET
-  /api/v1/connection-types` and renders `config_schema` with the existing schema form (`lib/schemaForm.ts`) and one
-  password field per name in `secret_fields`. Mist keeps its cloud list.
+  /api/v1/connection-types` and renders the type's `config_schema`, then its `secret_schema` as password fields
+  (`lib/connectionForm.ts`: every type's schemas are flat, so the editor's schema form isn't needed). Mist's cloud
+  is chosen by host.
+- **Changes:** `GET /api/v1/connection-types` also returns each type's `secret_schema` (names, titles and limits,
+  never a value), and the plugins give their connection fields written titles ("Organization ID", "Webhook URL").
 - **Adds:** edit (name and config), replace the secret, and delete, using the existing `PATCH` and `DELETE` routes.
-  Delete shows the workflows that use the connection and asks for confirmation.
+  Delete asks for confirmation; the API still refuses while an enabled workflow or an unstarted run uses the
+  connection, and its refusal now names those workflows.
 - **Not included:** the API's advisory destination preflight from the old 4g proposal. The worker's guard still
   checks every request.
 - **Done when:** a Slack connection created in the UI is offered by the Slack step's connection picker, and an

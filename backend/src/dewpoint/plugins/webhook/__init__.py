@@ -52,7 +52,7 @@ class WebhookConfig(BaseModel):
 
 class WebhookSecret(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    url: SecretStr = Field(max_length=4096)
+    url: SecretStr = Field(max_length=4096, title="URL")
 
 
 WEBHOOK = ConnectionType(

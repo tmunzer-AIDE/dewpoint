@@ -93,8 +93,9 @@ async def test_a_connection_an_enabled_active_version_names_cant_be_deleted(
     cid = await connection(owner_sessionmaker, ctx.tenant_id)
     wf = await create(api_sessionmaker, ctx, graph(str(cid)))
     assert (await publish(api_sessionmaker, ctx, wf, api_settings)).version is not None
-    with pytest.raises(connections.ConnectionInUseError):
+    with pytest.raises(connections.ConnectionInUseError) as refused:
         await _delete(api_sessionmaker, ctx, cid)
+    assert refused.value.workflows == ["W"]  # what the refusal says: the workflows to disable first
     await update(api_sessionmaker, ctx, wf, enabled=False)
     await _delete(api_sessionmaker, ctx, cid)  # nothing enabled names it now
 

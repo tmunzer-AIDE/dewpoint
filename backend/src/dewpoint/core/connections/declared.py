@@ -202,6 +202,7 @@ class DeclaredType:
             "label": self.label,
             "config_schema": self.config_schema,
             "secret_fields": list(self.secret_schema.get("properties", {})),
+            "secret_schema": self.secret_schema,  # what a form asks for: names, titles and limits, never a value
         }
         if self.host is not None and self.host["kind"] == "map" and self.host["field"] == "cloud":
             out["clouds"] = dict(self.host["hosts"])
