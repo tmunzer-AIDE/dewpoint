@@ -19,7 +19,7 @@ from dewpoint.core.db import tenant_scope
 from tests.apps.test_admission import KEYS, SCHEMA, TOKEN, count, current, published
 from tests.apps.test_admission_csv import full_input
 from tests.apps.test_inputs import RECURSIVE, objects
-from tests.apps.test_workflow_ops import publish, save, update
+from tests.apps.test_workflow_ops import archive, publish, save, update
 from tests.support.graphs import G
 
 pytestmark = pytest.mark.usefixtures("development_deployment")
@@ -107,6 +107,21 @@ async def test_a_disabled_workflows_tick_is_refused_as_admission_refuses_it(
     ctx, wf, schedule_id = ready
     await update(api_sessionmaker, ctx, wf, enabled=False)
     assert await ticked(dispatch_sessionmaker, ctx, schedule_id) == "refused:workflow_disabled"
+
+
+async def test_an_archived_workflows_schedule_starts_nothing(
+    ready, owner_sessionmaker, api_sessionmaker, dispatch_sessionmaker
+) -> None:
+    """Simplification 1.5: archiving disables the workflow, so its schedule's firing is refused as any disabled
+    workflow's is, and its schedules are paused in Temporal by their generation, as on any disable."""
+    ctx, wf, schedule_id = ready
+    async with owner_sessionmaker() as s:
+        before = (await s.execute(text("select generation from schedules where id = :i"), {"i": schedule_id})).scalar()
+    await archive(api_sessionmaker, ctx, wf)
+    assert await ticked(dispatch_sessionmaker, ctx, schedule_id) == "refused:workflow_disabled"
+    async with owner_sessionmaker() as s:
+        after = (await s.execute(text("select generation from schedules where id = :i"), {"i": schedule_id})).scalar()
+    assert after == before + 1
 
 
 async def test_an_input_the_active_version_no_longer_takes_is_a_refused_request(

@@ -3,6 +3,7 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 
 from dewpoint.core.plugins import lifecycle
 from dewpoint.core.plugins.lifecycle import Entry
@@ -127,6 +128,43 @@ async def test_disable_and_rename(app, owner_sessionmaker, api_settings) -> None
         assert r.status_code == 200 and r.json()["enabled"] is False and r.json()["name"] == "Renamed"
         taken = await c.patch(f"/api/v1/t/{tid}/workflows/{a['id']}", json={"name": "B"})
         assert taken.status_code == 409 and taken.json() == {"error": "name_taken"}
+
+
+async def test_archive_takes_a_workflow_out_of_use_and_restore_brings_it_back_disabled(
+    app, owner_sessionmaker, api_settings
+) -> None:
+    """Simplification 1.5: an archived workflow is disabled and out of the list, shown only with `archived=true`;
+    it isn't enabled until restored, and a restored one stays disabled. Nothing is deleted. A viewer does neither."""
+    c, tid = await session_client(app, owner_sessionmaker, api_settings, "editor")
+    async with c:
+        a = (await c.post(f"/api/v1/t/{tid}/workflows", json={"name": "A"})).json()
+        b = (await c.post(f"/api/v1/t/{tid}/workflows", json={"name": "B"})).json()
+        assert a["archived_at"] is None and a["enabled"] is True
+        r = await c.post(f"/api/v1/t/{tid}/workflows/{a['id']}/archive")
+        assert r.status_code == 200 and r.json()["enabled"] is False and r.json()["archived_at"] is not None
+        assert (await c.post(f"/api/v1/t/{tid}/workflows/{a['id']}/archive")).status_code == 200  # again: no change
+        names = lambda query: [w["name"] for w in query.json()]  # noqa: E731
+        assert names(await c.get(f"/api/v1/t/{tid}/workflows")) == ["B"]
+        assert names(await c.get(f"/api/v1/t/{tid}/workflows", params={"archived": "true"})) == ["A"]
+        assert (await c.get(f"/api/v1/t/{tid}/workflows/{a['id']}")).json()["name"] == "A"  # still there to open
+        refused = await c.patch(f"/api/v1/t/{tid}/workflows/{a['id']}", json={"enabled": True})
+        assert refused.status_code == 409 and refused.json() == {"error": "archived"}
+        r = await c.post(f"/api/v1/t/{tid}/workflows/{a['id']}/restore")
+        assert r.status_code == 200 and r.json()["archived_at"] is None and r.json()["enabled"] is False
+        assert names(await c.get(f"/api/v1/t/{tid}/workflows")) == ["A", "B"]
+        assert (await c.patch(f"/api/v1/t/{tid}/workflows/{a['id']}", json={"enabled": True})).json()["enabled"] is True
+        assert (await c.post(f"/api/v1/t/{tid}/workflows/{uuid.uuid4()}/archive")).status_code == 404
+    viewer, _ = await member_client(app, owner_sessionmaker, api_settings, tid, "viewer")
+    async with viewer:
+        assert (await viewer.post(f"/api/v1/t/{tid}/workflows/{b['id']}/archive")).status_code == 403
+        assert (await viewer.post(f"/api/v1/t/{tid}/workflows/{b['id']}/restore")).status_code == 403
+    async with owner_sessionmaker() as s:
+        actions = (await s.execute(text("select action from audit_log where target_id = :w and action like "
+                                        "'workflow.%' order by seq"), {"w": a["id"]})).scalars().all()  # fmt: skip
+    assert [x for x in actions if x in ("workflow.archive", "workflow.restore")] == [
+        "workflow.archive",
+        "workflow.restore",
+    ]
 
 
 async def test_reenabling_a_blocked_workflow_is_refused(

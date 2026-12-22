@@ -191,6 +191,7 @@ class WorkflowOut(_Answer):
     id: str
     name: str
     enabled: bool
+    archived_at: str | None  # when it was archived: disabled and out of the list until restored
     draft_revision: int
     active_version_id: str | None
     active_version_number: int | None

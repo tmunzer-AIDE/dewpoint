@@ -174,6 +174,10 @@ class Published:
     warnings: list[Diagnostic]
 
 
+class ArchivedError(Exception):
+    """An archived workflow isn't enabled: it's restored first."""
+
+
 class NotActivatableError(Exception):
     def __init__(self, errors: list[Diagnostic]) -> None:
         super().__init__("; ".join(d.message for d in errors))
@@ -546,6 +550,8 @@ async def update(
     so it takes the lifecycle locks and re-checks executability exactly like activate(). `wf` must be locked
     FOR UPDATE. Returns warnings; raises NotActivatableError when the active version can't run."""
     warnings: list[Diagnostic] = []
+    if enabled and wf.archived_at is not None:
+        raise ArchivedError
     if enabled and not wf.enabled and wf.active_version_id is not None:
         version = await service.get_version(s, wf.id, wf.active_version_id)
         if version is not None:
@@ -557,3 +563,15 @@ async def update(
         )  # fmt: skip
     await service.update_workflow(s, ctx, wf, name=name, enabled=enabled)
     return warnings
+
+
+async def archive(s: AsyncSession, ctx: TenantContext, wf: Workflow) -> None:
+    """Out of use without losing anything: disabled, so no schedule, webhook or person starts it (its schedules pause
+    as on any disable), and left out of the list. Its versions, runs and triggers stay. `wf` is locked FOR UPDATE."""
+    await update(s, ctx, wf, name=None, enabled=False)
+    await service.set_archived(s, ctx, wf, True)
+
+
+async def restore(s: AsyncSession, ctx: TenantContext, wf: Workflow) -> None:
+    """Back in the list, still disabled: enabling it is its own step, with its own checks. `wf` is locked FOR UPDATE."""
+    await service.set_archived(s, ctx, wf, False)

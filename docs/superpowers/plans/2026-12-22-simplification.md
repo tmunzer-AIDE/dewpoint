@@ -99,29 +99,34 @@ done. The detail of a task is worked out when the task starts, in its pull reque
 
 ### 1.4 Users
 
-- **Adds:** Settings → Users, for platform admins: list users, create one (the existing `POST /api/v1/admin/users`),
-  set a new password for one (new `POST /api/v1/admin/users/{user_id}/password`, which revokes that user's sessions
-  and is audited). A `GET /api/v1/admin/users` list route.
+- **Adds:** Settings → Users, for platform admins: list users (`GET /api/v1/admin/users`), create one (the existing
+  `POST /api/v1/admin/users`), set a new password for one (`POST /api/v1/admin/users/{user_id}/password`, which
+  ends that user's sessions, leaves their second factor as it is, and is audited).
 - **Adds:** CLI `dewpoint admin create-user --email` and `dewpoint admin reset-password --email`, for an admin
   locked out of the UI.
-- **Not included:** email invitations and self-service reset; both need outbound email settings.
+- **Not included:** email invitations and self-service reset (both need outbound email settings); resetting a
+  user's second factor; deactivating or deleting an account.
 - **Done when:** a platform admin can create a second user in the UI, add them to the tenant, and that user can
   sign in and enrol MFA.
 
 ### 1.5 Remove a workflow
 
-- **Adds:** `archived_at` on `workflows`. `POST …/workflows/{id}/archive` disables the workflow, removes its
-  schedules and webhook bindings, and hides it from the list; `POST …/workflows/{id}/restore` shows it again,
-  disabled. `DELETE …/workflows/{id}` is allowed only for an archived workflow with no runs left (retention removes
-  runs over time) and answers `409 has_runs` otherwise.
-- **Adds:** in the workflows list: Archive, an "Archived" filter with Restore and Delete, and Duplicate (the
-  existing export followed by import).
+- **Adds:** `archived_at` on `workflows` (migration 0075). `POST …/workflows/{id}/archive` disables the workflow
+  and hides it from the list; `POST …/workflows/{id}/restore` shows it again, disabled; an archived workflow isn't
+  enabled until restored. Its schedules and webhook bindings stay and start nothing, because admission refuses a
+  disabled workflow (schedules are also paused in Temporal, as on any disable).
+- **Adds:** in the workflows list: Archive, an "Archived" view with Restore, and Duplicate (a new workflow from the
+  same draft).
+- **Deferred to after 2.2:** `DELETE …/workflows/{id}`. A workflow's versions are immutable by a trigger that only
+  a tenant's erasure passes, and six tables name a workflow or its versions (schedules with their Temporal
+  schedules among them). The baseline (2.1) and erasure's removal (2.2) simplify both; the delete goes in then.
 - **Done when:** an archived workflow's schedule no longer fires and its webhook no longer matches, proved by a
   test for each.
 
 ### 1.6 A render error doesn't blank the app
 
-- **Adds:** an error boundary at the router root (message, Reload button) and a not-found route.
+- **Adds:** on the router's root, a screen for a render error (message, Reload button; the error goes to the
+  console) and a not-found screen. Both replace the whole page, the navigation included.
 - **Done when:** a test that throws in a route shows the message, and an unknown path shows the not-found page.
 
 ### 1.7 The Mist webhook trigger, confirmed (owner's action)

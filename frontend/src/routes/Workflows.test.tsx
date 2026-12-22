@@ -26,6 +26,8 @@ const START_FORM = {
   workflow_id: "w1", version_id: "v2", version_number: 2, published_at: "2026-10-06T09:00:00Z", published_by: "nadia@corp.test", csv: null, fields: [],
 };  // prettier-ignore
 
+const ARCHIVED = [row({ id: "w7", name: "Old report", enabled: false, archived_at: "2026-10-05T12:00:00Z" })];
+let copyTaken = false;
 let role = "editor";
 let sent: { method: string; path: string; body: unknown }[];
 let patchAnswer: Response | null;
@@ -33,6 +35,7 @@ let exportAnswer: Response | null;
 
 beforeEach(() => {
   role = "editor";
+  copyTaken = false;
   sent = [];
   patchAnswer = null;
   exportAnswer = null;
@@ -49,6 +52,13 @@ beforeEach(() => {
     if (path === "/api/v1/trigger-types") return new Response("[]"); // what New workflow offers to start it
     if (path === "/api/v1/t/t1/webhook-endpoints") return new Response(JSON.stringify({ endpoints: [] }));
     if (path === "/api/v1/t/t1/workflows/w2/export") return exportAnswer ?? new Response(JSON.stringify({ format: "dewpoint.workflow", format_version: 1, name: "Triage", graph: {}, bindings: [] }));
+    if (path === "/api/v1/t/t1/workflows/w2" && request.method === "GET") return new Response(JSON.stringify({ ...ROWS[1], draft: { nodes: ["kept"] } }));
+    if (path === "/api/v1/t/t1/workflows" && request.method === "POST") {
+      const taken = (JSON.parse(text) as { name: string }).name === "Triage copy" && copyTaken;
+      return taken ? new Response(JSON.stringify({ error: "name_taken" }), { status: 409 }) : new Response(JSON.stringify({ ...ROWS[1], id: "w9", draft: {} }), { status: 201 });
+    }
+    if (request.method === "POST" && /\/(archive|restore)$/.test(path)) return new Response(JSON.stringify(ROWS[1]));
+    if (new URL(request.url).searchParams.get("archived") === "true") return new Response(JSON.stringify(ARCHIVED));
     return new Response(JSON.stringify(ROWS));
   });
 });
@@ -234,4 +244,49 @@ it("starts a run from its row and lands on its page (the run form design §5.2)"
   await userEvent.click(await within(form).findByRole("button", { name: "Start the live run" }));
   await vi.waitFor(() => expect(router.state.location.pathname).toBe("/t/t1/runs/r1"));
   expect(sent.filter((r) => r.method === "POST").map((r) => r.path)).toEqual(["/api/v1/t/t1/workflows/w1/runs"]);
+});
+
+const choose = async (name: string, action: string) => {
+  await userEvent.click(within(rowOf(name)).getByRole("button", { name: `Actions for ${name}` }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: action }));
+};
+
+it("archives a workflow from its menu, for who may publish", async () => {
+  role = "admin";
+  await show();
+  await choose("Triage", "Archive");
+  await vi.waitFor(() => expect(sent.some((r) => r.method === "POST" && r.path === "/api/v1/t/t1/workflows/w2/archive")).toBe(true));
+  cleanup();
+  role = "viewer"; // reads and exports: neither copies a workflow nor archives one
+  await show();
+  await userEvent.click(within(rowOf("Triage")).getByRole("button", { name: "Actions for Triage" }));
+  expect(await screen.findByRole("menuitem", { name: "Export" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "Duplicate" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
+});
+
+it("lists the archived workflows apart, each restored from its row", async () => {
+  role = "admin";
+  await show();
+  await userEvent.click(screen.getByRole("button", { name: "Archived" }));
+  const old = (await screen.findByRole("link", { name: "Old report" })).closest("tr")!;
+  expect(screen.getByRole("region", { name: "Archived workflows" })).toBeTruthy();
+  expect(old.textContent).toContain("Archived yesterday");
+  expect(within(old).queryByRole("switch")).toBeNull(); // not switched on from here: restored first
+  await userEvent.click(within(old).getByRole("button", { name: "Restore Old report" }));
+  await vi.waitFor(() => expect(sent.some((r) => r.method === "POST" && r.path === "/api/v1/t/t1/workflows/w7/restore")).toBe(true));
+  await userEvent.click(screen.getByRole("button", { name: "Back to workflows" }));
+  expect(await screen.findByRole("link", { name: "Nightly" })).toBeTruthy();
+});
+
+it("duplicates a workflow's draft under the next free name, and opens the copy", async () => {
+  copyTaken = true;
+  const router = await show();
+  await choose("Triage", "Duplicate");
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/t/t1/workflows/w9"));
+  const made = sent.filter((r) => r.method === "POST" && r.path === "/api/v1/t/t1/workflows");
+  expect(made.map((r) => r.body)).toEqual([
+    { name: "Triage copy", draft: { nodes: ["kept"] } },
+    { name: "Triage copy 2", draft: { nodes: ["kept"] } },
+  ]);
 });

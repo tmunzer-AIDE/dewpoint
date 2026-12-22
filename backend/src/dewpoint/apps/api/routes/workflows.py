@@ -118,6 +118,7 @@ async def _summaries(db: AsyncSession, tenant_id: uuid.UUID, wfs: list[Workflow]
                 "id": str(wf.id),
                 "name": wf.name,
                 "enabled": wf.enabled,
+                "archived_at": wf.archived_at.isoformat() if wf.archived_at else None,
                 "draft_revision": wf.draft_revision,
                 "active_version_id": str(active.id) if active else None,
                 "active_version_number": active.number if active else None,
@@ -169,9 +170,12 @@ def _version_out(v: WorkflowVersion, active_id: uuid.UUID | None, blocked: list[
 
 @router.get("/t/{tenant_id}/workflows", response_model=list[WorkflowOut])
 async def list_workflows(
-    ctx: TenantContext = Depends(require(P.WORKFLOW_VIEW)), db: AsyncSession = Depends(get_db, scope="function")
+    archived: bool = False,
+    ctx: TenantContext = Depends(require(P.WORKFLOW_VIEW)),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> list[dict[str, object]]:
-    return await _summaries(db, ctx.tenant_id, await service.list_workflows(db, ctx.tenant_id))
+    """The workflows in use; with `archived=true`, the archived ones instead."""
+    return await _summaries(db, ctx.tenant_id, await service.list_workflows(db, ctx.tenant_id, archived=archived))
 
 
 @router.post("/t/{tenant_id}/workflows", status_code=201, response_model=WorkflowDetailOut)
@@ -235,12 +239,38 @@ async def patch(
     wf = await _get(db, ctx, workflow_id, for_update=True)
     try:
         warnings = await workflow_ops.update(db, ctx, wf, name=body.name, enabled=body.enabled)
+    except workflow_ops.ArchivedError:
+        raise HTTPException(409, detail={"error": "archived"}) from None
     except workflow_ops.NotActivatableError as e:
         diagnostics = [d.to_json() for d in e.errors]
         raise HTTPException(422, detail={"error": "not_enableable", "diagnostics": diagnostics}) from None
     except IntegrityError:
         raise HTTPException(409, detail={"error": "name_taken"}) from None
     return {**await _summary(db, wf), "warnings": [w.to_json() for w in warnings]}
+
+
+@router.post("/t/{tenant_id}/workflows/{workflow_id}/archive", response_model=WorkflowOut)
+async def archive(
+    workflow_id: uuid.UUID,
+    ctx: TenantContext = Depends(require(P.WORKFLOW_PUBLISH)),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> dict[str, object]:
+    """Take a workflow out of use: disabled, so nothing starts it, and out of the list. Nothing is deleted."""
+    wf = await _get(db, ctx, workflow_id, for_update=True)
+    await workflow_ops.archive(db, ctx, wf)
+    return await _summary(db, wf)
+
+
+@router.post("/t/{tenant_id}/workflows/{workflow_id}/restore", response_model=WorkflowOut)
+async def restore(
+    workflow_id: uuid.UUID,
+    ctx: TenantContext = Depends(require(P.WORKFLOW_PUBLISH)),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> dict[str, object]:
+    """Bring an archived workflow back into the list. It stays disabled until it's enabled."""
+    wf = await _get(db, ctx, workflow_id, for_update=True)
+    await workflow_ops.restore(db, ctx, wf)
+    return await _summary(db, wf)
 
 
 @router.post("/t/{tenant_id}/workflows/{workflow_id}/validate", response_model=ValidationOut)

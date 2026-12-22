@@ -24,7 +24,7 @@ def script() -> ScriptDirectory:
 
 
 def test_the_chain_has_one_head() -> None:
-    assert script().get_heads() == ["0074"]
+    assert script().get_heads() == ["0075"]
 
 
 def test_runs_workflow_last_comes_after_the_orphan_backoff() -> None:
