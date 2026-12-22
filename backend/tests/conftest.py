@@ -30,43 +30,12 @@ TEST_ROLES = [
 ]
 
 
-def _attest_tick_cutover(url: str) -> None:
-    """The suite's tick cutover, recorded before any key, as `keys tick-cutover --attest` would on a new deployment
-    (no migration records one: `tests/core/keys/test_tick_cutover.py`)."""
-    import asyncio
-
-    async def record() -> None:
-        engine = make_engine(url)
-        async with engine.begin() as c:
-            await c.execute(text("insert into tick_cutover (at) values (now()) on conflict do nothing"))
-        await engine.dispose()
-
-    asyncio.run(record())
-
-
-def _attest_inventory_cutover(url: str) -> None:
-    """The suite's inventory cutover, recorded before any schedule, as `schedules inventory-cutover --attest` would on a
-    new deployment (no migration records one): the schedules the tests add are the new sync's alone."""
-    import asyncio
-
-    async def record() -> None:
-        engine = make_engine(url)
-        async with engine.begin() as c:
-            await c.execute(text("select schedule_inventory_cutover_record(schedule_inventory_capture())"))
-        await engine.dispose()
-
-    asyncio.run(record())
-
-
 @pytest.fixture(scope="session")
 def pg_url() -> str:
     with PostgresContainer("postgres:16-alpine", driver="asyncpg") as pg:
         url = pg.get_connection_url()
-        # 0053's guard: the database it migrates, named explicitly
-        env = {**os.environ, "DEWPOINT_DATABASE_URL": url, "DEWPOINT_EXPECTED_DATABASE": url.rsplit("/", 1)[1]}
+        env = {**os.environ, "DEWPOINT_DATABASE_URL": url}
         subprocess.run(["uv", "run", "alembic", "upgrade", "head"], cwd=BACKEND, env=env, check=True)
-        _attest_tick_cutover(url)
-        _attest_inventory_cutover(url)
         yield url
 
 

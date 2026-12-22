@@ -21,12 +21,10 @@ from temporalio.api.enums.v1 import ArchivalState
 from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
 from temporalio.client import Client
 
-from dewpoint.apps import admission, dev_run, stopping, tick_contract
-from dewpoint.apps.cli import recovery as recovery_commands
+from dewpoint.apps import admission, dev_run, stopping
 from dewpoint.apps.cli.recovery import recovery_cli
 from dewpoint.apps.codec import KeyringKeys, data_converter
 from dewpoint.apps.dispatcher import evidence
-from dewpoint.apps.dispatcher.tick import admission_pollers
 from dewpoint.apps.environment import verify_environment
 from dewpoint.apps.plugin_loader import PluginLoadError, installed_plugins, prepare
 from dewpoint.apps.worker.deployment import Deployment, describe, set_current, this_build
@@ -34,7 +32,7 @@ from dewpoint.apps.worker.health import WorkerUnhealthyError
 from dewpoint.apps.worker.main import run as run_worker
 from dewpoint.core import logs
 from dewpoint.core.audit import service as audit_log
-from dewpoint.core.audit.administration import ADMINISTRATION, read_records, recorded
+from dewpoint.core.audit.administration import ADMINISTRATION, read_records
 from dewpoint.core.audit.anchor import AnchorSink, FileAnchorSink, anchor_all, anchor_freshness, verify_anchors
 from dewpoint.core.audit.monitor import Catalog, Login, Roster, Scope, drift, watch
 from dewpoint.core.audit.s3 import S3AnchorSink, bucket_problems, read_anchors
@@ -58,7 +56,6 @@ from dewpoint.core.ingress import secrets_reseal
 from dewpoint.core.ingress.keys import retire_event_keys, rotate_event_key
 from dewpoint.core.models.identity import User
 from dewpoint.core.models.tenancy import Tenant
-from dewpoint.core.platform import inventory
 from dewpoint.core.platform.boundary import ProofRefusedError, proof_evidence
 from dewpoint.core.platform.service import (
     EnvironmentMismatchError,
@@ -118,8 +115,6 @@ api_cli = typer.Typer(no_args_is_help=True)
 app.add_typer(api_cli, name="api")
 temporal_cli = typer.Typer(help="Temporal, as this deployment reaches it (2b-4b M4).", no_args_is_help=True)
 app.add_typer(temporal_cli, name="temporal")
-schedules_cli = typer.Typer(no_args_is_help=True)
-app.add_typer(schedules_cli, name="schedules")
 app.add_typer(recovery_cli, name="recovery")  # an operator's, under their own recovery login
 
 
@@ -803,144 +798,6 @@ def keys_retire(
     typer.echo("not retired (a dry run: pass --confirm)")
 
 
-ATTESTED = "every dispatcher from before 0039 stopped and unable to restart; no image from before 0039 deployable"
-
-
-async def _admission_pollers(settings: Settings) -> list[str] | None:
-    """The identities polling the admission queue, as Temporal shows them; None when it can't be asked."""
-    try:
-        client = await temporal_connect(settings)
-        return await admission_pollers(client)
-    except TemporalConfigError as e:
-        raise _refused(e) from None
-    except Exception as e:  # unreachable, refused: unknown, never assumed
-        typer.echo(f"WARNING: the admission queue's pollers couldn't be read ({type(e).__name__})")
-        return None
-
-
-@keys.command("tick-cutover")
-def keys_tick_cutover(
-    attest: bool = typer.Option(False, "--attest", help="no dispatcher from before 0039 runs or can run again"),
-    confirm: bool = typer.Option(False, "--confirm", help="record it (else a dry run)"),
-) -> None:
-    """Record the tick cutover (the owner's M3 rulings): from it, no dispatcher seals a schedule tick's payload under a
-    tenant's key, so a key made after it can retire. No migration records it, not even a fresh deployment's: it needs
-    the operator's attestation (`--attest`, required) that every dispatcher from before migration 0039 has stopped and
-    can't restart, and that no dispatcher image from before 0039 can be deployed against this database. Nothing here
-    can prove that. It also refuses (exit 1) while Temporal shows one still polling the admission queue, and when
-    Temporal can't be asked (exit 3). It records once, audited with the attestation, and queues every live schedule,
-    so its sync writes the action without the argument the old one sealed. A key made before it never retires. Exit 2
-    without --attest. Exit 2 when no Temporal namespace is recorded or the configured one isn't it, before any
-    connection. Run as dewpoint_admin."""
-    if not attest:
-        typer.echo("pass --attest: no dispatcher from before migration 0039 runs, or can be deployed again")
-        raise typer.Exit(2)
-    settings = get_settings()
-
-    async def _run(s: AsyncSession) -> str:
-        await _verified_namespace(s, settings)
-        async with s.begin():
-            existing = (await s.execute(text("SELECT at FROM tick_cutover"))).scalar_one_or_none()
-        if existing is not None:
-            return f"already recorded at {existing.isoformat()}"
-        pollers = await _admission_pollers(settings)
-        if pollers is None:
-            raise typer.Exit(3)
-        old = [p for p in pollers if tick_contract.IDENTITY not in p]
-        if old:
-            typer.echo(f"{len(old)} poller(s) of the admission queue without the tick contract's mark: stop every "
-                       "dispatcher from before migration 0039 first")  # fmt: skip
-            raise typer.Exit(1)
-        if not confirm:
-            return "not recorded (a dry run: pass --confirm)"
-        async with s.begin():
-            recorded = (await s.execute(text("INSERT INTO tick_cutover (at) VALUES (now()) ON CONFLICT DO NOTHING "
-                                             "RETURNING at"))).scalar_one_or_none()  # fmt: skip
-            if recorded is None:
-                return "already recorded"
-            queued = 0
-            for t in list((await s.execute(select(Tenant.id).order_by(Tenant.id))).scalars()):
-                await tenant_scope(s, t)
-                done = await s.execute(
-                    text(
-                        "UPDATE schedules SET generation = generation + 1 WHERE tenant_id = :t "
-                        "AND deleted_at IS NULL AND synced_generation = generation"
-                    ),
-                    {"t": t},
-                )
-                queued += int(done.rowcount)
-            await tenant_scope(s, None)
-            details: dict[str, object] = {"schedules": queued, "attested": ATTESTED}
-            await audit_log.record(s, tenant_id=None, actor_id=None, action="keys.tick_cutover", target_type="platform",
-                               target_id="tick_cutover", details=details)  # fmt: skip
-        return f"recorded the tick cutover at {recorded.isoformat()}; {queued} schedule(s) queued"
-
-    typer.echo(asyncio.run(_in_session(_run)))
-
-
-INVENTORY_ATTESTED = (
-    "every writer from before 0040 (its API, its dispatcher) stopped and unable to restart; no image from before 0040 "
-    "deployable"
-)
-
-
-@schedules_cli.command("inventory-cutover")
-def schedules_inventory_cutover(
-    attest: bool = typer.Option(False, "--attest", help="no writer from before 0040 runs or can run again"),
-    confirm: bool = typer.Option(False, "--confirm", help="record it (else a dry run)"),
-) -> None:
-    """Record the schedule inventory's cutover (the owner's D15 ruling on the 2b-4b M1 checkpoint): from it, the
-    dispatcher's schedule passes and an erasure's schedule stages rely on every Temporal id a schedule may have. An
-    online upgrade runs while the application from before migration 0040 still writes, and its dispatcher syncs any
-    schedule under the schedule's own id: until this cutover, 0040 records each schedule added as it backfilled those
-    already there. It needs the operator's attestation (`--attest`, required) that every writer from before 0040 (its
-    API and its dispatcher) has stopped and can't restart, and that no image from before 0040 can be deployed against
-    this database: nothing here can prove that. It also refuses (exit 1) while Temporal shows a dispatcher from before
-    0040 polling the admission queue (its identity lacks the tick contract's mark, from the same release), and when
-    Temporal can't be asked (exit 3). With --confirm it catches up first, in batches each committed on its own (any
-    schedule without an incarnation, one the capture missed; each incarnation 0's missed count, as the old dispatcher
-    last recorded it), then records once, audited with the attestation, in a short transaction holding schedules'
-    writes off (`dewpoint.core.platform.inventory`). Interrupted, it's run again: the batches done stay done. Its lock
-    waited for in vain through every attempt, nothing is recorded (exit 1; run it again); the capture off, it refuses.
-    Exit 2 without --attest. Exit 2 when no Temporal namespace is recorded or the configured one isn't it, before any
-    connection. Run as dewpoint_admin."""
-    if not attest:
-        typer.echo("pass --attest: no writer from before migration 0040 runs, or can be deployed again")
-        raise typer.Exit(2)
-    settings = get_settings()
-
-    async def _run(s: AsyncSession) -> str:
-        await _verified_namespace(s, settings)
-        async with s.begin():
-            existing = (await s.execute(text("SELECT at FROM schedule_inventory_cutover"))).scalar_one_or_none()
-        if existing is not None:
-            return f"already recorded at {existing.isoformat()}"
-        pollers = await _admission_pollers(settings)
-        if pollers is None:
-            raise typer.Exit(3)
-        old = [p for p in pollers if tick_contract.IDENTITY not in p]
-        if old:
-            typer.echo(f"{len(old)} poller(s) of the admission queue without the tick contract's mark: stop every "
-                       "dispatcher from before migration 0040 first")  # fmt: skip
-            raise typer.Exit(1)
-        if not confirm:
-            return "not recorded (a dry run: pass --confirm)"
-        try:
-            done = await inventory.cut_over(s, INVENTORY_ATTESTED)
-        except inventory.CutoverRefusedError as e:
-            typer.echo(f"not recorded: {e}")
-            raise typer.Exit(1) from None
-        said = "already recorded" if done.at is None else (
-            f"recorded the inventory's cutover at {done.at.isoformat()}; {done.caught.caught} schedule(s) caught up, "
-            f"{done.caught.refreshed} count(s) refreshed, in {done.caught.batches} batch(es)")  # fmt: skip
-        if done.lock_lost:
-            said += ("; its lock wasn't held to its end (its connection lost, or its unlock unanswered), so another "
-                     "cutover may have run beside it (the database records one only)")  # fmt: skip
-        return said
-
-    typer.echo(asyncio.run(_in_session(_run)))
-
-
 @keys.command("ensure-tenants")
 def keys_ensure_tenants() -> None:
     """A data key for every tenant that has none (tenants created before 2b-1a): the payload codec only reads keys.
@@ -1427,36 +1284,11 @@ def _alembic_upgrade() -> int:
     return subprocess.run(["alembic", "upgrade", "head"], check=False).returncode  # noqa: S607 (the image's alembic)
 
 
-async def _revision(url: str) -> str | None:
-    """The schema's revision; None before the first migration."""
-    engine = make_engine(url)
-    try:
-        async with make_sessionmaker(engine)() as s:
-            if (await s.execute(text("select to_regclass('public.alembic_version')"))).scalar() is None:
-                return None
-            found = (await s.execute(text("select version_num from alembic_version"))).scalar()
-            return None if found is None else str(found)
-    finally:
-        await engine.dispose()
-
-
 @deployment_cli.command("migrate")
 def deployment_migrate() -> None:
-    """The schema migrated to head on the prescribed path (2b-4b M4 recovery, the plan's ruling 7): its intent recorded
-    off the database host first, then `alembic upgrade head`, then its outcome. It refuses in production without the
-    administration sink. It claims nothing about an administrator who runs Alembic directly: that's the trusted
-    exception, which the monitor sees only as persistent drift (`admin_revision_unrecorded`)."""
-    settings = get_settings()
-    sink = recovery_commands.required_sink(settings)
-    action = uuid.uuid4()
-    if sink is not None:  # its failure stops the migration before it starts
-        sink.write(recorded("migration", "intent", action, target="head",
-                            **{"from": asyncio.run(_revision(settings.database_url))}))  # fmt: skip
-    code = _alembic_upgrade()
-    if sink is not None:
-        sink.write(recorded("migration", "outcome", action, status="succeeded" if code == 0 else "failed", exit=code,
-                            to=asyncio.run(_revision(settings.database_url))))  # fmt: skip
-    raise typer.Exit(code)
+    """Create the schema, or leave a database that has it as it is (`alembic upgrade head`), as the database's
+    owner."""
+    raise typer.Exit(_alembic_upgrade())
 
 
 @deployment_cli.command("set-current")
