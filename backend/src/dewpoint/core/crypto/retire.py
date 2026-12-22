@@ -110,7 +110,7 @@ async def checks(
                        "names it" if unsynced else ""))  # fmt: skip
     cutover = await _scalar(s, "SELECT at FROM tick_cutover")
     if cutover is None:
-        found.append(Check("legacy_ticks", False, "the tick cutover isn't recorded (`keys tick-cutover`)"))
+        found.append(Check("legacy_ticks", False, "the tick cutover isn't recorded"))
     else:
         after = await _scalar(s, "SELECT cast(:made as timestamptz) >= cast(:at as timestamptz)", made=row.created_at,
                               at=cutover)  # fmt: skip

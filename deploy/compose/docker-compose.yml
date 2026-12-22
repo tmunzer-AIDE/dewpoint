@@ -18,7 +18,8 @@ x-app: &app
     # Recorded once by the migrate step, and checked by every process that talks to Temporal.
     DEWPOINT_TEMPORAL_NAMESPACE: ${DEWPOINT_TEMPORAL_NAMESPACE:-default}
     # Compose's Temporal is reached on the internal network only, without TLS. For an external Temporal, set
-    # DEWPOINT_TEMPORAL_PLAINTEXT=false in .env, with the TLS settings (docs/operations/deployment.md).
+    # DEWPOINT_TEMPORAL_PLAINTEXT=false in .env, and give the worker and the dispatcher its address and TLS settings
+    # in an override file (docs/operations/deployment.md).
     DEWPOINT_TEMPORAL_PLAINTEXT: ${DEWPOINT_TEMPORAL_PLAINTEXT:-true}
 
 services:
@@ -168,7 +169,7 @@ services:
       DEWPOINT_WORKER_SET_CURRENT: "true"
     volumes: [cel-socket:/run/dewpoint-cel]
     # SIGTERM: it stops polling, lets running attempts and evaluations finish within DEWPOINT_WORKER_SHUTDOWN_GRACE_S
-    # (30 s) and plugin calls in flight within their 10 s, then exits 0; this outlasts both (docs/operations/runs.md)
+    # (30 s) and plugin calls in flight within their 10 s, then exits 0; this outlasts both (docs/operations/deployment.md)
     stop_grace_period: 45s
     restart: unless-stopped  # a worker that ends comes back: exit 3 after a failed self-check, or a crash
     depends_on:

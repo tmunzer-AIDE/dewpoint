@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The golden histories of this build's ABI replay against this build's workflows (spec §7): every execution a
+"""The golden histories of this build's ABI replay against this build's workflows: every execution a
 scenario ran, its continued runs and its children included. A build that keeps the ABI (a new version) must replay
 the previous build's histories too. The Replayer needs no server."""
 
@@ -38,7 +38,7 @@ def test_recorded_histories_carry_no_host_data() -> None:
 
 
 # What the SDK's core records beside a local activity's result, in plain JSON and never through a codec: its own
-# bookkeeping, no value of the run's (engine 2b spec §4.6, visible metadata).
+# bookkeeping, no value of the run's.
 LOCAL_ACTIVITY_MARKER = {
     "seq",
     "attempt",
@@ -62,8 +62,8 @@ def payloads(value: Any, path: str = "") -> Iterator[tuple[str, dict[str, Any]]]
 
 
 def test_recorded_payloads_are_encrypted() -> None:
-    """Engine 2b spec §12: this ABI's histories are recorded with the codec and fixture keys, so every payload in them
-    is encrypted, but for the SDK's own local-activity bookkeeping."""
+    """This ABI's histories are recorded with the codec and fixture keys, so every payload in them is encrypted, but for
+    the SDK's own local-activity bookkeeping."""
     for path in HISTORIES:
         for where, p in payloads(json.loads(path.read_text())):
             encoding = base64.b64decode(p["metadata"]["encoding"])

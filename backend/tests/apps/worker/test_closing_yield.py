@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""#16's extra task failure: the 1 ms timer that ends a workflow task (`_yield_point`, and `_drive` when a take is cut
-short) is shared by an execution's units and raced, so a unit's result can win and the execution carry on, and close,
-with the timer still pending. Should it fire while the closing task is in flight, Temporal refuses the close
-(UNHANDLED_COMMAND, by the worker) and the run closes in a task after. An execution cancels it as it closes; a history
-recorded before that (no patch marker) replays as it ran.
+"""The 1 ms timer that ends a workflow task (`_yield_point`, and `_drive` when a take is cut short) is shared by an
+execution's units and raced, so a unit's result can win and the execution carry on, and close, with the timer still
+pending. Should it fire while the closing task is in flight, Temporal refuses the close (UNHANDLED_COMMAND, by the
+worker) and the run closes in a task after. An execution cancels it as it closes.
 
 Here the timer is stretched to a minute (`YIELD_TIMER_S`), so it's still pending when the run closes: on the
 time-skipping server time doesn't skip while an activity runs, and the run's units keep it from waiting on the timer
@@ -92,29 +91,5 @@ async def test_a_yield_timer_still_pending_as_an_execution_closes_is_cancelled_w
     assert pending == []  # (execution, the event that started it): none left pending at its close
     assert cancelled, "no execution closed with the timer pending: the case wasn't reached"
     replayer = Replayer(workflows=[RunGraph, LoopBatch], data_converter=FIXTURE_CONVERTER)
-    for history in histories:  # the patch's marker and the cancel replay as they ran
+    for history in histories:  # the cancel replays as it ran
         await replayer.replay_workflow(history)
-
-
-async def test_a_history_recorded_without_the_cancel_replays_as_it_ran(
-    env: WorkflowEnvironment, monkeypatch: pytest.MonkeyPatch
-) -> None:  # fmt: skip
-    """Recorded as the build before ran (no cancel, no marker: an execution closed with the timer pending), the chain
-    replays on this one; a cancel without the patch's gate would not (a command the history doesn't have)."""
-    closing = execution.Execution._closing
-    monkeypatch.setattr(execution.Execution, "_closing", lambda self: None)
-    histories = await stretched_run(env, monkeypatch)
-    assert any(timers(list(h.events))[0] - timers(list(h.events))[1] for h in histories), "nothing left pending"
-    monkeypatch.setattr(execution.Execution, "_closing", closing)
-    replayer = Replayer(workflows=[RunGraph, LoopBatch], data_converter=FIXTURE_CONVERTER)
-    for history in histories:
-        await replayer.replay_workflow(history)
-
-    def ungated(self: execution.Execution) -> None:
-        if self._yield_timer is not None and not self._yield_timer.done():
-            self._yield_timer.cancel()
-
-    monkeypatch.setattr(execution.Execution, "_closing", ungated)
-    pending = [h for h in histories if timers(list(h.events))[0] - timers(list(h.events))[1]]
-    with pytest.raises(Exception, match="[Nn]ondeterminism"):
-        await replayer.replay_workflow(pending[0])

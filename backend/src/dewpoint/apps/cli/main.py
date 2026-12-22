@@ -724,9 +724,8 @@ def retention() -> None:
 
 @app.command("ingress")
 def ingress(host: str = typer.Option("127.0.0.1"), port: int = typer.Option(8001, min=1, max=65535)) -> None:
-    """Serve webhook ingress, `/hooks/<endpoint_id>` (engine 2b spec §8.3), in a development deployment only until
-    engine 2b-4. The server's own X-Forwarded-For handling stays off: ingress believes it only from the proxies in
-    DEWPOINT_INGRESS_TRUSTED_PROXIES."""
+    """Serve webhook ingress, `/hooks/<endpoint_id>`. The server's own X-Forwarded-For handling stays off: ingress
+    believes it only from the proxies in DEWPOINT_INGRESS_TRUSTED_PROXIES."""
     import uvicorn
 
     from dewpoint.apps.ingress.config import IngressSettings
