@@ -4,6 +4,8 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from dewpoint.core.auth.passwords import verify_password
+from dewpoint.core.models.identity import User
 from tests.apps.api.helpers import session_client as _as
 
 PW = "violet-otter-canyon-42"
@@ -121,3 +123,53 @@ async def test_platform_admin_creates_users(app, owner_sessionmaker, api_setting
     async with owner:
         r = await owner.post("/api/v1/admin/users", json={"email": "x@site.local", "password": PW})
         assert r.status_code == 403
+        assert (await owner.get("/api/v1/admin/users")).status_code == 403
+        r = await owner.post(f"/api/v1/admin/users/{uuid.uuid4()}/password", json={"password": PW})
+        assert r.status_code == 403
+
+
+async def test_platform_admin_lists_users_and_sets_a_password_which_ends_that_users_sessions(
+    app, owner_sessionmaker, api_settings
+) -> None:
+    """A user who lost their password gets a new one from a platform admin: the old one no longer signs in, the
+    sessions they had end, and their second factor is untouched. Audited, the password itself nowhere."""
+    admin, _ = await _as(app, owner_sessionmaker, api_settings, None, platform_admin=True)
+    member, _ = await _as(app, owner_sessionmaker, api_settings, "viewer")
+    new = "copper-lantern-meadow-77"
+    fresh = text(
+        "update sessions set reauth_at = now() where user_id in (select id from users where is_platform_admin)"
+    )
+    async with admin, member:
+        listed = (await admin.get("/api/v1/admin/users")).json()
+        assert [set(u) for u in listed] == [{"id", "email", "is_platform_admin", "created_at"}] * len(listed)
+        assert sorted(u["is_platform_admin"] for u in listed) == [False, True]
+        assert [u["email"] for u in listed] == sorted(u["email"] for u in listed)
+        target = next(u for u in listed if not u["is_platform_admin"])
+        assert (await member.get("/api/v1/auth/session")).status_code == 200
+        own = next(u for u in listed if u["is_platform_admin"])
+
+        # A second factor proven just now, or nothing is set: a session left open sets no one's password
+        r = await admin.post(f"/api/v1/admin/users/{target['id']}/password", json={"password": new})
+        assert r.status_code == 403 and r.json() == {"error": "reauth_required"}
+        async with owner_sessionmaker() as s, s.begin():
+            await s.execute(fresh)
+        # Their own goes through the route that asks for the current password
+        r = await admin.post(f"/api/v1/admin/users/{own['id']}/password", json={"password": new})
+        assert r.status_code == 409 and r.json() == {"error": "own_password"}
+
+        r = await admin.post(f"/api/v1/admin/users/{target['id']}/password", json={"password": "short"})
+        assert r.status_code == 422 and r.json()["error"] == "password_policy" and "short" not in r.text
+        r = await admin.post(f"/api/v1/admin/users/{uuid.uuid4()}/password", json={"password": new})
+        assert r.status_code == 404
+        assert (await member.get("/api/v1/auth/session")).status_code == 200  # nothing ended by a refusal
+
+        r = await admin.post(f"/api/v1/admin/users/{target['id']}/password", json={"password": new})
+        assert r.status_code == 204
+        assert (await member.get("/api/v1/auth/session")).status_code == 401  # their sessions ended
+        assert (await admin.get("/api/v1/auth/session")).status_code == 200  # the admin's own didn't
+    async with owner_sessionmaker() as s:
+        user = await s.get(User, uuid.UUID(target["id"]))
+        assert verify_password(user.password_hash, new) and not verify_password(user.password_hash, PW)
+        query = text("select details::text from audit_log where action='user.password_set' and target_id=:u")
+        audited = (await s.execute(query, {"u": target["id"]})).scalars().all()
+    assert len(audited) == 1 and new not in audited[0]

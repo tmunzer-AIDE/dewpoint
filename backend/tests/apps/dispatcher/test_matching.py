@@ -26,6 +26,7 @@ from tests.apps.dispatcher.inbound import (
     send,
 )
 from tests.apps.test_admission import KEYS
+from tests.apps.test_workflow_ops import archive
 from tests.core.ingress.support import RECORD
 
 ALARM = {"id": "a-1", "type": "ap_down", "site": "s-1", "count": 2}
@@ -127,6 +128,19 @@ async def test_a_refused_admission_is_a_request_too(dev, owner_sessionmaker, ing
     [request] = await requests_of(owner_sessionmaker, event_id)
     assert (request["status"], request["reason"]) == ("refused", admission.WORKFLOW_DISABLED)
     assert (await event_state(owner_sessionmaker, event_id))["request_count"] == 1
+
+
+async def test_an_archived_workflows_webhook_starts_nothing(
+    dev, owner_sessionmaker, api_sessionmaker, ingress_sessionmaker, dispatch_sessionmaker
+) -> None:
+    """Simplification 1.5: archiving disables the workflow, so an event its binding matches is refused at admission
+    and no run starts; the event is still recorded and answered."""
+    await bind(owner_sessionmaker, dev)
+    await archive(api_sessionmaker, dev.ctx, dev.workflow_id)
+    [event_id] = await send(ingress_sessionmaker, dev, ALARM)
+    assert await matched(dispatch_sessionmaker, dev, event_id) == "matched"
+    [request] = await requests_of(owner_sessionmaker, event_id)
+    assert (request["status"], request["reason"]) == ("refused", admission.WORKFLOW_DISABLED)
 
 
 @pytest.mark.parametrize("enabled", [True, False], ids=["admitted", "refused"])

@@ -82,6 +82,14 @@ async def update(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID, **
         return await workflow_ops.update(s, ctx, wf, name=changes.get("name"), enabled=changes.get("enabled"))
 
 
+async def archive(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID) -> None:
+    async with api_sessionmaker() as s, s.begin():
+        await tenant_scope(s, ctx.tenant_id)
+        wf = await service.get_workflow(s, ctx.tenant_id, wf_id, for_update=True)
+        assert wf is not None
+        await workflow_ops.archive(s, ctx, wf)
+
+
 async def is_enabled(api_sessionmaker: Any, ctx: TenantContext, wf_id: uuid.UUID) -> bool:
     async with api_sessionmaker() as s, s.begin():
         await tenant_scope(s, ctx.tenant_id)

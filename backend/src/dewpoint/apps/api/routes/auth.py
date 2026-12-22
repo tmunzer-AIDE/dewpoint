@@ -16,7 +16,7 @@ from dewpoint.core.auth.sessions import (
     rotate,
     set_session_cookie,
 )
-from dewpoint.core.auth.users import Email, get_user_by_email
+from dewpoint.core.auth.users import Email, get_user_by_email, locked_user
 from dewpoint.core.config import Settings
 from dewpoint.core.http import current_session, current_user, get_db, get_settings_dep
 from dewpoint.core.models.identity import AuthSession, User, WebauthnCredential
@@ -56,7 +56,14 @@ async def login(
     if await throttle.is_locked(db, "login_email", body.email) or await throttle.is_locked(db, "login_ip", ip):
         raise HTTPException(429, detail={"error": "locked"})
     user = await get_user_by_email(db, body.email)
-    ok = verify_password(user.password_hash if user else _DUMMY_HASH, body.password) and bool(user and user.is_active)
+    verified = user.password_hash if user else _DUMMY_HASH
+    ok = verify_password(verified, body.password) and bool(user and user.is_active)
+    if ok and user is not None:
+        # The password was right when it was read. The account is read again under a lock that a password change
+        # waits for (and that waits for one): a password changed meanwhile signs no one in, and a session made here
+        # exists by the time a change ends the account's sessions.
+        user = await locked_user(db, user.id, shared=True)
+        ok = user is not None and user.is_active and user.password_hash == verified
     if not ok or user is None:
         await throttle.record_failure(db, "login_email", body.email, settings)
         await throttle.record_failure(db, "login_ip", ip, settings)
@@ -122,6 +129,13 @@ async def change_password(
     settings: Settings = Depends(get_settings_dep),
 ) -> dict[str, str]:
     """Returns the rotated CSRF token so the client can make its next unsafe request."""
+    # The account and this session as they are now, locked: a password set by an administrator meanwhile isn't
+    # written over from a session that change ended.
+    locked = await locked_user(db, user.id)
+    await db.refresh(sess, with_for_update=True)
+    if locked is None or not locked.is_active or sess.revoked_at is not None:
+        raise HTTPException(401, detail={"error": "unauthenticated"})
+    user = locked
     if not verify_password(user.password_hash, body.current_password):
         raise HTTPException(401, detail={"error": "invalid_credentials"})
     if v := policy_violations(body.new_password, user.email):

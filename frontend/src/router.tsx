@@ -10,6 +10,8 @@ import { LazyEditor } from "./routes/editor/LazyEditor";
 import { EnrollPage } from "./routes/Enroll";
 import { LoginPage } from "./routes/Login";
 import { MembersPage } from "./routes/Members";
+import { NotFound, ScreenError } from "./routes/Problems";
+import { UsersPage } from "./routes/Users";
 import { MfaPage } from "./routes/Mfa";
 import { LazyRunPage, LazyRunsPage } from "./routes/runs/LazyRuns";
 import { SecurityPage } from "./routes/Security";
@@ -95,12 +97,19 @@ function Members() {
   return <MembersPage key={tenantId} tenantId={tenantId} />;
 }
 
+function Users() {
+  const { tenantId } = useParams({ from: "/app/t/$tenantId/settings/users" });
+  return <UsersPage tenantId={tenantId} />;
+}
+
 function WebhookEndpoints() {
   const { tenantId } = useParams({ from: "/app/t/$tenantId/settings/webhooks" });
   return <WebhookEndpointsPage key={tenantId} tenantId={tenantId} />;
 }
 
-const rootRoute = createRootRoute({ component: Outlet });
+// A screen that throws while it's drawn, and an address that names none, are said in the page's place: never a blank
+// page. On the root, so every router made from these routes (the app's, a test's) has both.
+const rootRoute = createRootRoute({ component: Outlet, errorComponent: ScreenError, notFoundComponent: NotFound });
 const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: "/login", component: Login });
 const mfaRoute = createRoute({ getParentRoute: () => rootRoute, path: "/mfa", component: MfaPage });
 const enrollRoute = createRoute({ getParentRoute: () => rootRoute, path: "/enroll", component: EnrollPage });
@@ -144,6 +153,7 @@ const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: "/t/$t
 const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/", component: SettingsIndex });
 const membersRoute = createRoute({ getParentRoute: () => settingsRoute, path: "members", component: Members });
 const webhooksRoute = createRoute({ getParentRoute: () => settingsRoute, path: "webhooks", component: WebhookEndpoints });
+const usersRoute = createRoute({ getParentRoute: () => settingsRoute, path: "users", component: Users });
 
 /** The app's routes; the router below serves them from the browser's history (tests serve them from memory). */
 export const routeTree = rootRoute.addChildren([
@@ -160,7 +170,7 @@ export const routeTree = rootRoute.addChildren([
     runsRoute,
     runRoute,
     connectionsRoute,
-    settingsRoute.addChildren([settingsIndexRoute, membersRoute, webhooksRoute]),
+    settingsRoute.addChildren([settingsIndexRoute, membersRoute, webhooksRoute, usersRoute]),
   ]),
 ]);
 

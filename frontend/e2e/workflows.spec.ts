@@ -771,3 +771,11 @@ test("a step a branch may skip says it may not run", async ({ page }) => {
   await expect(page.getByRole("button", { name: /^stop_it, Fail, may not run$/ })).toBeVisible({ timeout: 10_000 });
   await expectAccessible(page, "editor: a step that may not run");
 });
+
+test("an address that names no screen says so, with a way back (simplification 1.6)", async ({ page }) => {
+  await page.goto(`/t/${await tenantId(page)}/no-such-screen`);
+  await expect(page.getByRole("heading", { level: 1, name: "Page not found" })).toBeVisible();
+  await expectAccessible(page, "page not found");
+  await page.getByRole("link", { name: "Go to the start" }).click();
+  await expect(page).toHaveURL(/\/tenants$/);
+});

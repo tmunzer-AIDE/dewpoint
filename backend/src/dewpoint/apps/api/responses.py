@@ -68,6 +68,13 @@ class TenantOut(_Answer):
     role: Role | None = None  # absent where the caller holds no role
 
 
+class UserOut(_Answer):
+    id: str
+    email: str
+    is_platform_admin: bool
+    created_at: str
+
+
 class MemberOut(_Answer):
     user_id: str
     email: str
@@ -184,6 +191,7 @@ class WorkflowOut(_Answer):
     id: str
     name: str
     enabled: bool
+    archived_at: str | None  # when it was archived: disabled and out of the list until restored
     draft_revision: int
     active_version_id: str | None
     active_version_number: int | None

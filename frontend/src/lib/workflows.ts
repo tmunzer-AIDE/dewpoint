@@ -29,6 +29,13 @@ export const workflowsQuery = (tenantId: string) =>
     queryFn: () => ok(client.GET("/api/v1/t/{tenant_id}/workflows", tenantPath(tenantId))),
   });
 
+/** The tenant's archived workflows, under the list's own key: a change to either list refreshes both. */
+export const archivedWorkflowsQuery = (tenantId: string) =>
+  queryOptions({
+    queryKey: ["workflows", tenantId, "archived"],
+    queryFn: () => ok(client.GET("/api/v1/t/{tenant_id}/workflows", { params: { path: { tenant_id: tenantId }, query: { archived: true } } })),
+  });
+
 export const workflowQuery = (tenantId: string, workflowId: string) =>
   queryOptions({
     queryKey: ["workflow", tenantId, workflowId],

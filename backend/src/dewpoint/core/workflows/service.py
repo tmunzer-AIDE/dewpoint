@@ -4,6 +4,7 @@
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select, text, update
@@ -110,9 +111,27 @@ async def get_workflow(
     return (await s.execute(q)).scalar_one_or_none()
 
 
-async def list_workflows(s: AsyncSession, tenant_id: uuid.UUID) -> list[Workflow]:
-    rows = await s.execute(select(Workflow).where(Workflow.tenant_id == tenant_id).order_by(Workflow.name))
+async def list_workflows(s: AsyncSession, tenant_id: uuid.UUID, *, archived: bool = False) -> list[Workflow]:
+    """The tenant's workflows by name: those in use, or with `archived` the archived ones."""
+    shown = Workflow.archived_at.is_not(None) if archived else Workflow.archived_at.is_(None)
+    rows = await s.execute(select(Workflow).where(Workflow.tenant_id == tenant_id, shown).order_by(Workflow.name))
     return list(rows.scalars())
+
+
+async def set_archived(s: AsyncSession, ctx: TenantContext, wf: Workflow, archived: bool) -> None:
+    """Archived, or restored: audited, and nothing when it already is. `wf` is locked FOR UPDATE."""
+    if archived == (wf.archived_at is not None):
+        return
+    wf.archived_at = datetime.now(UTC) if archived else None
+    await s.flush()
+    await record(
+        s,
+        tenant_id=wf.tenant_id,
+        actor_id=ctx.user.id,
+        action="workflow.archive" if archived else "workflow.restore",
+        target_type="workflow",
+        target_id=str(wf.id),
+    )
 
 
 async def save_draft(s: AsyncSession, wf: Workflow, *, expected_revision: int, draft: dict[str, Any]) -> int:

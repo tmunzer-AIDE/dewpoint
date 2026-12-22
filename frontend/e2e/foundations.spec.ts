@@ -22,7 +22,7 @@ async function passwordLogin(page: Page) {
 }
 
 test.describe.serial("foundations", () => {
-  test("first login enrolls TOTP, creates a tenant and a Mist connection", async ({ page }) => {
+  test("first login enrolls TOTP, creates a tenant and a Mist connection", async ({ page, browser }) => {
     await passwordLogin(page);
     await expect(page).toHaveURL(/\/enroll/);
     await expectAccessible(page, "enroll: choose a method");
@@ -108,6 +108,36 @@ test.describe.serial("foundations", () => {
     await expectAccessible(page, "settings: confirm a removal");
     await page.keyboard.press("Escape");
     await expect(confirm).toBeHidden();
+
+    // Settings → Users: a second account, its password set again, a role given here; it signs in and is asked to
+    // enrol a second factor.
+    const second = "ops@example.com";
+    await page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Users" }).click();
+    await expect(page.getByRole("cell", { name: EMAIL, exact: true })).toBeVisible();
+    await expectAccessible(page, "settings: users");
+    const addUser = page.getByRole("form", { name: "Add a user" });
+    await addUser.getByLabel("Email").fill(second);
+    await addUser.getByLabel("Password").fill("amber-harbor-willow-19");
+    await addUser.getByRole("button", { name: "Add user" }).click();
+    await expect(page.getByText(`${second} was added.`)).toBeVisible();
+    await page.getByRole("button", { name: `Set password of ${second}` }).click();
+    const setPassword = page.getByRole("dialog", { name: "Set a new password" });
+    await expectAccessible(page, "settings: users, setting a password");
+    await setPassword.getByLabel("New password").fill("copper-lantern-meadow-77");
+    await setPassword.getByRole("button", { name: "Set password" }).click();
+    await expect(page.getByText(`${second} has a new password.`)).toBeVisible();
+    await page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Members & roles" }).click();
+    await page.getByLabel("Email").fill(second);
+    await page.getByRole("button", { name: "Add member" }).click();
+    await expect(page.getByLabel(`Role of ${second}`)).toHaveValue("viewer");
+    const theirs = await browser.newContext({ baseURL: new URL(page.url()).origin });
+    const signIn = await theirs.newPage();
+    await signIn.goto("/login");
+    await signIn.getByTestId("login-email").fill(second);
+    await signIn.getByTestId("login-password").fill("copper-lantern-meadow-77"); // the new one: the first no longer works
+    await signIn.getByTestId("login-submit").click();
+    await expect(signIn).toHaveURL(/\/enroll/);
+    await theirs.close();
 
     // The ⌘K palette: a native modal dialog, keyboard only. Escape closes it; a choice goes there.
     await page.keyboard.press("ControlOrMeta+k");

@@ -12,7 +12,9 @@ import { authenticatePasskey, registerPasskey } from "../lib/webauthn";
 import { RecoveryCodes, TotpSetup } from "./Enroll";
 
 /** Prove a second factor again, then retry the action that asked for it. */
-export function ReauthPrompt({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
+export function ReauthPrompt({ onDone, onCancel, why = "Confirm it's you before changing sign-in methods." }: {
+  onDone: () => void; onCancel: () => void; why?: string;
+}) {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   async function viaTotp(e: FormEvent) {
@@ -35,7 +37,7 @@ export function ReauthPrompt({ onDone, onCancel }: { onDone: () => void; onCance
   return (
     <form onSubmit={(e) => void viaTotp(e)} aria-label="Confirm it's you"
       className="flex max-w-md flex-col gap-3 rounded-lg border border-line bg-surface p-5">
-      <p className="text-body">Confirm it's you before changing sign-in methods.</p>
+      <p className="text-body">{why}</p>
       <Field label="Authenticator code" inputMode="numeric" autoComplete="one-time-code" autoFocus value={code}
         onChange={(e) => setCode(e.target.value)} data-testid="reauth-code" />
       {error && <p role="alert" className="text-body text-danger">{error}</p>}

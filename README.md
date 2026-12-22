@@ -4,9 +4,8 @@ Self-hosted, no-code automation for Juniper Mist. You draw a workflow in the bro
 schedule or when a webhook arrives, and its steps call the Mist API, send notifications (email, Slack, Teams,
 Google Chat, PagerDuty, syslog, webhooks) or open ServiceNow records.
 
-**Status:** pre-release. The editor, runs, schedules and webhook triggers work. The web app creates Mist
-connections only; the other connection types, user management and removing a workflow have no screen yet
-([the plan](docs/superpowers/plans/2026-12-22-simplification.md)). There is no upgrade path between commits before
+**Status:** pre-release. The editor, runs, schedules and webhook triggers work. A workflow can be archived and
+restored but not yet deleted ([the plan](docs/superpowers/plans/2026-12-22-simplification.md)). There is no upgrade path between commits before
 the first release: expect to start from an empty database.
 
 ## Quick start
@@ -32,6 +31,19 @@ It asks for a password of 12 characters or more. Then:
 4. Under **Workflows**, choose **New workflow**, pick what starts it, add steps, publish and run it.
 
 Run `setup.sh` again after pulling a new version or editing `.env`: every step is safe to repeat.
+
+More people: a platform admin adds accounts under **Settings → Users** and gives each a role under **Members &
+roles**. Dewpoint sends no email, so the admin passes the first password on. When no admin can reach the web app:
+
+```bash
+docker compose --project-directory deploy/compose exec api dewpoint admin create-user --email you@example.com
+```
+
+```bash
+docker compose --project-directory deploy/compose exec api dewpoint admin reset-password --email you@example.com
+```
+
+A new password ends that user's sessions and leaves their second factor as it is.
 
 **Keep `deploy/compose/.env`.** It holds `DEWPOINT_KEK_B64`, the key that encrypts stored secrets such as API
 tokens: without it they can't be read. Rotation: [`docs/operations/key-rotation.md`](docs/operations/key-rotation.md).

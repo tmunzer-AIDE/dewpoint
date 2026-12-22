@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The workflows list (screen 1a; 4b rulings 4-7): each workflow's state at a glance, filters, the enable switch for
-// publishers, and export. No delete: no route deletes a workflow. 4c-3b adds the Trigger column (ruling 68: what starts
+// publishers, export, a copy, and archiving: an archived workflow is off and listed apart, until restored. No delete. 4c-3b adds the Trigger column (ruling 68: what starts
 // it besides a person) and, under a workflow's name, why it needs attention. 4e-2 adds Start… on each row that can start,
 // for the roles that hold run.start: the run form, then the new run's page.
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
@@ -20,7 +20,7 @@ import { canStart, startable } from "../lib/runForm";
 import { RUN_STATUS, type Tone } from "../lib/runStatus";
 import { useDocumentTitle } from "../lib/title";
 import { attentionWords, triggerColumn } from "../lib/triggers";
-import { canEdit, canPublish, notPortable, portableHint, since, tenantQuery, workflowsQuery, type PortableProblem, type WorkflowRow } from "../lib/workflows";
+import { archivedWorkflowsQuery, canEdit, canPublish, notPortable, portableHint, since, tenantQuery, workflowsQuery, type PortableProblem, type WorkflowRow } from "../lib/workflows";
 import { NewWorkflow } from "./NewWorkflow";
 import { useLand } from "./runs/landing";
 import { LazyRunForm } from "./runs/LazyRuns";
@@ -82,7 +82,10 @@ export function WorkflowsPage({ tenantId, startNew = false }: { tenantId: string
   useDocumentTitle("Workflows");
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const list = useQuery(workflowsQuery(tenantId));
+  const [archived, setArchived] = useState(false); // which list is shown: the workflows in use, or the archived ones
+  const inUse = useQuery(workflowsQuery(tenantId));
+  const putAway = useQuery({ ...archivedWorkflowsQuery(tenantId), enabled: archived });
+  const list = archived ? putAway : inUse;
   const tenant = useQuery(tenantQuery(tenantId));
   const [filter, setFilter] = useState<Filter>("all");
   const [text, setText] = useState("");
@@ -117,6 +120,44 @@ export function WorkflowsPage({ tenantId, startNew = false }: { tenantId: string
     },
   });
 
+  const shelve = useMutation({
+    mutationFn: (w: { id: string; name: string; archive: boolean }) =>
+      ok(
+        client.POST(w.archive ? "/api/v1/t/{tenant_id}/workflows/{workflow_id}/archive" : "/api/v1/t/{tenant_id}/workflows/{workflow_id}/restore", {
+          params: { path: { tenant_id: tenantId, workflow_id: w.id } },
+        }),
+      ),
+    onMutate: () => setError(null),
+    onSuccess: async (_, w) => {
+      announce(w.archive ? `${w.name} archived: it's off, and listed under Archived` : `${w.name} restored: it's off until you switch it on`);
+      await qc.invalidateQueries({ queryKey: ["workflows", tenantId] });
+    },
+    onError: (_, w) => setError(`${w.name} couldn't be ${w.archive ? "archived" : "restored"}. Try again.`),
+  });
+
+  /** A new workflow with the same draft, named "<name> copy" (then "copy 2"…): unpublished, with no trigger of its own. */
+  async function duplicate(w: WorkflowRow) {
+    setError(null);
+    try {
+      const path = { tenant_id: tenantId };
+      const source = await ok(client.GET("/api/v1/t/{tenant_id}/workflows/{workflow_id}", { params: { path: { ...path, workflow_id: w.id } } }));
+      for (let n = 1; n <= 5; n++) {
+        const name = `${w.name} copy${n === 1 ? "" : ` ${n}`}`.slice(0, 100);
+        try {
+          const made = await ok(client.POST("/api/v1/t/{tenant_id}/workflows", { params: { path }, body: { name, draft: source.draft } }));
+          await qc.invalidateQueries({ queryKey: ["workflows", tenantId] });
+          void navigate({ to: "/t/$tenantId/workflows/$workflowId", params: { tenantId, workflowId: made.id } });
+          return;
+        } catch (e) {
+          if (!(e instanceof ApiError && e.code === "name_taken")) throw e;
+        }
+      }
+      setError(`${w.name} has several copies already. Rename one, then try again.`);
+    } catch {
+      setError(`${w.name} couldn't be duplicated. Try again.`);
+    }
+  }
+
   async function exportOne(w: WorkflowRow) {
     try {
       const doc = await ok(
@@ -138,7 +179,8 @@ export function WorkflowsPage({ tenantId, startNew = false }: { tenantId: string
 
   const rows = list.data ?? [];
   const named = rows.filter((w) => w.name.toLowerCase().includes(text.trim().toLowerCase()));
-  const shown = named.filter(FILTERS.find((f) => f.value === filter)!.keep);
+  const shown = archived ? named : named.filter(FILTERS.find((f) => f.value === filter)!.keep);
+  const editor = canEdit(tenant.data?.role);
   const publisher = canPublish(tenant.data?.role);
   const starter = canStart(tenant.data?.role);
 
@@ -162,18 +204,23 @@ export function WorkflowsPage({ tenantId, startNew = false }: { tenantId: string
             className="min-h-9 w-full rounded-lg border border-line-control bg-surface px-3 text-body placeholder:text-muted"
           />
         </label>
-        <Segmented
-          label="Show"
-          value={filter}
-          onChange={setFilter}
-          options={FILTERS.map((f) => ({ value: f.value, label: f.label, count: named.filter(f.keep).length }))}
-        />
+        {!archived && (
+          <Segmented
+            label="Show"
+            value={filter}
+            onChange={setFilter}
+            options={FILTERS.map((f) => ({ value: f.value, label: f.label, count: named.filter(f.keep).length }))}
+          />
+        )}
+        <Button size="md" aria-pressed={archived} onClick={() => { setError(null); setArchived(!archived); }}>
+          {archived ? "Back to workflows" : "Archived"}
+        </Button>
       </div>
       {error && <p role="alert" className="text-body text-danger">{error}</p>}
       {list.isError ? (
         <LoadError what="The workflows" />
       ) : (
-        <Table label="Workflows">
+        <Table label={archived ? "Archived workflows" : "Workflows"}>
           <thead>
             <tr>
               <Th>Name</Th><Th>Trigger</Th><Th>Version</Th><Th>Last run</Th><Th>Last 24 h</Th><Th>Enabled</Th>
@@ -199,7 +246,9 @@ export function WorkflowsPage({ tenantId, startNew = false }: { tenantId: string
                   {w.runs_24h.simulate > 0 && <span className="font-sans text-sim"> +{w.runs_24h.simulate} simulated</span>}
                 </Td>
                 <Td>
-                  {publisher ? (
+                  {archived ? (
+                    <span className="text-small text-muted">Archived {w.archived_at ? since(w.archived_at) : ""}</span>
+                  ) : publisher ? (
                     <Switch
                       checked={w.enabled}
                       label={`Enable ${w.name}`}
@@ -212,7 +261,10 @@ export function WorkflowsPage({ tenantId, startNew = false }: { tenantId: string
                 </Td>
                 <Td>
                   <div className="flex items-center justify-end gap-2">
-                    {starter && startable(w) && (
+                    {archived && publisher && (
+                      <Button size="sm" aria-label={`Restore ${w.name}`} disabled={shelve.isPending} onClick={() => shelve.mutate({ id: w.id, name: w.name, archive: false })}>Restore</Button>
+                    )}
+                    {!archived && starter && startable(w) && (
                       <Button size="sm" aria-haspopup="dialog" aria-label={`Start a run of ${w.name}`} onClick={() => setStarting(w)}>Start…</Button>
                     )}
                     <Dropdown.Root modal={false}>
@@ -233,6 +285,16 @@ export function WorkflowsPage({ tenantId, startNew = false }: { tenantId: string
                           >
                             Export
                           </Dropdown.Item>
+                          {editor && (
+                            <Dropdown.Item onSelect={() => void duplicate(w)} className="cursor-pointer rounded-md px-3 py-2 text-body data-[highlighted]:bg-accent-soft data-[highlighted]:text-accent-ink">
+                              Duplicate
+                            </Dropdown.Item>
+                          )}
+                          {publisher && !archived && (
+                            <Dropdown.Item onSelect={() => shelve.mutate({ id: w.id, name: w.name, archive: true })} className="cursor-pointer rounded-md px-3 py-2 text-body data-[highlighted]:bg-accent-soft data-[highlighted]:text-accent-ink">
+                              Archive
+                            </Dropdown.Item>
+                          )}
                         </Dropdown.Content>
                       </Dropdown.Portal>
                     </Dropdown.Root>
@@ -242,7 +304,9 @@ export function WorkflowsPage({ tenantId, startNew = false }: { tenantId: string
             ))}
             {list.data && shown.length === 0 && (
               <tr>
-                <Td colSpan={7} className="text-muted">{rows.length === 0 ? "No workflows yet." : "No workflow matches."}</Td>
+                <Td colSpan={7} className="text-muted">
+                  {rows.length > 0 ? "No workflow matches." : archived ? "No archived workflow." : "No workflows yet."}
+                </Td>
               </tr>
             )}
           </tbody>
@@ -250,7 +314,7 @@ export function WorkflowsPage({ tenantId, startNew = false }: { tenantId: string
       )}
       <p className="text-small text-muted">
         By hand is always possible once published; the Trigger column names what else starts it. A disabled workflow keeps its versions and its
-        history; nothing starts it.
+        history; nothing starts it. An archived one is disabled and listed apart, until it's restored.
       </p>
       {/* Asked for by the address (?new) too: opened only once the role is known to create one. */}
       {creating && canEdit(tenant.data?.role) && <NewWorkflow tenantId={tenantId} onClose={closeNew} />}
