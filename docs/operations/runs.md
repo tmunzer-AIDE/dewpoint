@@ -184,7 +184,7 @@ Exit 0 when admitted (with `--wait`: when the run succeeded), 1 when it ended ot
 | `failed` | `version_unusable` | This build can't load the version, for example a node type it lacks. Nothing ran. |
 | `failed` | `internal_error` | A bug. The message names the exception's type, and the worker's log says where. |
 | `failed` | `terminated` | The workflow was terminated in Temporal, outside Dewpoint. |
-| `failed` | `payload_too_large`, `snapshot_too_large` | The run's outputs or its state passed a size limit ([below](#limits)). |
+| `failed` | `payload_too_large`, `snapshot_too_large`, `loop_output_too_large` | The run's outputs, its state or what a loop collected passed a size limit ([below](#limits)). |
 | `deadline_exceeded` | `deadline_exceeded` | The run passed `DEWPOINT_MAX_RUN_DURATION_DAYS`. |
 | `cancelled` | `cancelled` | The run was cancelled. |
 
@@ -205,15 +205,35 @@ Step codes an operator may need to act on:
 |---|---|
 | A tenant's top-level runs at once | 5 by default ([slots](#slots)) |
 | Steps, loop batches and sub-flows running at once, per run | 100 |
+| Items of one loop | 10,000, or the loop's own lower cap (`item_cap_exceeded`; a list written in the workflow is refused at publish) |
 | Loop iterations and filter items per run, sub-flows included | 100,000 (`iteration_cap_exceeded`) |
+| What one loop collects: its values and its failures together | 1 MiB, about 95 bytes an item at 10,000 items (`loop_output_too_large`) |
 | One payload sent to Temporal: a step's input, a result | 1.75 MiB encrypted (`payload_too_large`) |
+| A long run's state: the results it still holds in Temporal when it continues in a new execution | 1.5 MiB encrypted (`snapshot_too_large`) |
 | A run's duration | `DEWPOINT_MAX_RUN_DURATION_DAYS`, 30 by default |
 | A run's input | 64 levels of nesting |
 | A CSV | 10,000 rows and 5 MiB; an upload is kept one hour |
 | Strings a run tree's secret masking tracks | 100,000, or 8 MiB (`secret_index_limit`) |
 
-Sensitive values, and values over 64 KiB, are not sent to Temporal: they are stored encrypted in the database and
-the run carries a reference to them.
+Values over 64 KiB are not sent to Temporal: they are stored encrypted in the database and the run carries a
+reference to them. A loop's collected list is stored that way, as one value, when the loop ends.
+
+**What a run shows of sensitive data.** A field a schema marks sensitive (`x-sensitive`: in the workflow's input
+schema, a CSV's sensitive column, a node type's config or output) travels with the run's other data in Temporal,
+encrypted with the tenant's key. Where the run is shown, the run page, the API behind it and a simulation's
+result, that field reads `[redacted]`, and so does any text that repeats its value or a secret of a connection the
+run used (values of 4 characters or more). A step that copies the field by reference keeps it redacted, whatever
+its value (a number, a short text): a transform's field, a variable the variables schema marks, the items a filter
+keeps or a loop collects, a sub-flow's output, a simulated delay's duration. Publishing works out those positions
+from the schemas and stores them with the version. A value computed from a sensitive one (by a formula, or put into
+a longer text) and written to a field that isn't marked is shown as it is: mark the field that receives it. So is a
+`fail` step's message, apart from the text it repeats. A field no schema declares is shown as it is.
+
+A run holds its other results in Temporal. Each is at most 64 KiB, and a run that holds more than 1.5 MiB of them
+when its history grows long (about 4,000 events, or 8 MiB) fails `snapshot_too_large`: a loop of 10,000 rows whose
+steps return a few hundred bytes each is far below it; one that runs ten rows at a time through several steps
+returning tens of kilobytes each is not. A failed loop or run names the limit in its message; the workflow has to
+collect less per item (a reference instead of a whole response), or work on fewer items per run.
 
 **CSV and the API's memory.** A CSV start at the caps can hold about 235 MiB in the API process until it commits.
 `DEWPOINT_CSV_CONCURRENCY` (2 by default) bounds how many CSV uploads and starts an API process handles at once;

@@ -3,7 +3,7 @@ import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { literal } from "../../../lib/config";
-import { REMOTE } from "../../../test/nodeTypes";
+import { REMOTE } from "../../../test/madeUpTypes";
 import { fakeApi, json, showFields } from "./harness";
 
 afterEach(() => {

@@ -5,10 +5,10 @@ its output (the 2xx answer), each one JSON Schema with its own `$defs`, as the e
 - References to `#/components/schemas/X` become `#/$defs/X`, with every schema they reach copied in; examples, the
   OAS's own keywords (`discriminator`, `xml`, `externalDocs`) and its `x-` extensions are left out.
 - A field named like a secret (`passphrase`, `api_token`, `shared_secret`, …) is `x-sensitive`, in config and output:
-  the run's secret index claims it, and a version can't write it as a literal.
+  the run's secret index takes it, and a version can't write it as a literal.
 - An output keeps its shape (types, properties, required fields, items) and drops what a provider outgrows: value
   constraints (formats, enums, patterns, bounds) and closed objects; `oneOf` becomes `anyOf`, since without their
-  constraints more than one branch may match. What the answer holds beyond the schema is tainted, never refused.
+  constraints more than one branch may match. What the answer holds beyond the schema is kept, never refused.
 - An update's body requires nothing: a merge fills the rest from the current object (D15); its `oneOf` becomes
   `anyOf` too, since a partial body may fit every branch (an AP's, a switch's and a gateway's name alike)."""
 

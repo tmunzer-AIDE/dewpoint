@@ -5,7 +5,6 @@ its iterations from one budget per logical run."""
 
 import asyncio
 import dataclasses
-import json
 from datetime import timedelta
 from typing import Any
 
@@ -16,7 +15,6 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner
 
 from dewpoint.core.runs.service import OUTCOME_UNCONFIRMED
-from dewpoint.engine.handles import ClaimRef
 from dewpoint.engine.runtime import execution
 from dewpoint.engine.runtime import workflow as run_graph
 from dewpoint.engine.runtime.activities import ProjectInput, UnconfirmedBatch, VersionData
@@ -26,7 +24,6 @@ from tests.support.graphs import G, cel, ref
 from tests.support.keys import opened
 
 ECHO, LOOP, FILTER, RUN, FAIL = "testkit.echo@1", "flow.loop@1", "flow.filter@1", "flow.run_workflow@1", "flow.fail@1"
-# Elements declared: an undeclared one counts as sensitive, and filtering it would declassify (engine 2b spec §4.1).
 LISTS = {
     "type": "object",
     "properties": {"items": {"type": "array", "items": {"type": "integer"}}},
@@ -79,9 +76,11 @@ async def test_a_loop_over_more_than_a_hundred_items_runs_in_batches_and_collect
     assert all(set(b["outer"][0]["results"]) == {"a"} for b in batches)  # only what the body reads goes along
 
 
-async def test_what_a_batch_collects_reaches_its_parent_as_handles(env: WorkflowEnvironment) -> None:
-    """A batch's collected sensitive values are handles (engine 2b spec §3.6): the parent never holds them, and a step
-    that reads them gets them resolved in its activity, its output claimed again."""
+async def test_the_secrets_a_batch_collects_are_masked_in_the_row_of_a_step_that_repeats_them(
+    env: WorkflowEnvironment,
+) -> None:
+    """A batch's steps index what their output schema marks sensitive, in the run tree's index: a step of the parent
+    that is given the collected values gets them whole, and its row shows each masked."""
     store = MemoryStore()
     g = graph()
     g.node("l", LOOP, {"items": list(range(101)), "collect": ref("steps.s.output.secret_value")})
@@ -90,8 +89,9 @@ async def test_what_a_batch_collects_reaches_its_parent_as_handles(env: Workflow
     handle, result = await finished(env, store, g, {})
     assert result.status == "succeeded"
     [echoed] = [r for r in store.steps(run_id_of(handle)) if r.node_key == "e"]
-    assert "s3cr3t-value" not in json.dumps(echoed.output_preview)
-    assert all(ClaimRef.of(v) is not None for v in echoed.output_preview["value"])
+    assert "s3cr3t-value" not in repr(echoed)
+    assert echoed.input_preview == echoed.output_preview == {"value": ["[redacted]"] * 101}
+    assert "s3cr3t-value" not in repr(store.rows) + repr(store.runs)
 
 
 @pytest.mark.parametrize(("policy", "status"), [("continue", "succeeded"), ("stop", "failed")])

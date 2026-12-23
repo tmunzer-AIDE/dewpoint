@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { LISTING } from "../test/nodeTypes";
+import { LISTING } from "../test/madeUpTypes";
 import { listOf, pickerLists } from "./pickerLists";
 
 describe("the lists a start-form picker can name (the 4f-3 design §5.7)", () => {

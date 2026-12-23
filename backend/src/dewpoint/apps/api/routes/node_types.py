@@ -4,6 +4,7 @@ import gzip
 import json
 import re
 import uuid
+from collections.abc import Iterable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -79,12 +80,11 @@ async def catalog_answer(request: Request, content: Any) -> Response:
 NODE_TYPES = TypeAdapter(list[NodeTypeOut])
 
 
-@router.get("/node-types", dependencies=[Depends(active_session)], response_model=list[NodeTypeOut])
-async def node_types(request: Request, db: AsyncSession = Depends(get_db, scope="function")) -> Response:
-    """The editor's palette: the registered node types. A raw Response
-    skips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's
-    review of #60), off the event loop as the compression is: the catalog runs to megabytes."""
-    rows = [
+def palette(rows: Iterable[Any]) -> list[dict[str, Any]]:
+    """Node type rows (their `ref`, `type`, `version`, `kind` and `manifest`) as the palette shows them, each checked
+    against NodeTypeOut. The test fixture the web client's tests use is written from this too
+    (apps/api/node_types_fixture.py)."""
+    shown = [
         {
             "ref": row.ref,
             "type": row.type,
@@ -98,17 +98,25 @@ async def node_types(request: Request, db: AsyncSession = Depends(get_db, scope=
             "config_schema": row.manifest.get("config_schema") or {},
             "output_schema": row.manifest.get("output_schema") or {},
             "options": row.manifest.get("options", []),
-            # How a step of this type runs (B5): every manifest carries these since the SDK's first commit.
+            # How a step of this type runs: every manifest carries these.
             "side_effect": row.manifest["side_effect"],
             "credentials": row.manifest["credentials"],
             "capabilities": row.manifest["capabilities"],
             "retry": row.manifest["retry"],
             "timeout_s": row.manifest["timeout_s"],
         }
-        for row in await registry.list_node_types(db)
+        for row in rows
     ]  # fmt: skip
-    checked = await asyncio.to_thread(lambda: NODE_TYPES.dump_python(NODE_TYPES.validate_python(rows), mode="json"))
-    return await catalog_answer(request, checked)
+    return NODE_TYPES.dump_python(NODE_TYPES.validate_python(shown), mode="json")  # type: ignore[no-any-return]
+
+
+@router.get("/node-types", dependencies=[Depends(active_session)], response_model=list[NodeTypeOut])
+async def node_types(request: Request, db: AsyncSession = Depends(get_db, scope="function")) -> Response:
+    """The editor's palette: the registered node types. A raw Response skips FastAPI's response model, so each row is
+    checked against NodeTypeOut here, as /trigger-types does, off the event loop as the compression is: the catalog
+    runs to megabytes."""
+    rows = await registry.list_node_types(db)
+    return await catalog_answer(request, await asyncio.to_thread(palette, rows))
 
 
 TRIGGER_TYPES = TypeAdapter(list[TriggerTypeOut])

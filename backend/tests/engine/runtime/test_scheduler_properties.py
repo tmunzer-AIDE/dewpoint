@@ -12,7 +12,6 @@ batches whose children report random outcomes (2a-3b). Some run under a small op
 under a small live-state budget: containers go to claims, which land at random moments, before or after a snapshot;
 the counter always equals a recount."""
 
-import dataclasses
 import json
 from typing import Any
 
@@ -20,6 +19,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from dewpoint.engine.runtime import scheduler as S
+from dewpoint.engine.runtime import size
 from dewpoint.engine.runtime.scheduler import (
     SETTLED,
     Batch,
@@ -107,19 +107,20 @@ def _entry_ok(s: Scheduler, inst: Instance) -> bool:
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(graphs(), st.data())
 def test_random_runs_keep_the_scheduling_invariants(g: G, data: st.DataObject) -> None:
-    budget = data.draw(st.sampled_from([S.LIVE_BUDGET, 150, 500]), label="live budget")
-    lowered, S.LIVE_BUDGET = S.LIVE_BUDGET, budget
+    cap = data.draw(st.sampled_from([S.LOOP_OUTPUT_MAX, 20, 60]), label="loop output cap")
+    inline = data.draw(st.sampled_from([size.INLINE_LIMIT, 10, 30]), label="inline limit")
+    lowered, S.LOOP_OUTPUT_MAX, size.INLINE_LIMIT = (S.LOOP_OUTPUT_MAX, size.INLINE_LIMIT), cap, inline
     try:
         run(g, data)
     finally:
-        S.LIVE_BUDGET = lowered
+        S.LOOP_OUTPUT_MAX, size.INLINE_LIMIT = lowered
 
 
 def run(g: G, data: st.DataObject) -> None:
     cap = data.draw(st.sampled_from([None, 1, 2]), label="cap")
-    s = Scheduler(dataclasses.replace(program(g), open_scopes_cap=cap), prefix="t:1:run:2")
+    s = Scheduler(program(g), cap=cap or S.OPEN_SCOPES_CAP, prefix="t:1:run:2")
     s.start()
-    spills: list[Any] = []
+    outputs: list[S.Output] = []
     running: list[Instance] = []
     collects: list[Any] = []
     batches: list[Batch] = []
@@ -146,9 +147,11 @@ def run(g: G, data: st.DataObject) -> None:
         drain()
         batches = [b for b in batches if b.loop not in cancelled]
         # continue-as-new: carry on from a snapshot, taken with work still queued, as drain mode leaves it
-        if data.draw(st.integers(0, 7), label="snapshot") == 0 and s.live <= S.LIVE_BUDGET:
+        if data.draw(st.integers(0, 7), label="snapshot") == 0:
             drain()
-            s = Scheduler.from_json(s.program, json.loads(json.dumps(s.to_json(check=True))), prefix="t:1:run:2")
+            s = Scheduler.from_json(
+                s.program, json.loads(json.dumps(s.to_json(check=True))), prefix="t:1:run:2", cap=s.cap
+            )
         for inst in s.take_ready():
             handed[inst] = handed.get(inst, 0) + 1
             assert handed[inst] == 1, "a step ran twice in one scope"
@@ -157,14 +160,16 @@ def run(g: G, data: st.DataObject) -> None:
             running.append(inst)
         collects += s.take_collects()
         batches += s.take_batches()
-        spills += s.take_spills()
-        if not running and not collects and not batches and not spills:
+        outputs += s.take_outputs()
+        if not running and not collects and not batches and not outputs:
             raise AssertionError("stuck: nothing running, nothing to collect, and the run hasn't ended")
-        if spills and data.draw(st.integers(0, 2), label="land a claim") == 0:
-            sp = spills.pop(data.draw(st.integers(0, len(spills) - 1), label="which claim"))
-            s.spilled(sp.owner, sp.which, sp.first)
-            continue
-        if not running and not collects and not batches:
+        if outputs and (data.draw(st.integers(0, 2), label="land a claim") == 0 or not running + collects + batches):
+            o = outputs.pop(data.draw(st.integers(0, len(outputs) - 1), label="which claim"))
+            assert all(c["value"] for c in o.claims), "a loop asked for a claim of an empty list"
+            if data.draw(st.integers(0, 5), label="claim") == 0:
+                s.output_failed(o.loop, Failure("internal_error", "the claim wasn't written"))
+            else:
+                s.output_claimed(o.loop)
             continue
         pick = data.draw(st.integers(0, len(running) + len(collects) + len(batches) - 1))
         if pick >= len(running) + len(collects):

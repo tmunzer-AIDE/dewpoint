@@ -93,6 +93,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: The generated API types match the committed schema
         run: pnpm check:api
+      # The tests' node types (src/test/nodeTypes.ts) are written from the flow plugin's manifests, as the API serves
+      # them: the committed copy must be what the backend writes now. Regenerate with `pnpm gen:node-types`.
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+      - name: The tests' node types are what the API serves
+        run: pnpm check:node-types
       - run: pnpm lint && pnpm typecheck && pnpm test && pnpm build
   # Its own job, which e2e doesn't need: a licence awaiting the owner's review keeps it red without hiding the
   # frontend's checks or the browser gate (ledger, ruling 35).

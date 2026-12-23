@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A run tree's secret index (engine 2b spec §3.7): every string of MIN_SECRET characters or more found in any tainted
-claim made in the tree, in one encrypted row per root run. Admission seeds it with the trigger's claims; every activity
-that makes a tainted claim extends it. The activity boundary claims untainted output that repeats one of them, and
-masks every error message against them.
+"""A run tree's secret index: every string of MIN_SECRET characters or more the tree treats as a secret, in one
+encrypted row per root run. Admission seeds it with the strings the input holds where its schema marks it sensitive;
+a step's activity extends it with the secrets of the connections it opens and with what its config and its output hold
+at such positions. Every error message is masked against it before it leaves an activity, and so is every `run_steps`
+row before it's written.
 
 Its version changes with every extension, so a boundary can tell a stale copy. Extensions are serialized on the row,
 so concurrent activities never lose one another's strings. Past MAX_STRINGS or MAX_BYTES an extension is refused for

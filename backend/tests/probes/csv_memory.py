@@ -107,7 +107,7 @@ def measure_start(data: bytes, columns: list[dict[str, Any]]) -> dict[str, Any]:
         built = build_rows(table, columns, exact_mapping(columns, table.headers))
         value = {"rows": built.rows, "row_count": len(built.rows)}
         refused = reasons(schema, value)
-        done = split(value, schema, lambda _pointer: "x")
+        done = split(value, lambda _pointer: "x")
         plain = [_plain(done.envelope), *(_plain(c.value) for c in done.claims)]  # rows past 64 KiB: a claim
         sealed = [bytearray(len(p) + 28) for p in plain]
         held, peak = tracemalloc.get_traced_memory()

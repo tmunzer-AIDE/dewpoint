@@ -4,7 +4,6 @@ the variables as they were when it became ready. Every other step reads them whe
 current variables, numbered versions (the defaults are version 0, and each root `set_variables` makes the next), and,
 while a queued loop step names an older version, one undo record per write since: what the write replaced."""
 
-import dataclasses
 import json
 from typing import Any
 
@@ -25,7 +24,7 @@ def graph() -> G:
 
 
 def started(cap: int) -> tuple[Scheduler, Instance]:
-    s = Scheduler(dataclasses.replace(program(graph()), open_scopes_cap=cap))
+    s = Scheduler(program(graph()), cap=cap)
     s.init_vars({"x": 0})
     s.start()
     o, w = sorted(s.take_ready(), key=lambda i: name(s, i))
@@ -34,7 +33,7 @@ def started(cap: int) -> tuple[Scheduler, Instance]:
 
 
 def write(s: Scheduler, w: Instance) -> None:
-    s.set_variables({"x": 5}, w)
+    s.set_variables({"x": 5})
     s.succeed(w, {})
 
 
@@ -85,7 +84,7 @@ def test_root_region_loop_steps_and_other_steps_read_at_start() -> None:
     g = G().node("a", ECHO).node("r", LOOP, {"items": [1]}).node("e", ECHO).node("w", SET, {"assignments": {"x": 5}})
     g.edge("a", "r").edge("r", "e", "body")
     g.settings["vars_schema"] = VARS
-    s = Scheduler(dataclasses.replace(program(g), open_scopes_cap=1))
+    s = Scheduler(program(g), cap=1)
     s.init_vars({"x": 0})
     s.start()
     a, w = sorted(s.take_ready(), key=lambda i: name(s, i))
@@ -100,9 +99,9 @@ def test_a_write_keeps_what_it_replaced_only_while_a_queued_step_needs_it() -> N
     s, w = started(cap=1)
     s.take_ready()
     write(s, w)
-    assert {k: u.vals for k, u in s.undo.items()} == {0: {"x": [0]}}
+    assert s.undo == {0: {"x": [0]}}
     s.consume_capture(inner(s, 0))
-    assert {k: u.vals for k, u in s.undo.items()} == {0: {"x": [0]}}  # `o:1/i` still names version 0
+    assert s.undo == {0: {"x": [0]}}  # `o:1/i` still names version 0
     finish_iteration(s, 0)
     [i1] = s.take_ready()
     s.consume_capture(i1)

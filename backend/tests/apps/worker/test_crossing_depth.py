@@ -45,7 +45,7 @@ async def crossing(
     root, run, child = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     ids = [str(uuid.uuid4()) for _ in range(count)]
     store = DbRunStore(worker, FixtureKeys())
-    claims = [service.NewClaim(uuid.UUID(i), v, (), root, root) for i, v in zip(ids, values(ids), strict=True)]
+    claims = [service.NewClaim(uuid.UUID(i), v, root, root) for i, v in zip(ids, values(ids), strict=True)]
     await store.write(str(ctx.tenant_id), claims, kind="output", step_id=None, iteration_key=None)
     await store.grant(str(ctx.tenant_id), granted_by=str(root), to=str(run), claim_ids=ids, root_run_id=str(root))
     with statements(worker) as executed:
@@ -107,7 +107,7 @@ async def test_a_value_at_the_limit_through_claims_crosses(
 async def test_a_value_at_the_limit_whose_deepest_leaf_is_a_handle_crosses(
     owner_sessionmaker, api_sessionmaker, admin_sessionmaker, worker_sessionmaker, api_settings
 ) -> None:  # fmt: skip
-    """The review's L1: 64 levels whose deepest leaf the parent claimed (a spilled string, a sensitive value) put the
+    """The review's L1: 64 levels whose deepest leaf the parent claimed (a spilled string) put the
     handle object at level 65 of the envelope; resolved, the value is 64 levels: it crosses."""
     stack = (owner_sessionmaker, api_sessionmaker, admin_sessionmaker, worker_sessionmaker, api_settings)
     result, tenant, child = await crossing(stack, 1, lambda ids: ["a claimed leaf"],

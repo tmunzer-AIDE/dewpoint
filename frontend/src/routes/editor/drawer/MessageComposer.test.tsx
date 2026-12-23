@@ -3,7 +3,7 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { googleChat, slack, teams } from "../../../lib/messages";
-import { messageStep, typeWith } from "../../../test/nodeTypes";
+import { messageStep, typeWith } from "../../../test/madeUpTypes";
 import { fakeApi, json, showDrawer } from "./harness";
 
 // Every render of a message the composer and its preview make (F6): their work, counted.

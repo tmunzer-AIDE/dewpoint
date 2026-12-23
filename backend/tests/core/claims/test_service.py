@@ -30,10 +30,8 @@ async def a_tenant(owner: Any) -> uuid.UUID:
     return tenant
 
 
-def claim(owner_run: uuid.UUID, value: Any = VALUE, sensitive: tuple[str, ...] = ("/token",)) -> service.NewClaim:
-    return service.NewClaim(
-        id=uuid.uuid4(), value=value, sensitive_pointers=sensitive, owner_run_id=owner_run, root_run_id=owner_run
-    )
+def claim(owner_run: uuid.UUID, value: Any = VALUE) -> service.NewClaim:
+    return service.NewClaim(id=uuid.uuid4(), value=value, owner_run_id=owner_run, root_run_id=owner_run)
 
 
 async def write(sm: Any, tenant: uuid.UUID, new: service.NewClaim, cipher: ClaimCipher = CIPHER) -> None:
@@ -55,8 +53,7 @@ async def test_the_owner_reads_what_it_wrote_and_the_database_holds_no_plaintext
     tenant, run = await a_tenant(owner_sessionmaker), uuid.uuid4()
     new = claim(run)
     await write(worker_sessionmaker, tenant, new)
-    stored = await fetch(worker_sessionmaker, tenant, run, new.id)
-    assert (stored.value, stored.sensitive_pointers) == (VALUE, ("/token",))
+    assert (await fetch(worker_sessionmaker, tenant, run, new.id)).value == VALUE
     async with owner_sessionmaker() as s:
         raw = (await s.execute(text("select ciphertext from step_outputs where id = :i"), {"i": new.id})).scalar_one()
     assert b"s3cret" not in raw
@@ -83,7 +80,7 @@ async def test_no_digest_of_a_claims_value_is_kept(owner_sessionmaker) -> None:
                 text(
                     "select table_name, column_name from information_schema.columns "
                     "where table_name in ('run_inputs', 'step_outputs') and column_name not in "
-                    "('id', 'tenant_id', 'owner_run_id', 'root_run_id', 'sensitive_pointers', 'ciphertext', "
+                    "('id', 'tenant_id', 'owner_run_id', 'root_run_id', 'ciphertext', "
                     "'created_at', 'pointer', 'role', 'kind', 'step_id', 'iteration_key', 'attempt')"
                 )
             )
@@ -145,8 +142,8 @@ async def test_a_grant_of_more_claims_than_one_statement_takes_is_granted_whole(
     tenant, parent, child = await a_tenant(owner_sessionmaker), uuid.uuid4(), uuid.uuid4()
     async with owner_sessionmaker() as s, s.begin():
         ids = list((await s.execute(text(
-            "insert into step_outputs (id, tenant_id, owner_run_id, root_run_id, sensitive_pointers, ciphertext, kind) "
-            "select gen_random_uuid(), :t, :r, :r, '[]', '\\x00', 'output' from generate_series(1, 7000) returning id"
+            "insert into step_outputs (id, tenant_id, owner_run_id, root_run_id, ciphertext, kind) "
+            "select gen_random_uuid(), :t, :r, :r, '\\x00', 'output' from generate_series(1, 7000) returning id"
         ), {"t": tenant, "r": parent})).scalars())  # fmt: skip
     async with worker_sessionmaker() as s, s.begin():
         await tenant_scope(s, tenant)
@@ -199,8 +196,8 @@ async def many(owner: Any, tenant: uuid.UUID, run: uuid.UUID, n: int) -> list[uu
     """`n` output claims `run` owns, written at once (their ciphertext a stand-in: a grant never opens one)."""
     async with owner() as s, s.begin():
         return list((await s.execute(text(
-            "insert into step_outputs (id, tenant_id, owner_run_id, root_run_id, sensitive_pointers, ciphertext, kind) "
-            "select gen_random_uuid(), :t, :r, :r, '[]', '\\x00', 'output' from generate_series(1, :n) returning id"
+            "insert into step_outputs (id, tenant_id, owner_run_id, root_run_id, ciphertext, kind) "
+            "select gen_random_uuid(), :t, :r, :r, '\\x00', 'output' from generate_series(1, :n) returning id"
         ), {"t": tenant, "r": run, "n": n})).scalars())  # fmt: skip
 
 
@@ -241,8 +238,8 @@ async def test_many_claims_are_read_a_thousand_a_statement_each_opened_once(
     """A run reads 1,200 claims at once (a crossing's closure): 1,000 it owns, 200 it holds by grant, read in a few
     statements, each opened once, each its own value."""
     tenant, reader, other = await a_tenant(owner_sessionmaker), uuid.uuid4(), uuid.uuid4()
-    mine = [claim(reader, {"n": n}, ()) for n in range(1_000)]
-    theirs = [claim(other, {"n": 1_000 + n}, ()) for n in range(200)]
+    mine = [claim(reader, {"n": n}) for n in range(1_000)]
+    theirs = [claim(other, {"n": 1_000 + n}) for n in range(200)]
     async with worker_sessionmaker() as s, s.begin():
         await tenant_scope(s, tenant)
         for new in [*mine, *theirs]:
@@ -266,9 +263,7 @@ async def test_claims_are_opened_in_groups_bounded_by_their_bytes(
     large (10,000 of 200 KiB each held gigabytes). Their readability is checked from their sizes alone; then they're
     read and opened a group at a time, its ciphertexts within `GROUP_BYTES` (a claim larger alone in its own)."""
     tenant, reader = await a_tenant(owner_sessionmaker), uuid.uuid4()
-    made = [claim(reader, {"n": n, "pad": "x" * 1_000}, ()) for n in range(30)] + [
-        claim(reader, {"big": "y" * 9_000}, ())
-    ]
+    made = [claim(reader, {"n": n, "pad": "x" * 1_000}) for n in range(30)] + [claim(reader, {"big": "y" * 9_000})]
     for new in made:
         await write(worker_sessionmaker, tenant, new)
     monkeypatch.setattr(service, "GROUP_BYTES", 4_096)

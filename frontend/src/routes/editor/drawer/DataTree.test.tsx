@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ScopeEntry } from "../../../lib/data";
-import { typeWith } from "../../../test/nodeTypes";
+import { typeWith } from "../../../test/madeUpTypes";
 import { DataTree } from "./DataTree";
 import { fakeApi, json, NODE_ID, showFields } from "./harness";
 

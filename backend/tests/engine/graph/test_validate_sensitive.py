@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Sensitive literals are refused at publish (engine 2b spec §3.8): a value written into the workflow at a position a
-schema marks sensitive — a node's config, a variable, a sub-flow's input — and a `default`, `enum`, `const` or
-`examples` at a sensitive position of `input_schema` or `vars_schema`, nested or behind a local `$ref`. A secret comes
-in through a run's input instead. Null and the empty string are literals too: §3.8 has no exemption. A sensitive
+"""Sensitive literals are refused at publish: a value written into the workflow at a position a schema marks
+sensitive — a node's config, a variable, a sub-flow's input — and a `default`, `enum`, `const` or `examples` at a
+sensitive position of `input_schema` or `vars_schema`, nested or behind a local `$ref`. A secret comes in through a
+run's input instead. Null and the empty string are literals too. A formula that reads no run data writes a fixed
+value, refused as a literal is; one that reads run data publishes, whatever constants it also writes. A sensitive
 variable has no default: it's null until a step sets it, so its type must allow null."""
 
 import uuid
@@ -250,7 +251,7 @@ def obj(**properties: Any) -> dict[str, Any]:
 def test_an_enum_const_or_example_at_a_sensitive_position_is_refused(
     label: str, schema: dict[str, Any], field: str
 ) -> None:
-    """They're literals in the published graph as a default is (§3.8), whatever the start form masks."""
+    """They're literals in the published graph as a default is, whatever the start form masks."""
     g = G().node("s", SEND)
     g.settings = {label: schema}
     assert diagnostics(g).count(("sensitive.literal", f"/settings/{label}{field}")) == 1
@@ -319,7 +320,7 @@ def test_a_sensitive_object_built_from_references_writes_no_literal() -> None:
     assert ("sensitive.literal", "/assignments/login") in assigns({"user": "ops", "pw": ref("trigger.pw")})
 
 
-# ---- a constant a formula carries into a sensitive position (issue #79) ---------------------------------------------
+# ---- a formula that reads run data: nothing it writes is refused ----------------------------------------------------
 
 STRINGS = {"type": "array", "items": {"type": "string"}}
 RUN_DATA = {
@@ -355,7 +356,7 @@ def assigned(schema: dict[str, Any], value: Any) -> list[str | None]:
 @pytest.mark.parametrize(
     "expr",
     [
-        '"Bearer " + trigger.tok',  # the issue's four
+        '"Bearer " + trigger.tok',  # a constant beside a read
         'trigger.n > 0 ? "s3cr3t-value" : ""',
         'has(trigger.x) ? "s3cr3t-value" : "s3cr3t-value"',
         'run.id != "" ? "s3cr3t-value" : ""',
@@ -363,16 +364,7 @@ def assigned(schema: dict[str, Any], value: Any) -> list[str | None]:
         "trigger.n > 0 ? trigger.tok : null",
         '["s3cr3t-value"].map(x, x)[0] + trigger.y',
         "string(4242) + trigger.tok",
-        'sortedKeys(google.protobuf.Struct{fields: {"s3cr3t-value": trigger.tok}})[0]',  # the fresh review's High
-    ],
-)
-def test_a_formula_carrying_a_written_constant_into_a_sensitive_position_is_refused(expr: str) -> None:
-    assert token(expr) == ["/token"]
-
-
-@pytest.mark.parametrize(
-    "expr",
-    [
+        'sortedKeys(google.protobuf.Struct{fields: {"s3cr3t-value": trigger.tok}})[0]',
         'trigger.headers["Authorization"]',  # a constant key or index looks a value up
         "trigger.toks[0]",
         'trigger.toks.filter(x, x.startsWith("api"))[0]',  # a constant in a predicate or a condition is compared
@@ -380,12 +372,12 @@ def test_a_formula_carrying_a_written_constant_into_a_sensitive_position_is_refu
         '"" + trigger.tok',  # empty text writes nothing
     ],
 )
-def test_a_formula_carrying_no_constant_into_it_publishes(expr: str) -> None:
+def test_a_formula_that_reads_run_data_publishes_into_a_sensitive_position(expr: str) -> None:
     assert token(expr) == []
 
 
 def test_the_refusal_quotes_nothing_the_formula_writes() -> None:
-    g = G().node("s", SEND, {"token": cel('"s3cr3t-value" + trigger.tok')})
+    g = G().node("s", SEND, {"token": cel('"s3cr3t-" + "value"')})
     g.settings = {"input_schema": RUN_DATA}
     found = [d for d in validate(g.build(), ValidationContext(catalog=CAT)).diagnostics
              if d.code == "sensitive.literal"]  # fmt: skip
@@ -398,25 +390,21 @@ WHOLE_LOGIN = {**NULLABLE_LOGIN, "x-sensitive": True}
 
 
 @pytest.mark.parametrize(
-    ("schema", "expr", "refused"),
+    ("schema", "expr"),
     [
-        (NULLABLE_LOGIN, '{"user": "ops", "pw": trigger.pw}', False),  # a constant at a plain part
-        (NULLABLE_LOGIN, '{"user": trigger.user, "pw": "pa55-" + trigger.pw}', True),
-        ({"type": ["array", "null"], "items": SECRET, "default": None}, '[trigger.tok, "k3y-value"]', True),
-        ({"type": ["array", "null"], "items": SECRET, "default": None}, 'trigger.toks + ["k3y-value"]', True),  # lost
-        (KEYS, '{"k3y-value": trigger.v}', True),  # a written key where keys are marked
-        (KEYS, "{trigger.v: trigger.s}", False),
-        (KEYS, 'google.protobuf.Struct{fields: {"k3y-value": trigger.v}}', True),  # a Struct's fields are its keys
-        (KEYS, '{"k3y-" + trigger.v: trigger.s}', True),  # a key computed from a constant
-        (KEYS, '["k3y-value"].map(k, {k: trigger.v})[0]', True),
-        (NULLABLE_LOGIN, '{"pw": trigger.pw}', False),  # a key whose value is marked isn't sensitive for that
-        (WHOLE_LOGIN, '{"user": trigger.user, "pw": trigger.pw}', False),  # an object of reads: its keys are structure
+        (NULLABLE_LOGIN, '{"user": "ops", "pw": trigger.pw}'),
+        (NULLABLE_LOGIN, '{"user": trigger.user, "pw": "pa55-" + trigger.pw}'),
+        ({"type": ["array", "null"], "items": SECRET, "default": None}, '[trigger.tok, "k3y-value"]'),
+        ({"type": ["array", "null"], "items": SECRET, "default": None}, 'trigger.toks + ["k3y-value"]'),
+        (KEYS, '{"k3y-value": trigger.v}'),
+        (KEYS, "{trigger.v: trigger.s}"),
+        (KEYS, 'google.protobuf.Struct{fields: {"k3y-value": trigger.v}}'),
+        (NULLABLE_LOGIN, '{"pw": trigger.pw}'),
+        (WHOLE_LOGIN, '{"user": trigger.user, "pw": trigger.pw}'),
     ],
 )  # fmt: skip
-def test_a_carried_constant_is_refused_where_it_lands_at_a_marked_part(
-    schema: dict[str, Any], expr: str, refused: bool
-) -> None:
-    assert assigned(schema, cel(expr)) == (["/assignments/x"] if refused else [])
+def test_a_formula_that_reads_run_data_publishes_where_a_part_is_marked(schema: dict[str, Any], expr: str) -> None:
+    assert assigned(schema, cel(expr)) == []
 
 
 WHOLE_STRINGS = {**STRINGS, "type": ["array", "null"], "x-sensitive": True, "default": None}
@@ -426,15 +414,17 @@ WHOLE_OBJECT = {"type": ["object", "null"], "x-sensitive": True, "default": None
 @pytest.mark.parametrize(
     ("schema", "value", "refused"),
     [
-        (WHOLE_STRINGS, cel("trigger.flag ? [] : trigger.strs"), True),  # written empties, as the literals are
-        (WHOLE_OBJECT, cel("trigger.flag ? {} : trigger.obj"), True),
-        (WHOLE_STRINGS, [], True),
+        (WHOLE_STRINGS, [], True),  # written empties are literals too
+        (WHOLE_OBJECT, {}, True),
+        (WHOLE_STRINGS, cel("[]"), True),  # and so in a formula that reads nothing
+        (WHOLE_OBJECT, cel("{}"), True),
+        (WHOLE_STRINGS, cel("trigger.flag ? [] : trigger.strs"), False),  # one that reads the run publishes
+        (WHOLE_OBJECT, cel("trigger.flag ? {} : trigger.obj"), False),
         (WHOLE_STRINGS, cel("trigger.strs.map(x, x)"), False),
-        (WHOLE_STRINGS, cel("[] + trigger.strs"), False),  # joined by `+`, an empty list writes nothing
+        (WHOLE_STRINGS, cel("[] + trigger.strs"), False),
     ],
 )
 def test_a_written_empty_list_or_map_is_written(schema: dict[str, Any], value: Any, refused: bool) -> None:
-    """The owner's first plan review: `[]` and `{}` are container nodes, not constants, but written all the same."""
     assert assigned(schema, value) == (["/assignments/x"] if refused else [])
 
 
@@ -452,8 +442,8 @@ UNION = {
 @pytest.mark.parametrize(
     ("value", "refused"),
     [
-        (cel('{"pw": "lit-" + trigger.s}'), True),  # a formula reading the run
-        (cel('{"pw": "lit-value"}'), True),  # one reading nothing (#76's rule)
+        (cel('{"pw": "lit-" + trigger.s}'), False),  # a formula reading the run
+        (cel('{"pw": "lit-value"}'), True),  # one reading nothing
         (ref("trigger.obj", default={"pw": "lit-value"}), True),  # a reference's default
         ({"$value": {"kind": "literal", "value": {"pw": "lit-value"}}}, True),  # a literal envelope
         (cel('{"pw": trigger.pw}'), False),
@@ -464,21 +454,18 @@ UNION = {
 def test_an_envelope_nested_at_a_tuple_position_or_in_a_union_is_checked_as_written_in_place(
     schema: dict[str, Any], at: Any, value: Any, refused: bool
 ) -> None:
-    """The owner's first plan review and its siblings (ruling 6): `target_schema()` follows neither, so all four
-    published clean while the same literal written in place was refused."""
+    """`target_schema()` follows neither a tuple position nor a union's branches: the envelope is checked from the
+    config's root, as the same literal written in place is."""
     field = "/assignments/x/0" if schema is TUPLE else "/assignments/x/y"
     assert assigned(schema, at(value)) == ([field] if refused else [])
 
 
 def test_a_map_of_reads_read_back_from_a_list_keeps_its_keys_structure() -> None:
-    """Its keys may be at or under the value read (`ANY, KEY`): checked against keys a schema marks, never as values."""
     assert assigned(WHOLE_OBJECT, cel('trigger.lst.map(x, {"pw": trigger.pw})[0]')) == []
 
 
 WHOLE_OBJECTS = {"type": ["array", "null"], "items": {"type": "object"}, "x-sensitive": True, "default": None}
 PW_ITEMS = {"type": ["array", "null"], "items": PW_OBJECT, "default": None}
-KEY_ITEMS = {"type": ["array", "null"], "items": {"type": "object", "propertyNames": {"x-sensitive": True}},
-             "default": None}  # fmt: skip
 
 
 @pytest.mark.parametrize("schema", [WHOLE_OBJECTS, PW_ITEMS], ids=["whole", "pw-items"])
@@ -493,41 +480,145 @@ KEY_ITEMS = {"type": ["array", "null"], "items": {"type": "object", "propertyNam
     ],
 )
 def test_maps_of_reads_stay_structure_where_their_path_is_lost(schema: dict[str, Any], value: Any) -> None:
-    """The owner's second plan review: a key keeps being a key through concatenation and the macros."""
     assert assigned(schema, value) == []
 
 
-@pytest.mark.parametrize(
-    ("schema", "expr"),
-    [
-        (KEY_ITEMS, 'trigger.lst.map(x, {"k3y-value": trigger.v})'),  # a written key where the items mark keys
-        (KEY_ITEMS, '[google.protobuf.Struct{fields: {"k3y-value": trigger.v}}]'),
-        (WHOLE_OBJECTS, '["x"].map(i, {"s3cr3t-value": trigger.v})[0].map(k, k)'),  # a written key, iterated: a value
-        (WHOLE_OBJECTS, 'sortedKeys({"s3cr3t-value": trigger.v})'),
-    ],
-)
-def test_a_written_key_is_refused_where_keys_are_marked_or_once_it_becomes_a_value(
-    schema: dict[str, Any], expr: str
-) -> None:
-    assert assigned(schema, cel(expr)) == ["/assignments/x"]
-
-
 def test_a_written_key_beside_a_reference_is_refused_where_keys_are_marked() -> None:
-    """Ruling 7: a reference stands for a value, never for the key written beside it."""
+    """A reference stands for a value, never for the key written beside it."""
     assert assigned(KEYS, {"k3y-value": ref("trigger.v")}) == ["/assignments/x"]  # the map whose keys are written
 
 
-BOOLEAN = {"type": ["boolean", "null"], "x-sensitive": True, "default": None}
-
-
-def test_a_macros_own_start_isnt_written_but_a_boolean_the_author_writes_is() -> None:
-    assert assigned(BOOLEAN, cel("trigger.l.all(x, x > 0)")) == []
-    assert assigned(BOOLEAN, cel("trigger.n > 0 ? true : false")) == ["/assignments/x"]
-
-
-def test_a_carried_constant_into_a_sub_flows_sensitive_input_is_refused() -> None:
+@pytest.mark.parametrize(("expr", "refused"), [('"Bearer " + "tok-1234"', True), ('"Bearer " + trigger.tok', False)])
+def test_a_fixed_formula_into_a_sub_flows_sensitive_input_is_refused(expr: str, refused: bool) -> None:
     child = uuid.UUID(int=9)
     info = SubflowInfo(child, uuid.UUID(int=10), {"type": "object", "properties": {"key": SECRET}}, {"type": "object"})
-    g = G().node("r", RUN, {"workflow_id": str(child), "input": {"key": cel('"Bearer " + trigger.tok')}})
+    g = G().node("r", RUN, {"workflow_id": str(child), "input": {"key": cel(expr)}})
     g.settings = {"input_schema": RUN_DATA}
-    assert refusals(g, subflows={child: info}) == ["/input/key"]
+    assert refusals(g, subflows={child: info}) == (["/input/key"] if refused else [])
+
+
+# ---- the schemas that redact a control step's row ------------------------------------------------------------------
+
+MARK = {"x-sensitive": True}
+KEY = {
+    "type": "object",
+    "properties": {"name": {"type": "string"}, "pin": {"type": "integer", "x-sensitive": True}},
+    "required": ["name", "pin"],
+}
+INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "pin": {"type": "integer", "x-sensitive": True},
+        "n": {"type": "integer"},
+        "vault": {
+            "type": "object",
+            "x-sensitive": True,
+            "properties": {"door": {"type": "integer"}},
+            "required": ["door"],
+        },
+        "keys": {"type": "array", "items": {"$ref": "#/$defs/Key"}},
+        "pair": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer", "x-sensitive": True}]},
+    },
+    "required": ["pin", "n", "vault", "keys", "pair"],
+    "$defs": {"Key": KEY},
+}
+KEY_MARKS = {"properties": {"name": {}, "pin": MARK}}
+
+
+def step_schemas(g: G, **ctx: Any) -> dict[str, Any]:
+    g.settings.setdefault("input_schema", INPUT)
+    result = validate(g.build(), ValidationContext(catalog=CAT, **ctx))
+    assert [d for d in result.diagnostics if d.severity == "error"] == []
+    by_id = {str(n.id): n.key for n in g.build().nodes}
+    return {by_id[node]: schemas for node, schemas in result.step_schemas.items()}
+
+
+def test_steps_that_read_nothing_sensitive_store_no_schema() -> None:
+    """Control steps whose output holds no marked position, and every plugin step (its manifest redacts it)."""
+    g = G().node("t", "flow.transform@1", {"fields": {"n": ref("trigger.n"), "lit": {"a": [1]}}})
+    g.node("i", "flow.if@1", {"condition": cel("trigger.pin > 1")})  # a formula's result isn't tracked
+    g.node("x", "flow.transform@1", {"fields": {"sum": cel("trigger.pin + 1"), "text": template({"ref": "trigger.n"})}})
+    g.node("f", "flow.filter@1", {"items": [1, 2], "predicate": cel("item > trigger.pin")})
+    g.node("d", "flow.delay@1", {"duration_s": ref("trigger.n")})
+    g.node("l", "flow.loop@1", {"items": ref("trigger.keys"), "collect": ref("item.name")})
+    g.node("s", "testkit.sensitive@1").edge("l", "s", "body")
+    g.node("v", SET, {"assignments": {"note": ref("trigger.pin")}})  # redacted by the variables' schema, not stored
+    g.settings["vars_schema"] = {"type": "object", "properties": {"note": {"type": ["integer", "null"], **MARK}}}
+    assert step_schemas(g) == {}
+
+
+def test_a_transform_stores_where_its_fields_read_a_marked_position() -> None:
+    """At the mark, under it (marked whole), over it (the part's own marks), behind a default, and in the objects and
+    lists written around a reference."""
+    fields = {
+        "at": ref("trigger.pin"),
+        "under": ref("trigger.vault.door"),
+        "over": ref("trigger.keys"),
+        "defaulted": ref("trigger.vault.door", default=None),
+        "written": {"deep": [ref("trigger.n"), ref("trigger.pin")]},
+        "plain": ref("trigger.n"),
+    }
+    assert step_schemas(G().node("t", "flow.transform@1", {"fields": fields})) == {
+        "t": {
+            "output": {
+                "properties": {
+                    "at": MARK,
+                    "under": MARK,
+                    "over": {"items": {"$ref": "#/$defs/f2.Key"}},
+                    "defaulted": {"anyOf": [{}, {}], **MARK},
+                    "written": {"properties": {"deep": {"prefixItems": [{}, MARK]}}},
+                    "plain": {},
+                },
+                "$defs": {"f2.Key": KEY_MARKS},
+            }
+        }
+    }
+
+
+def test_a_field_copied_from_a_transform_keeps_its_mark() -> None:
+    """A reference to a field that was read under a marked part: the first transform's schema marks it."""
+    g = G().node("a", "flow.transform@1", {"fields": {"door": ref("trigger.vault.door")}})
+    g.node("b", "flow.transform@1", {"fields": {"again": ref("steps.a.output.door")}}).edge("a", "b")
+    assert step_schemas(g)["b"] == {"output": {"properties": {"again": MARK}}}
+
+
+def test_a_filter_stores_its_lists_elements_at_any_position() -> None:
+    """Its output keeps some items and moves them up: a tuple's positions don't hold, so each kept item is redacted
+    where any of them is."""
+    g = G().node("f", "flow.filter@1", {"items": ref("trigger.keys"), "predicate": cel("item.name != ''")})
+    g.node("p", "flow.filter@1", {"items": ref("trigger.pair"), "predicate": cel("true")})
+    g.node("w", "flow.filter@1", {"items": [ref("trigger.n"), ref("trigger.pin")], "predicate": cel("true")})
+    assert step_schemas(g) == {
+        "f": {"output": {"properties": {"items": {"items": {"anyOf": [{"$ref": "#/$defs/f0.Key"}]}}},
+                         "$defs": {"f0.Key": KEY_MARKS}}},
+        "p": {"output": {"properties": {"items": {"items": {"anyOf": [{}, MARK]}}}}},
+        "w": {"output": {"properties": {"items": {"items": {"anyOf": [{}, MARK]}}}}},
+    }  # fmt: skip
+
+
+def test_a_loop_stores_what_its_collect_reads() -> None:
+    g = G().node("l", "flow.loop@1", {"items": ref("trigger.keys"), "collect": {"key": ref("item"), "n": ref("index")}})
+    g.node("e", "testkit.echo@1").edge("l", "e", "body")
+    assert step_schemas(g) == {
+        "l": {"output": {"properties": {"items": {"items": {"properties": {"key": KEY_MARKS, "n": {}}}}}}}
+    }
+
+
+def test_a_timer_stores_its_config_read_from_a_marked_position() -> None:
+    """A simulation shows a timer's resolved config as its row's input."""
+    g = G().node("d", "flow.delay@1", {"duration_s": ref("trigger.pin")})
+    assert step_schemas(g) == {"d": {"input": {"properties": {"duration_s": MARK}}}}
+
+
+def test_a_run_workflow_step_stores_its_sub_flows_marked_outputs() -> None:
+    """The child's output schema marks a field its outputs read at or under a marked part of its own input."""
+    child = G()
+    child.settings = {"input_schema": INPUT, "outputs": {"door": ref("trigger.vault.door"), "n": ref("trigger.n")}}
+    published = validate(child.build(), ValidationContext(catalog=CAT))
+    assert published.output_schema["properties"]["door"] == {"type": "integer", "x-sensitive": True}
+    wf = uuid.uuid4()
+    info = SubflowInfo(wf, uuid.uuid4(), INPUT, published.output_schema)
+    g = G().node("r", RUN, {"workflow_id": str(wf), "input": ref("trigger")})
+    assert step_schemas(g, subflows={wf: info}) == {"r": {"output": {"properties": {"door": MARK, "n": {}}}}}
+    plain = SubflowInfo(wf, uuid.uuid4(), INPUT, {"type": "object", "properties": {"n": {"type": "integer"}}})
+    assert step_schemas(g, subflows={wf: plain}) == {}

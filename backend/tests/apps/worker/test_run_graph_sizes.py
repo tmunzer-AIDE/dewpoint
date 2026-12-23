@@ -27,7 +27,7 @@ from dewpoint.engine.runtime.size import (
     STEP_INPUT_TOO_LARGE,
 )
 from tests.apps.worker.harness import MemoryStore, run_id_of, start, workers
-from tests.support.graphs import G, cel, nid, ref, template
+from tests.support.graphs import G, ref, template
 
 LIMIT = 50_000
 ITEMS = {
@@ -94,20 +94,15 @@ async def test_a_sub_flow_whose_outputs_are_too_large_fails_its_step(env: Workfl
     assert (store.runs[child].status, store.runs[child].error_code) == ("failed", PAYLOAD_TOO_LARGE)
 
 
-async def test_a_batch_that_collected_more_than_it_could_return_spills_it(
-    env: WorkflowEnvironment, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A batch of 100 iterations collecting 1,000 characters each: its collection past the inline limit goes to
-    segment claims (engine 2b spec §5.3), so its result stays small, and the loop never fails for what it collected.
-    (The inline limit is lowered with the payload limit, as they relate in production.)"""
-    monkeypatch.setattr(size, "INLINE_LIMIT", 10_000)
+async def test_a_batch_that_collected_more_than_it_can_return_fails_its_loop(env: WorkflowEnvironment) -> None:
+    """A batch of 100 iterations collecting 1,000 characters each, past the lowered payload limit: its result is
+    never sent, and the loop fails with the code, its own `on_error` applying."""
     store = MemoryStore()
     g = graph(code=ref("steps.l.error.code", default="none"), n=ref("steps.l.output.count", default=0))
     g.node("l", LOOP, {"items": list(range(150)), "collect": ref("steps.b.output.value")}, on_error="continue")
     g.node("b", BLOB, {"size": 1_000}).edge("l", "b", "body")
     _, result = await finished(env, store, g)
-    assert (result.status, result.outputs, result.iterations) == ("succeeded", {"code": "none", "n": 150}, 150)
-    assert [c for c in store.claims.values() if c.kind == "segment"]
+    assert (result.status, result.outputs) == ("succeeded", {"code": PAYLOAD_TOO_LARGE, "n": 0})
 
 
 async def children_started(handle: WorkflowHandle[Any, Any]) -> int:
@@ -231,7 +226,7 @@ SECRET = "testkit.secret_blob@1"
 async def test_a_step_whose_secrets_would_pass_the_index_bound_fails(
     env: WorkflowEnvironment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Engine 2b spec §3.7: a run tree's secret index is bounded, and shared by its sub-flows and batches. The step
+    """A run tree's secret index is bounded, and shared by its sub-flows and batches. The step
     whose sensitive output would pass the bound fails once (its node ran, so its outcome stands), its output goes
     nowhere, and the index keeps what it had."""
     monkeypatch.setattr(secret_index, "MAX_BYTES", 5_000)
@@ -262,31 +257,30 @@ def sensitive_child(store: MemoryStore) -> str:
     return str(store.publish(child))
 
 
-@pytest.mark.parametrize("path", ["cel", "filter", "sub_flow"])
+@pytest.mark.parametrize("path", ["config", "sub_flow"])
 async def test_secrets_past_the_index_bound_fail_their_step_with_its_code_on_every_path(
     env: WorkflowEnvironment, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
-    """The review's I4: §3.7's bound fails the step that would pass it with `secret_index_limit`, never retried, on
-    every path that extends the index: a CEL result read from sensitive data (claimed with taint), a filter's kept
-    items under a sensitive predicate, a sub-flow's sensitive input."""
+    """The bound fails the step that would pass it with `secret_index_limit`, never retried, on every path that
+    extends the index besides a step's output: a step's sensitive config field, before its node runs, and a sub-flow's
+    sensitive input."""
     monkeypatch.setattr(secret_index, "MAX_BYTES", 5_000)
     store = MemoryStore()
     g = graph(code=ref("steps.b.error.code", default="none"))
     g.node("a", SECRET, {"seed": "a", "size": 3_000})  # indexed: 3,000 of the 5,000 bytes
-    if path == "cel":
-        g.node("b", "flow.transform@1", {"fields": {"v": cel("steps.a.output.token + 'x'")}}, on_error="continue")
-    elif path == "filter":
-        g.settings["declassify"] = [{"node": str(nid("b")), "field": "/predicate"}]
-        kept = {"items": ["q" * 2_500, "r" * 2_500], "predicate": cel("size(steps.a.output.token) > 0")}
-        g.node("b", "flow.filter@1", kept, on_error="continue")
+    g.node("p", BLOB, {"size": 3_000}).edge("a", "p")
+    if path == "config":
+        send = {"outcome": "sent", "token": ref("steps.p.output.value")}
+        g.node("b", "testkit.ambiguous_send@1", send, on_error="continue").edge("p", "b")
     else:
-        g.node("p", BLOB, {"size": 3_000}).edge("a", "p")
         sub = {"workflow_id": sensitive_child(store), "input": {"s": ref("steps.p.output.value")}}
         g.node("b", RUN, sub, on_error="continue").edge("p", "b")
     g.edge("a", "b")
     handle, result = await finished(env, store, g)
     assert (result.status, result.outputs) == ("succeeded", {"code": SECRET_INDEX_LIMIT}), result.error
     assert store.index_of[run_id_of(handle)] == {"a" + "s" * 2_999}  # nothing past the bound was added
+    [row] = [r for r in store.steps(run_id_of(handle)) if r.node_key == "b"]
+    assert (row.error_code, row.outcome) == (SECRET_INDEX_LIMIT, None)  # refused before anything was sent or started
 
 
 async def test_a_result_past_the_limit_anyway_ends_the_run_as_a_bug(

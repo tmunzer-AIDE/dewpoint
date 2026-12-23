@@ -29,6 +29,8 @@ from tests.support.graphs import G
 
 pytestmark = pytest.mark.usefixtures("development_deployment")
 BODY = {"input": {"token": TOKEN, "site": "a"}, "mode": "live"}
+LARGE = "s" * 70_000  # past what an envelope carries inline: admission keeps it as a claim
+LARGE_BODY = {"input": {"token": TOKEN, "site": LARGE}, "mode": "live"}
 
 
 @pytest.fixture
@@ -281,8 +283,9 @@ async def test_a_workflow_without_an_active_version_has_no_start_form(
 # --- cancel and re-run (§7.7) -----------------------------------------------------------------------------------------
 
 
-async def started_request(client: Any, ctx: Any, wf: uuid.UUID, key: str = "k1") -> dict[str, Any]:
-    answer = await client.post(runs_url(ctx, wf), json=BODY, headers={"Idempotency-Key": key})
+async def started_request(client: Any, ctx: Any, wf: uuid.UUID, key: str = "k1",
+                          body: dict[str, Any] = BODY) -> dict[str, Any]:  # fmt: skip
+    answer = await client.post(runs_url(ctx, wf), json=body, headers={"Idempotency-Key": key})
     assert answer.status_code == 202, answer.text
     return answer.json()  # type: ignore[no-any-return]
 
@@ -340,7 +343,7 @@ async def test_a_rerun_admits_the_complete_original_input_as_a_new_request_with_
 ) -> None:
     ctx, wf = ready
     client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx)
-    old = await started_request(client, ctx, wf)
+    old = await started_request(client, ctx, wf, body=LARGE_BODY)
     answer = await client.post(f"/api/v1/t/{ctx.tenant_id}/runs/{old['id']}/rerun", headers={"Idempotency-Key": "r1"})
     assert answer.status_code == 202, answer.text
     new = answer.json()
@@ -350,17 +353,18 @@ async def test_a_rerun_admits_the_complete_original_input_as_a_new_request_with_
         await envelope_of(api_sessionmaker, ctx, old["id"]),
         await envelope_of(api_sessionmaker, ctx, new["id"]),
     )
-    assert after["site"] == "a" and after["token"] != before["token"]  # claimed again: no old handle is reused
+    assert ClaimRef.of(before["site"]) is not None and ClaimRef.of(after["site"]) is not None
+    assert after["token"] == TOKEN and after["site"] != before["site"]  # claimed again: no old handle is reused
     async with api_sessionmaker() as s, s.begin():
         await tenant_scope(s, ctx.tenant_id)
-        token = await resolve_value(after["token"], fetcher(s, ctx, uuid.UUID(new["id"])))
-    assert token.value == TOKEN
+        site = await resolve_value(after["site"], fetcher(s, ctx, uuid.UUID(new["id"])))
+    assert site == LARGE
 
 
 def fetcher(s: Any, ctx: Any, run_id: uuid.UUID) -> Any:
     async def fetch(claim_id: str) -> StoredClaim:
         stored = await claims.fetch(s, ClaimCipher(KEYS), ctx.tenant_id, run_id=run_id, claim_id=uuid.UUID(claim_id))
-        return StoredClaim(stored.value, stored.sensitive_pointers)
+        return StoredClaim(stored.value)
 
     return fetch
 
@@ -386,9 +390,8 @@ async def test_a_rerun_whose_input_isnt_retained_is_410(
         target = str((await admit(api_sessionmaker, ctx, wf, source="schedule")).request.id)
         await update(api_sessionmaker, ctx, wf, enabled=True)
     else:  # retention removed one of its claims
-        target = (await started_request(client, ctx, wf))["id"]
-        async with owner_sessionmaker() as s, s.begin():
-            await s.execute(text("delete from run_inputs where owner_run_id = :i and role = 'claim'"), {"i": target})
+        target = (await started_request(client, ctx, wf, body=LARGE_BODY))["id"]
+        await remove_claims(owner_sessionmaker, target)
     answer = await client.post(f"/api/v1/t/{ctx.tenant_id}/runs/{target}/rerun", headers={"Idempotency-Key": "r1"})
     assert (answer.status_code, answer.json()["error"]) == (410, "input_not_retained")
 
@@ -419,7 +422,9 @@ async def test_a_tenant_whose_key_cant_be_read_answers_503(keyed_app, ready, own
 async def remove_claims(owner: Any, request_id: str) -> None:
     """Retention removed a request's claims (its envelope stays while a request refers to it)."""
     async with owner() as s, s.begin():
-        await s.execute(text("delete from run_inputs where owner_run_id = :i and role = 'claim'"), {"i": request_id})
+        gone = await s.execute(text("delete from run_inputs where owner_run_id = :i and role = 'claim'"),
+                               {"i": request_id})  # fmt: skip
+    assert gone.rowcount >= 1  # the request had some: an input with nothing too large keeps none
 
 
 async def test_an_exact_rerun_retry_returns_the_admitted_request_even_once_the_old_input_is_gone(
@@ -428,7 +433,7 @@ async def test_an_exact_rerun_retry_returns_the_admitted_request_even_once_the_o
     """The owner's M4 review: the key is checked before the old input is rebuilt."""
     ctx, wf = ready
     client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx)
-    old = await started_request(client, ctx, wf)
+    old = await started_request(client, ctx, wf, body=LARGE_BODY)
     url = f"/api/v1/t/{ctx.tenant_id}/runs/{old['id']}/rerun"
     first = await client.post(url, headers={"Idempotency-Key": "r1"})
     assert first.status_code == 202, first.text
@@ -447,7 +452,7 @@ async def test_a_reused_rerun_key_for_another_rerun_is_a_conflict_even_once_the_
 ) -> None:
     ctx, wf = ready
     client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx)
-    old = await started_request(client, ctx, wf)
+    old = await started_request(client, ctx, wf, body=LARGE_BODY)
     url = f"/api/v1/t/{ctx.tenant_id}/runs/{old['id']}/rerun"
     assert (await client.post(url, headers={"Idempotency-Key": "r1"})).status_code == 202
     await remove_claims(owner_sessionmaker, old["id"])
@@ -463,7 +468,7 @@ async def test_a_rerun_with_new_input_needs_no_retained_input(
     ctx, wf = ready
     client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx)
     if gone == "claim_removed":
-        target = (await started_request(client, ctx, wf))["id"]
+        target = (await started_request(client, ctx, wf, body=LARGE_BODY))["id"]
         await remove_claims(owner_sessionmaker, target)
     elif gone == "refused":
         await update(api_sessionmaker, ctx, wf, enabled=False)
@@ -565,14 +570,14 @@ async def test_a_rerun_of_an_input_kept_past_the_limit_is_refused_and_a_new_inpu
 async def test_a_rerun_rebuilding_a_kept_claim_too_deep_to_resolve_is_refused_with_the_reason(
     keyed_app, permissive, owner_sessionmaker, api_sessionmaker, api_settings
 ) -> None:
-    """The rebuild is bounded whatever the store holds (ruling 2a): the kept root claim resealed with 2,000 levels (no
+    """The rebuild is bounded whatever the store holds (ruling 2a): a kept claim resealed with 2,000 levels (no
     admission could have kept it: its split failed past 497) raised RecursionError there, which escaped the route as a
     500 (`key_unusable` re-raises what isn't a key's failure)."""
     ctx, wf = permissive
     client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx)
-    old = (await client.post(runs_url(ctx, wf), json={"input": {"site": "a"}, "mode": "live"},
+    old = (await client.post(runs_url(ctx, wf), json={"input": {"site": LARGE}, "mode": "live"},
                              headers={"Idempotency-Key": "old"})).json()  # fmt: skip
-    ref = ClaimRef.of(await envelope_of(api_sessionmaker, ctx, old["id"]))  # undeclared: the root kept as a claim
+    ref = ClaimRef.of((await envelope_of(api_sessionmaker, ctx, old["id"]))["site"])  # too large: kept as a claim
     assert ref is not None
     sealed = await ClaimCipher(KEYS).seal(str(ctx.tenant_id), ref.id, claims._plain(objects(2_000)))
     async with owner_sessionmaker() as s, s.begin():

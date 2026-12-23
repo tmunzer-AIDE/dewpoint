@@ -2,7 +2,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Sample, ScopeEntry } from "../../../lib/data";
-import { typeWith } from "../../../test/nodeTypes";
+import { typeWith } from "../../../test/madeUpTypes";
 import { fakeApi, json, NODE_ID, showFields } from "./harness";
 import { PillDetails } from "./PillDetails";
 

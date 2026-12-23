@@ -16,7 +16,7 @@ INT_MIN, INT_MAX = -(2**63), 2**63 - 1  # CEL's int
 RESERVED = ("rows", "row_count")  # a trigger's: only admission writes them, from a CSV upload
 # The keywords a CSV's input schema may hold at its root: none can refuse the `rows` and `row_count` the trigger
 # schema adds there (`additionalProperties` skips declared properties). Any other (a closed `allOf` branch, a `$ref`,
-# `propertyNames`, `maxProperties`, `x-sensitive`, ...) could refuse them or taint the public count. The fields' order
+# `propertyNames`, `maxProperties`, `x-sensitive`, ...) could refuse them or mark the count sensitive. The fields' order
 # (`x-dewpoint-order`, the start forms') is an annotation like a title.
 INPUT_ROOT = frozenset(
     {"type", "properties", "required", "additionalProperties", "$defs", "$schema", "$comment"}
@@ -128,8 +128,8 @@ def _column_schema(column: Mapping[str, Any]) -> dict[str, Any]:
 def trigger_schema(settings: Mapping[str, Any]) -> dict[str, Any]:
     """The schema of a run's trigger, from its version's settings (as the graph document holds them): the
     `input_schema`, plus, when the version declares a CSV, `rows` (each a closed object of its columns, the sensitive
-    ones marked, a column with a default always filled in) and `row_count`. Publish types and taints `trigger.*` by
-    it, and admission validates and claims by it. `settings` is never changed."""
+    ones marked, a column with a default always filled in) and `row_count`. Publish types `trigger.*` by
+    it, and admission validates by it. `settings` is never changed."""
     schema: dict[str, Any] = dict(settings.get("input_schema") or {"type": "object"})
     csv = settings.get("csv")
     if not csv:

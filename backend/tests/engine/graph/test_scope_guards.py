@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The guards a scope gives (4c-2a rulings 6, 7): a formula made of them and the read publishes with no guard
-problem, is never an error at run time, and reads sensitive data exactly when validation says it does."""
+"""The guards a scope gives: a formula made of them and the read publishes with no guard problem, is never an error
+at run time, and reads sensitive data exactly when a reference to what it reads does: the entry itself, or, through a
+list index, the list whole."""
 
 import functools
 from typing import Any
@@ -61,14 +62,12 @@ def checked(expr: str) -> ValidationResult:
 
 
 @functools.cache
-def verdicts() -> dict[str, tuple[list[str], bool]]:
-    """Per entry: the guard problems validation finds at `c`, and whether it finds `c`'s condition tainted."""
-    out: dict[str, tuple[list[str], bool]] = {}
+def verdicts() -> dict[str, list[str]]:
+    """Per entry: the guard problems validation finds at `c`."""
+    out: dict[str, list[str]] = {}
     for e in entries():
         result = checked(guarded(e, f"{e.path} == {e.path}"))
-        mine = [d.code for d in result.diagnostics if d.node == nid("c") and d.code in GUARD_CODES]
-        tainted = (str(nid("c")), "/condition") in result.tainted_sites
-        out[e.path] = (mine, tainted)
+        out[e.path] = [d.code for d in result.diagnostics if d.node == nid("c") and d.code in GUARD_CODES]
     return out
 
 
@@ -78,12 +77,12 @@ def test_covers_the_cases_that_need_guards() -> None:
 
 
 def test_every_guarded_read_publishes_without_a_guard_problem() -> None:
-    problems = {path: codes for path, (codes, _) in verdicts().items() if codes}
+    problems = {path: codes for path, codes in verdicts().items() if codes}
     assert problems == {}
 
 
 def there(e: Entry) -> str:
-    """ "is there" (4c-2a ruling 6): the guards, and not null where it may be null or is untyped."""
+    """ "is there": the guards, and not null where it may be null or is untyped."""
     assert e.formula is not None
     tests = [g.cel() for g in e.formula.guards]
     if e.formula.null_test:
@@ -97,9 +96,14 @@ def test_is_there_publishes_without_a_guard_problem() -> None:
         assert [d.code for d in result.diagnostics if d.node == nid("c") and d.code in GUARD_CODES] == [], e.path
 
 
-def test_says_a_formula_reads_sensitive_data_exactly_when_validation_does() -> None:
-    wrong = {e.path for e in entries() if e.formula.sensitive != verdicts()[e.path][1]}  # type: ignore[union-attr]
-    assert wrong == set()
+def test_says_a_formula_reads_sensitive_data_exactly_when_a_reference_to_what_it_reads_does() -> None:
+    """CEL's chain stops at the first index, so through one a formula reads that list whole: it's sensitive when a
+    reference to the list is, whatever the element's field. Without an index, it's as a reference to the entry."""
+    by_path = {e.path: e for e in collected()}
+    said = {e.path: e.formula.sensitive for e in entries()}  # type: ignore[union-attr]
+    assert said == {path: by_path[path.split("[")[0]].sensitive for path in said}
+    assert said["trigger.secret"] and not said["trigger.site"]
+    assert any(yes and not by_path[path].sensitive for path, yes in said.items())  # a plain field, through its list
 
 
 # At run time. The data holds what its schemas declare: admission checks a run's input against its input schema, and

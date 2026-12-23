@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { GROUPED, IF, typeWith } from "../test/nodeTypes";
+import { GROUPED, typeWith } from "../test/madeUpTypes";
+import { IF } from "../test/nodeTypes";
 import { actionWords, groupMatches, groupOf, grouped, stepMatches, type StepGroup } from "./stepGroups";
 
 const group = (title: string): StepGroup => grouped(GROUPED).plugins[0]!.groups.find((g) => g.title === title)!;

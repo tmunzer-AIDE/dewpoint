@@ -1,25 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The activity boundary (engine 2b spec §3.6, §3.7). A plugin step's activity resolves the handles in its input,
-and splits its output by the node's output schema before returning it: what's sensitive or undeclared, and text that
-repeats a secret the run knows, comes back as handles, and its strings join the run tree's secret index. Output that
-holds the handle marker is refused. Every message leaving the activity is masked against the index, and so is every
-row the projection writes. The workflow checks what arrives: plain data at a sensitive position fails the run."""
+"""The activity boundary. A plugin step's activity resolves the handles in its input, and before it returns its
+output adds the strings at positions the node's output schema marks sensitive to the run tree's secret index, then
+claims what is past 64 KiB. Output that holds the handle marker is refused. Every message leaving the activity is
+masked against the index, and so is every row the projection writes."""
 
 import uuid
 from typing import Any
 
-import pytest
-from temporalio import activity
-from temporalio.client import WorkflowFailureError
-from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
-from temporalio.worker import Worker
 
-from dewpoint.apps.worker.activities import MESSAGE_WITHHELD, engine_activities
-from dewpoint.engine.handles import ClaimRef
-from dewpoint.engine.runtime.activities import ENGINE_QUEUE, StepInput, StepResult, step_activity
-from dewpoint.engine.runtime.workflow import LoopBatch, RunGraph
-from tests.apps.worker.harness import EVALUATOR_ONLY, MemoryStore, decoded, internal, run, run_id_of, start, workers
+from dewpoint.apps.worker.activities import MESSAGE_WITHHELD
+from tests.apps.worker.harness import EVALUATOR_ONLY, MemoryStore, decoded, run, run_id_of, start, workers
 from tests.engine.replay.record import executions
 from tests.support.graphs import G, cel, ref, template
 
@@ -32,19 +23,12 @@ def graph(schema: dict[str, Any] | None = None, **outputs: Any) -> G:
     return g
 
 
-def held(store: MemoryStore, value: Any) -> tuple[Any, bool]:
-    found = ClaimRef.of(value)
-    assert found is not None and found.pointer == "", value
-    claim = store.claims[found.id]
-    return claim.value, claim.sensitive_pointers == ("",)
-
-
 def only_run(store: MemoryStore) -> str:
     [run_id] = list(store.runs)
     return run_id
 
 
-async def test_a_steps_sensitive_output_is_claimed_and_read_resolved_by_the_next(env: WorkflowEnvironment) -> None:
+async def test_a_steps_sensitive_output_is_indexed_and_reaches_the_next_step_whole(env: WorkflowEnvironment) -> None:
     store = MemoryStore()
     g = graph(public=ref("steps.s.output.public"), secret=ref("steps.s.output.secret_value"),
               echoed=ref("steps.e.output.value"))  # fmt: skip
@@ -53,13 +37,17 @@ async def test_a_steps_sensitive_output_is_claimed_and_read_resolved_by_the_next
     async with workers(env.client, store):
         result = await run(env.client, store, g, {})
     assert result.status == "succeeded", result.error
-    assert result.outputs is not None and result.outputs["public"] == "visible"
-    assert held(store, result.outputs["secret"]) == ("s3cr3t-value", True)
-    # the echo got the value, resolved in its activity; what it returned repeats a secret the run knows: claimed
-    assert held(store, result.outputs["echoed"]) == ("s3cr3t-value", True)
+    # the echo got the value itself, and returned it: the run's outputs hold it, inline
+    assert result.outputs == {"public": "visible", "secret": "s3cr3t-value", "echoed": "s3cr3t-value"}
+    assert store.claims == {}
     assert {"s3cr3t-value", "pa55word"} <= store.index_of[only_run(store)]
     rows = {r.node_key: r for r in store.steps(only_run(store))}
     assert "s3cr3t-value" not in repr(rows) and "pa55word" not in repr(rows)
+    assert rows["s"].output_preview == {
+        "public": "visible", "secret_value": "[redacted]", "login": {"user": "ops", "password": "[redacted]"},
+    }  # fmt: skip
+    # the echo's schema marks nothing: its row is masked where it repeats the indexed secret
+    assert (rows["e"].input_preview, rows["e"].output_preview) == ({"value": "[redacted]"}, {"value": "[redacted]"})
 
 
 async def test_output_that_holds_the_marker_is_refused(env: WorkflowEnvironment) -> None:
@@ -77,8 +65,8 @@ async def test_output_that_holds_the_marker_is_refused(env: WorkflowEnvironment)
 async def test_a_message_a_node_computed_from_a_secret_never_leaves_the_activity(
     env: WorkflowEnvironment,
 ) -> None:
-    """A node's failure message is shown only when it's a constant of its code (engine 2b spec §3.7, §6.7): one it
-    built from its input, here quoting the token it was sent, is replaced by the generic message; its code stays."""
+    """A node's failure message is shown only when it's a constant of its code: one it built from its input, here
+    quoting the token it was sent, is replaced by the generic message; its code stays."""
     store = MemoryStore()
     schema = {"type": "object", "properties": {"tok": SECRET}, "required": ["tok"], "additionalProperties": False}
     g = graph(schema)
@@ -92,37 +80,10 @@ async def test_a_message_a_node_computed_from_a_secret_never_leaves_the_activity
     assert "hunter2-hunter2" not in repr(store.rows) + repr(store.runs)
 
 
-async def test_plain_data_at_a_sensitive_position_fails_the_run(env: WorkflowEnvironment) -> None:
-    """The tripwire (§3.6): a step activity that skipped the boundary returns a secret in plain; the workflow fails the
-    run with `internal_error` rather than use it: its execution fails, as a bug's does (2b-4b M2), and the secret
-    reaches neither the store nor the failure."""
-
-    @activity.defn(name=step_activity("testkit.sensitive@1"))
-    async def leaky(_: StepInput) -> StepResult:
-        login = {"user": "ops", "password": "pa55word"}
-        return StepResult({"public": "visible", "secret_value": "s3cr3t-value", "login": login})
-
-    store = MemoryStore()
-    g = graph()
-    g.node("s", "testkit.sensitive@1")
-    worker = Worker(env.client, task_queue=ENGINE_QUEUE, workflows=[RunGraph, LoopBatch],
-                    activities=[*engine_activities(store, []), leaky])  # fmt: skip
-    async with worker, internal(env.client, store):
-        handle = await start(env.client, store, g, {})
-        with pytest.raises(WorkflowFailureError) as failed:
-            await handle.result()
-    cause = failed.value.cause
-    assert isinstance(cause, ApplicationError) and cause.type == "internal_error"
-    stack = cause.failure.stack_trace if cause.failure else ""
-    assert "s3cr3t-value" not in repr(store.rows) + repr(store.runs) + cause.message + stack
-
-
-async def test_a_secret_indexed_while_a_step_runs_is_claimed_and_masked_at_its_boundary(
-    env: WorkflowEnvironment,
-) -> None:
-    """Engine 2b spec §3.7: the index a step read before its attempt can be stale at its end, when another activity
-    indexed a secret meanwhile. Its output is checked against the index as it is at the boundary; its message, computed
-    from its input, isn't shown at all (§6.7)."""
+async def test_a_secret_indexed_while_a_step_runs_is_masked_in_its_row_at_its_end(env: WorkflowEnvironment) -> None:
+    """The index a step read before its attempt can be stale at its end, when another activity indexed a secret
+    meanwhile. Its row is masked against the index as it is when the row is written; its message, computed from its
+    input, isn't shown at all. Its output itself is the plain data it was given."""
     store = MemoryStore()
     note = {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"],
             "additionalProperties": False}  # fmt: skip
@@ -134,19 +95,19 @@ async def test_a_secret_indexed_while_a_step_runs_is_claimed_and_masked_at_its_b
     async with workers(env.client, store):
         result = await run(env.client, store, g, {"note": "hunter2-hunter2"}, claimed=True)
     assert result.status == "succeeded", result.error
-    assert result.outputs is not None
-    assert held(store, result.outputs["echoed"]) == ("hunter2-hunter2", True)  # claimed: it repeats a secret
-    assert result.outputs["said"] == MESSAGE_WITHHELD  # its computed message: never shown
+    assert result.outputs == {"echoed": "hunter2-hunter2", "said": MESSAGE_WITHHELD}  # computed: never shown
+    rows = {r.node_key: r for r in store.steps(only_run(store))}
+    assert rows["a"].output_preview == {"value": "[redacted]"}
+    assert "hunter2-hunter2" not in repr(rows["a"]) + repr(rows["f"])
 
 
-async def test_a_failure_message_that_repeats_a_secret_is_masked_in_the_result_and_in_history(
+async def test_a_failure_message_that_repeats_a_secret_is_masked_in_the_result_and_for_its_handler(
     env: WorkflowEnvironment,
 ) -> None:
-    """A failure's message is built in the workflow (`flow.fail`), from data publish can't see is sensitive: here a
-    field only its size claimed, whose text holds a secret the run learns later. The text is resolved where the claim
-    is read, and it repeats a secret the run knows, so it comes back claimed; the message is masked against the index
-    before it becomes the run's error, its result's and its failure handler's trigger's (engine 2b spec §3.6, §3.7).
-    Neither the result nor any payload of the run's histories holds the secret, decrypted."""
+    """A failure's message is built in the workflow (`flow.fail`), from data no schema marks sensitive: here a field
+    claimed for its size, whose text holds a secret the run learns later. The text is resolved where the claim is
+    read, and masked against the index before it becomes the run's error, its result's and its failure handler's
+    trigger's. Neither the result, nor a row, nor any payload of the handler's history holds the secret, decrypted."""
     notes = "s3cr3t-value then " + "x" * 70_000  # past 64 KiB: claimed for its size at admission
     schema = {"type": "object", "properties": {"notes": {"type": "string"}}, "required": ["notes"],
               "additionalProperties": False}  # fmt: skip
@@ -160,12 +121,15 @@ async def test_a_failure_message_that_repeats_a_secret_is_masked_in_the_result_a
         result = await handle.result()
         histories = await executions(env.client, handle.id, handle.first_execution_run_id or "")
     assert result.status == "failed" and result.error is not None and result.error["code"] == "workflow_failed"
-    # the joined text repeated a secret, so it came back claimed, tainted: every string of it is a secret now (§3.7)
-    assert result.error["message"] == "[redacted]"
-    assert len(histories) >= 2  # the run, and its failure handler
-    plain = await decoded(histories)
-    assert "workflow_failed" in plain and "[redacted]" in plain  # decrypted: the result and the handler's trigger
+    assert result.error["message"].startswith("gave up: [redacted] then xxx")
+    assert "s3cr3t-value" not in repr(result) + repr(store.rows) + repr(store.runs)
+    handler = [h for h in histories if h.workflow_id != handle.id]  # the run's own holds the step's output, encrypted
+    assert handler
+    plain = await decoded(handler)
+    assert "workflow_failed" in plain and "gave up: [redacted]" in plain  # decrypted: the handler's trigger
     assert "s3cr3t-value" not in plain
+    raw = b"".join(e.SerializeToString() for h in histories for e in h.events)  # as Temporal holds them
+    assert b"s3cr3t-value" not in raw
 
 
 def known_secret(g: G) -> G:
@@ -180,8 +144,8 @@ NOTE = {"type": "object", "properties": {"note": {"type": "string"}}, "required"
 
 
 async def test_a_literal_failure_message_is_masked_too(env: WorkflowEnvironment) -> None:
-    """A literal can repeat a secret the run learned since it was written (engine 2b spec §3.7, §4.6): it's masked
-    before it becomes the run's error, its result's and its failure handler's trigger's."""
+    """A literal can repeat a secret the run learned since it was written: it's masked before it becomes the run's
+    error, its result's and its failure handler's trigger's."""
     store = MemoryStore()
     g = known_secret(graph())
     g.settings["failure_handler"] = str(store.publish(graph().node("h", "testkit.echo@1", {"value": 1})))
@@ -202,7 +166,7 @@ async def test_a_failure_message_that_cant_be_read_fails_with_its_own_code(env: 
     """A message the masking boundary can't read is no intentional failure: the step fails with the boundary's safe
     code, `claim_unavailable` here, never `workflow_failed`."""
     store = MemoryStore()
-    other = store.claim("someone else's", owner=str(uuid.uuid4()), tainted=True)
+    other = store.claim("someone else's", owner=str(uuid.uuid4()))
     g = graph({"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]})  # plain, as published
     g.node("f", "flow.fail@1", {"message": ref("trigger.x")})  # the handle reaches the message boundary as it is
     async with workers(env.client, store):
@@ -210,10 +174,11 @@ async def test_a_failure_message_that_cant_be_read_fails_with_its_own_code(env: 
     assert result.error is not None and result.error["code"] == "claim_unavailable"
 
 
-async def test_a_plain_cel_value_or_error_that_repeats_a_secret_is_claimed_or_masked(env: WorkflowEnvironment) -> None:
-    """Untainted bindings, an untainted expression: still checked against the index where they're evaluated (§3.6,
-    §4.6). A result in the evaluator comes back claimed, and an error masked, in the evaluator and in the workflow
-    alike."""
+async def test_a_cel_error_that_repeats_a_secret_is_masked_and_so_is_a_row_that_repeats_it(
+    env: WorkflowEnvironment,
+) -> None:
+    """A CEL error's message is masked against the index where it's made, in the evaluator and in the workflow alike.
+    A result that repeats a secret is the plain data it was computed from: its row is masked."""
     store = MemoryStore()
     g = known_secret(graph(NOTE, remote=ref("steps.r.output.v"), remote_error=ref("steps.e.error.message", default=""),
                            local_error=ref("steps.l.error.message", default="")))  # fmt: skip
@@ -225,7 +190,9 @@ async def test_a_plain_cel_value_or_error_that_repeats_a_secret_is_claimed_or_ma
     async with workers(env.client, store):
         result = await run(env.client, store, g, {"note": "hunter2-hunter2"}, claimed=True)
     assert result.status == "succeeded", result.error
-    assert result.outputs is not None
-    assert held(store, result.outputs["remote"]) == ("hunter2-hunter2", True)
+    assert result.outputs is not None and result.outputs["remote"] == "hunter2-hunter2"
     for said in (result.outputs["remote_error"], result.outputs["local_error"]):
         assert "[redacted]" in said and "hunter2-hunter2" not in said, said
+    rows = {r.node_key: r for r in store.steps(only_run(store))}
+    assert rows["r"].output_preview == {"v": "[redacted]"}
+    assert "hunter2-hunter2" not in repr([rows[k] for k in "rel"])

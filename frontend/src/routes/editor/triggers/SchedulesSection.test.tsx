@@ -402,7 +402,7 @@ describe("a workflow's schedules", () => {
   it("says which live schedules the draft would break, from the server's check", async () => {
     api([SCHEDULE]);
     const check: Validation = {
-      draft_revision: 1, valid: true, diagnostics: [], expressions: [], taint: { sites: [], declassified: [] }, conditional_steps: [],
+      draft_revision: 1, valid: true, diagnostics: [], expressions: [], conditional_steps: [],
       schedule_breaks: [{ schedule_id: "s1", reasons: ["`site` is required now."], more: false }],
     };  // prettier-ignore
     await showPanel({ check });

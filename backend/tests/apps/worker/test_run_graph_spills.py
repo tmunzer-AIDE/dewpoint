@@ -14,10 +14,10 @@ from temporalio.client import WorkflowHandle
 from temporalio.converter import DataConverter
 from temporalio.testing import WorkflowEnvironment
 
-from dewpoint.engine.handles import ClaimRef
+from dewpoint.engine.handles import handles_in, resolve_value
 from dewpoint.engine.runtime import projection, size
 from dewpoint.engine.runtime.activities import CLAIMS_SPILL, RunResult
-from tests.apps.worker.harness import MemoryStore, run_id_of, start, workers
+from tests.apps.worker.harness import TENANT, MemoryStore, run_id_of, start, workers
 from tests.support.graphs import G, cel, ref, template
 
 LIMIT, INLINE = 50_000, 10_000
@@ -74,11 +74,16 @@ async def test_a_step_input_too_large_to_send_spills_and_the_step_runs(env: Work
         g.edge(k, "e")
     handle, result = await finished(env, store, g)
     assert result.status == "succeeded", result.error
-    echoed = [ClaimRef.of(v) for v in result.outputs["v"]]  # the echo's list holds undeclared items: claimed each
-    assert [store.claims[h.id].value for h in echoed if h is not None] == ["x" * 9_000] * 8  # it got them whole
+
+    async def fetch(claim_id: str) -> Any:
+        return await store.fetch(TENANT, run_id_of(handle), claim_id)
+
+    # the echo's list is past the inline limit: it comes back through claims, and it got the values whole
+    assert handles_in(result.outputs["v"])
+    assert await resolve_value(result.outputs["v"], fetch) == ["x" * 9_000] * 8
     assert await spills(handle) >= 2  # in chunks under the payload limit
     spilled = [c for c in store.claims.values() if c.kind == "spill"]
-    assert spilled and all(c.sensitive_pointers == () and c.owner == run_id_of(handle) for c in spilled)
+    assert spilled and all(c.owner == run_id_of(handle) for c in spilled)
 
 
 async def test_a_sub_flow_input_too_large_to_send_spills_and_the_sub_flow_reads_it(env: WorkflowEnvironment) -> None:

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { UPDATE } from "../test/nodeTypes";
+import { UPDATE } from "../test/madeUpTypes";
 import { fieldsOf } from "./schemaForm";
 import { findSettings, findWords, settingsOf, type Setting } from "./settingsIndex";
 

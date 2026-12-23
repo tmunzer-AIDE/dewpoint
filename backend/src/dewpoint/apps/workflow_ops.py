@@ -12,7 +12,6 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dewpoint.core.authz.permissions import ROLE_PERMISSIONS, P
 from dewpoint.core.config import Settings
 from dewpoint.core.connections import service as connections
 from dewpoint.core.http import TenantContext
@@ -38,8 +37,6 @@ from dewpoint.engine.graph.validate import (
 )
 from dewpoint.engine.graph.values import pointer_str
 from dewpoint.engine.registry.catalog import Catalog, spec_from_manifest
-from dewpoint.engine.runtime.bounds import BoundError, pinned
-from dewpoint.engine.runtime.program import compile_program
 
 
 def declares_csv(graph: Mapping[str, Any]) -> bool:
@@ -68,9 +65,7 @@ async def validation_context(
     ctx = ValidationContext(
         catalog=catalog,
         subflows={
-            wid: SubflowInfo(
-                wid, v.id, v.input_schema, v.output_schema, v.output_taint, declares_csv=declares_csv(v.graph)
-            )
+            wid: SubflowInfo(wid, v.id, v.input_schema, v.output_schema, declares_csv=declares_csv(v.graph))
             for wid, v in pins.items()
         },
         max_run_duration=timedelta(days=settings.max_run_duration_days),
@@ -302,14 +297,6 @@ async def _pin_abi_errors(s: AsyncSession, pins: list[WorkflowVersion]) -> list[
     ]
 
 
-_DECLASSIFY_FORBIDDEN = Diagnostic(
-    code="declassify.forbidden",
-    field="/settings/declassify",
-    message="Publishing a workflow that declassifies sensitive data needs the workflow.declassify permission "
-    "(tenant admins and owners).",
-)
-
-
 async def publish(
     s: AsyncSession,
     ctx: TenantContext,
@@ -333,8 +320,6 @@ async def publish(
     warnings = [d for d in checked.diagnostics if d.severity == "warning"]
     if checked.graph is None or checked.result is None or errors:
         return Published(None, errors, warnings)
-    if checked.graph.settings.declassify and P.WORKFLOW_DECLASSIFY not in ROLE_PERMISSIONS[ctx.role]:
-        return Published(None, [_DECLASSIFY_FORBIDDEN], warnings)
     errors = _pin_errors(wf.id, checked.pins)
     if errors:
         return Published(None, errors, warnings)
@@ -350,17 +335,11 @@ async def publish(
     if errors:
         return Published(None, errors, warnings)
     version_id = uuid.uuid4()
-    try:
-        cap, depth = await _pinned(s, checked)
-    except BoundError as e:  # engine 2b spec §5.3: the continued-input bound can't be established for it
-        return Published(None, [Diagnostic(code="version.unbounded", message=str(e))], warnings)
-    version = await service.insert_version(s, ctx, wf, frozen(checked, wf.id, cap, depth, version_id=version_id))
+    version = await service.insert_version(s, ctx, wf, frozen(checked, wf.id, version_id=version_id))
     return Published(version, [], warnings)
 
 
-def frozen(
-    checked: Checked, workflow_id: uuid.UUID, cap: int, depth: int, *, version_id: uuid.UUID | None
-) -> service.NewVersion:
+def frozen(checked: Checked, workflow_id: uuid.UUID, *, version_id: uuid.UUID | None) -> service.NewVersion:
     """What a version carries, from a checked draft: publish's, and a draft snapshot's (B8; the simulation design
     §6.1). A version's closure starts with its own id; a snapshot isn't a version, nothing pins it, so its closure is
     its pins' alone (`version_id` None)."""
@@ -390,11 +369,7 @@ def frozen(
         closure_cel_profiles=sorted({CURRENT_CEL_PROFILE, *(p for v in pins for p in v.closure_cel_profiles)}),
         closure_depth=_depth(checked.pins),
         expressions=[r.to_json() for r in result.expressions],
-        tainted_sites=[{"node": node, "field": fld} for node, fld in result.tainted_sites],
-        output_taint=dict(result.output_taint),
-        open_scopes_cap=cap,
-        loop_depth=depth,
-        declassified=[{"node": node, "field": fld, "reveals": reveals} for node, fld, reveals in result.declassified],
+        step_schemas={node: dict(schemas) for node, schemas in result.step_schemas.items()},
         connection_ids=sorted(
             {named for _, _, named, _ in result.connections} | {named for _, _, _, named, _ in result.pickers},
             key=str,
@@ -410,14 +385,6 @@ def frozen(
     )
 
 
-_DECLASSIFY_SIMULATING = Diagnostic(
-    code="declassify.forbidden",
-    field="/settings/declassify",
-    message="Simulating a draft that declassifies sensitive data needs the workflow.declassify permission "
-    "(tenant admins and owners).",
-)
-
-
 @dataclass(frozen=True)
 class Simulatable:
     """A draft as a simulation freezes it (B8; the simulation design §6.3, steps 4 and 5): `new` unless something
@@ -431,15 +398,13 @@ class Simulatable:
 
 
 async def simulatable(s: AsyncSession, ctx: TenantContext, wf: Workflow, checked: Checked) -> Simulatable:
-    """Blocking: any validation error, `declassify.forbidden` (in a simulation's words), the sub-flows' cycle, depth
-    and engine ABI, `version.unbounded`. The current build is admission's."""
+    """Blocking: any validation error, the sub-flows' cycle, depth
+    and engine ABI. The current build is admission's."""
     warnings = [d for d in checked.diagnostics if d.severity == "warning"]
     reported: list[Diagnostic] = []
     errors = [d for d in checked.diagnostics if d.severity == "error"]
     if checked.graph is None or checked.result is None or errors:
         return Simulatable(None, errors, reported, warnings)
-    if checked.graph.settings.declassify and P.WORKFLOW_DECLASSIFY not in ROLE_PERMISSIONS[ctx.role]:
-        return Simulatable(None, [_DECLASSIFY_SIMULATING], reported, warnings)
     pins = list(checked.pins.values())
     errors = _pin_errors(wf.id, checked.pins) or await _pin_abi_errors(s, pins)
     if errors:
@@ -449,26 +414,7 @@ async def simulatable(s: AsyncSession, ctx: TenantContext, wf: Workflow, checked
     reported += await _closure_connection_errors(
         s, ctx.tenant_id, sorted({i for v in pins for i in v.closure_version_ids}, key=str)
     )
-    try:
-        cap, depth = await _pinned(s, checked)
-    except BoundError as e:
-        return Simulatable(None, [Diagnostic(code="version.unbounded", message=str(e))], reported, warnings)
-    return Simulatable(frozen(checked, wf.id, cap, depth, version_id=None), [], reported, warnings)
-
-
-async def _pinned(s: AsyncSession, checked: Checked) -> tuple[int, int]:
-    """The version's open-iteration cap and loop depth (engine 2b spec §5.3): computed from its structure, pinned in
-    it, so a later change of a constant can't change how a pinned run schedules."""
-    if checked.graph is None or checked.result is None:
-        raise ValueError("a version is published only once checked")
-    rows = await registry.load_node_types(s, checked.result.node_refs)
-    program = compile_program(
-        graph_json(checked.graph),
-        {r.ref: r.manifest for r in rows},
-        [r.to_json() for r in checked.result.expressions],
-        CURRENT_CEL_PROFILE,
-    )
-    return await asyncio.to_thread(pinned, program)  # CPU-bound: keep the event loop serving others
+    return Simulatable(frozen(checked, wf.id, version_id=None), [], reported, warnings)
 
 
 async def _check_runnable(s: AsyncSession, version: WorkflowVersion) -> None:

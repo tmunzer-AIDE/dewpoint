@@ -78,11 +78,11 @@ async def stored(owner_sessionmaker, admin_sessionmaker, keyring) -> dict[str, A
         return await _sealed(admin, keyring, t, purpose, str(ids[table]), plain[table])
 
     root = uuid.uuid4()
-    await _sql(owner, "insert into run_inputs (id, tenant_id, owner_run_id, root_run_id, sensitive_pointers, "
-               "ciphertext, role, pointer) values (:i, :t, :r, :r, '[]', :c, 'claim', '/x')",
+    await _sql(owner, "insert into run_inputs (id, tenant_id, owner_run_id, root_run_id, "
+               "ciphertext, role, pointer) values (:i, :t, :r, :r, :c, 'claim', '/x')",
                i=ids["run_inputs"], t=t, r=root, c=await seal("run_inputs", "claim"))  # fmt: skip
-    await _sql(owner, "insert into step_outputs (id, tenant_id, owner_run_id, root_run_id, sensitive_pointers, "
-               "ciphertext, kind) values (:i, :t, :r, :r, '[]', :c, 'output')",
+    await _sql(owner, "insert into step_outputs (id, tenant_id, owner_run_id, root_run_id, "
+               "ciphertext, kind) values (:i, :t, :r, :r, :c, 'output')",
                i=ids["step_outputs"], t=t, r=root, c=await seal("step_outputs", "claim"))  # fmt: skip
     await _sql(owner, "insert into run_secret_index (root_run_id, tenant_id, version, string_count, byte_count, "
                "ciphertext) values (:i, :t, 7, 0, 0, :c)",

@@ -135,18 +135,24 @@ def _failure_handler(store: MemoryStore) -> G:
 
 
 def _grants(store: MemoryStore) -> G:
+    """A step's output past the inline limit is a claim of the parent's; the sub-flow filters it through a grant."""
     sub = G()
     sub.settings = {
         "input_schema": {
             "type": "object",
-            "properties": {"items": {"type": "array", "items": {"type": "integer"}}},
+            "properties": {"items": {"type": "array", "items": {"type": "string"}}},
             "required": ["items"],
-        },  # declared: a filter over undeclared items is a tainted decision
+        },
         "outputs": {"n": ref("steps.k.output.count")},
     }
-    sub.node("k", "flow.filter@1", {"items": ref("trigger.items"), "predicate": cel("item % 2 == 0")})
+    sub.node("k", "flow.filter@1", {"items": ref("trigger.items"), "predicate": cel('item.endsWith("0")')})
     g = _graph(kept=ref("steps.r.output.n"))
-    g.node("r", "flow.run_workflow@1", {"workflow_id": str(store.publish(sub)), "input": {"items": list(range(1_200))}})
+    g.node("e", ECHO, {"value": [f"{i:060d}" for i in range(1_200)]})  # about 76 KiB
+    g.node(
+        "r",
+        "flow.run_workflow@1",
+        {"workflow_id": str(store.publish(sub)), "input": {"items": ref("steps.e.output.value")}},
+    ).edge("e", "r")
     return g
 
 

@@ -29,7 +29,8 @@ done. The detail of a task is worked out when the task starts, in its pull reque
   - backend: `cd backend && uv run ruff check . && uv run mypy src && uv run lint-imports`, then the tests of the
     packages touched with `uv run pytest -n auto <paths>`; the whole suite before merge;
   - frontend, when touched: `cd frontend && npx pnpm@12.6.0 check:api && npx pnpm@12.6.0 lint && npx pnpm@12.6.0
-    typecheck && npx pnpm@12.6.0 test`;
+    typecheck && npx pnpm@12.6.0 test`, and `npx pnpm@12.6.0 check:node-types` when a flow node's manifest
+    changes;
   - once per phase: the Compose run of task 1.2 end to end, then the Playwright specs.
 - **Kept as they are:** the tenant model and row-level security, sign-in with mandatory MFA, roles and
   permissions, envelope encryption, the audit chain with a signed file anchor, the egress guard, the payload
@@ -41,7 +42,7 @@ done. The detail of a task is worked out when the task starts, in its pull reque
 |---|---|---|
 | O1 | Temporal in Compose. Today it is Temporal's development server on a SQLite file, which Temporal doesn't recommend for production. | Decide in task 1.2 after reading Temporal's current self-hosting guidance: either keep the development server and say so in the README, or run the standard server on the same PostgreSQL. |
 | O2 | The plans under `docs/superpowers/plans` (about 230,000 lines) describe a design this plan changes. | Remove them from `main` in task 2.8 (git history keeps them); keep the three specs with a "superseded in part" note. |
-| O3 | Loop batches (task 3.4). | Measure first; cut only if the measurement allows. |
+| O3 | Loop batches (task 3.4). | Answered by the measurement in 3.4: kept. One shape fails without them (a loop that collects close to 1 MiB while its steps return tens of kilobytes). The owner may overturn it by accepting that loss. |
 
 ## Phase 1: usable
 
@@ -257,63 +258,184 @@ green; after each, the same.
 
 ### 3.1 Loop state within fixed caps
 
-- **Goes:** live-state spilling and segment collections: `engine/runtime/bounds.py` and their parts of
-  `scheduler.py`, `execution.py`, `size.py` and `apps/worker/claims.py` (the spill activity).
-- **Replaces it:** fixed limits checked at publish and at run time: at most 10,000 iterations per loop (the CSV
-  row cap), and a loop's collected output is claimed as one value when it passes 64 KiB, as any large value is. A
-  run past a limit fails with a clear reason.
-- **Lost:** loops of 100,000 iterations with megabytes of live state.
+- **Goes:** live-state spilling and segment collections: `engine/runtime/bounds.py`, the containers' claims, the
+  live-state budget's enforcement and the segment collections in `scheduler.py`, their units in `execution.py`
+  (results claimed before they merge, the 1 KiB floor sent to activities), the assemble, concat and forwarding
+  forms of the spill activity in `apps/worker/claims.py`, the `segment` claim kind, and the open-iteration cap
+  pinned in each version (`open_scopes_cap` and `loop_depth` in the two version tables): the cap is the constant
+  100.
+- **Stays:** the `claims.spill` activity in its plain form, a value the workflow holds written as a size claim. A
+  command over the payload limit still has its largest values claimed first, a value many CEL binding sets share
+  is still sent once, and a loop's collected list is written through it.
+- **Replaces it:** fixed limits. A loop takes at most 10,000 items (the CSV row cap; `item_cap_exceeded` at run
+  time, `loop.item_cap_exceeded` at publish for a list written in the workflow). What a loop collects, its values
+  and failures together, is held in the workflow until it ends, at most 1 MiB (`loop_output_too_large`), and each
+  list past 64 KiB is then claimed as one value. Nothing else leaves the workflow: a run that must continue as new
+  with more than 1.5 MiB of state fails `snapshot_too_large`, and it continues early only while its state is under
+  1 MiB.
+- **Lost:** loops of 100,000 iterations with megabytes of live state; a loop collecting more than 1 MiB (at 10,000
+  items, more than about 95 bytes each; a reference to a stored value counts 50 to 85 bytes); a long run holding
+  more than 1.5 MiB of inline results at once (for example ten iterations at a time of several steps returning tens
+  of kilobytes each), whatever its iteration count.
 - **Done when:** a 10,000-row CSV loop completes in the work-unit test, and the snapshot stays under Temporal's
-  payload limit in that test.
+  payload limit in that test. Measured: 45,538 events in 204 executions, the longest history 449 events, the
+  largest continued input 882,154 bytes with 90 bytes collected a row; at the cap, 1,096,332 bytes.
 
 ### 3.2 Claims by size, redaction in the run view
 
-- **Goes:** `engine/taint.py`, `engine/cel/written.py`, the taint pass in `engine/graph/validate.py` and
-  `cel_check.py`, declassify entries in the graph model and versions, the `workflow.declassify` permission, the
-  derive and grant claim activities, sensitivity-driven claiming in `engine/split.py` and `handles.py`,
-  `frontend/src/routes/editor/DeclassifyPanel.tsx` and its uses in `Editor.tsx`, `FieldView.tsx` and
-  `simulation/Refusal.tsx`.
-- **Kept:** claiming of values over 64 KiB; the payload codec; `x-sensitive` in schemas; the secret matcher.
-- **Replaces it:** the `run_steps` projection redacts positions a schema marks sensitive and text that repeats a
-  connection secret, as it does today. Sensitive values otherwise travel in Temporal history, encrypted by the
-  codec.
-- **Lost:** keeping sensitive values out of Temporal history from someone who holds the tenant key, and the rule
-  that a decision over sensitive data must be declared at publish.
+- **Goes:** taint tracking and declassification: `engine/taint.py`, `engine/cel/written.py`, the taint analysis and
+  its fixpoint in `engine/graph/validate.py` (the `taint.*` diagnostics), the declassify entries of the graph
+  model, the `workflow.declassify` permission and `declassify.forbidden`, the `taint` part of the validation
+  answer, the taint columns of versions and draft snapshots, the claims' `sensitive_pointers`, claiming of what is
+  sensitive, undeclared or repeats a secret in `engine/split.py` and the worker's claim activities (the evaluator's
+  `tainted` and `decision` requests, the child input's re-claiming, the "plain data at a sensitive position"
+  tripwire), and in the frontend the declassify panel and the code that kept its entries in step with the graph.
+- **Kept:** claiming of values over 64 KiB; the payload codec; `x-sensitive` in schemas and the publish check that
+  refuses a literal written at such a position; the run tree's secret index and its matcher. Also kept, because
+  claims by size need them: `claims.derive` (whether a reference into a claim addresses anything, and a claim of
+  its own past the pointer bound) and `claims.grant` with the owner-or-grant check on every read (a sub-flow reads
+  its parent's claims, and its parent the child's result).
+- **Replaces it:** sensitivity is read from the schema of the field. The `run_steps` projection redacts the
+  positions a node's config and output schemas mark, as before. The strings at marked positions of a run's input,
+  a step's config and a step's output join the secret index, beside the secrets of the connections the run opens;
+  every row and every error message is masked against it. The run's input, read back for the run page, is redacted
+  at the positions its schema marked when it was admitted, kept as a record beside the envelope (`marks`), and at
+  each value claimed by size. In the editor's data tree and a step test's form, `sensitive` means the schema marks
+  the field. Sensitive values otherwise travel in Temporal history, encrypted by the codec.
+- **Control steps:** no manifest describes what a control step shows, so the validator works it out from the
+  schemas its config reads, by position: a transform's fields, a filter's kept items, a loop's `collect`, a
+  sub-flow's output schema, a timer's config (shown by a simulation). A reference read at or under a marked part
+  marks its field. Publish and a draft snapshot store these schemas, reduced to their marks (`sensitive.marking`),
+  for the steps that have a mark (`step_schemas`, `{}` for most versions); the worker loads them with the version
+  and redacts the row with them, and an assignment with the variables schema. Derived values are still not tracked.
+- **Lost:** keeping sensitive values out of Temporal history from someone who holds the tenant key; the rule that a
+  decision over sensitive data must be declared at publish; tracking of derived values (a formula's result and a
+  template's text, wherever they are written: a transform's field, a variable no schema marks, a loop's collected
+  items, a sub-flow's output; shown as they are unless they repeat an indexed string of 4 characters or more, so a
+  number, a boolean, a short string or a transformed secret is shown); "unknown counts as sensitive" (a field no schema declares, such as the answer of a
+  free-form Mist API call or an undeclared input key, is shown and isn't indexed); the publish refusals of a
+  sensitive wait duration, failure message or sub-flow input field; the refusal of a formula that reads run data
+  and writes a fixed value at a sensitive position (a formula that reads no run data is still refused).
 - **Done when:** a run over a schema-sensitive field shows `[redacted]` in the run page and in the API, the
-  validator returns no declassify diagnostics, and a search for `taint` and `declassif` finds nothing.
+  validator returns no declassify diagnostics, and a search for `taint` and `declassif` in `backend/src`,
+  `backend/tests`, `frontend/src` and `docs/operations` finds nothing.
 
 ### 3.3 CEL in one place
 
-- **First, check:** that the CEL runtime's iteration budget and an input-size cap bound one evaluation's time and
-  memory without the static estimate (`engine/cel/caps.py` records a quadratic accumulator case). Run the existing
-  gate tests with the estimator bypassed. If they don't hold, keep `estimate.py` as the bound and do only the
-  second half of this task.
-- **Goes, first half:** `engine/cel/estimate.py`, the cost side of `classify.py`, and the 1 ms pacing timers for
-  CEL. An expression is evaluated in the workflow when all its inputs are in workflow state (so under 64 KiB), and
-  in the `cel.evaluate` activity when an input is a claim handle.
-- **Goes, second half:** `apps/cel_evaluator/`, `engine/cel/ipc.py`, `apps/cel_client.py`,
-  `deploy/docker/cel-evaluator.Dockerfile`, the Compose service, the per-profile queues and
-  `docs/operations/cel-evaluator.md`. The activity evaluates in the worker process, in a thread.
-- **Lost:** isolation of the worker from an expression that crashes or exhausts the native runtime; an author in
-  the organisation could take a worker down with a crafted expression, and Temporal would retry the step.
-- **Done when:** Compose runs without the evaluator service, the CEL fuzz and gate tests pass against the worker
-  path, and the `cel-gates` CI job is folded into the backend job.
+- **Checked first, and it doesn't hold:** the CEL runtime's only budget is a count of comprehension iterations
+  (10,000 an evaluation). It has no deadline and counts neither bytes nor work, and an evaluation holds the
+  interpreter lock from start to end. Measured on the patched wheel, each probe in a process of its own:
+  - memory: `l.map(x, x)` keeps every accumulator copy, 20 MiB for 1,000 items, 90 for 2,000, 321 for 4,000 and
+    1,750 for 9,999 (a list of 9,999 numbers is 20 KiB of JSON); `l.all(x, size(s + … + s) > 0)` with 24 terms
+    takes 926 MiB with a list of 200 and a string of 16 KiB, and the operating system killed the process with
+    9,999 items and a string of 40 KiB;
+  - time: `l.all(x, !s.contains('ab'))` costs 8.6 ns for each byte of `s` at each iteration (3.4 s of CPU at
+    9,999 x 40 KB, in 1 MiB of memory), so about 340 s at the activity's 4 MiB request, for each such term;
+  - in a thread: another Python thread, ticking every 10 ms, ran once during a 1.4 s evaluation;
+  - the gates with the estimator bypassed: the workflow-task gate (`test_gate_cost.py`, inputs within the old
+    caps) measured 8 s to 119 s of CPU between two yield points against its target of 1 s (python calls 8.4 s,
+    regex 48 s, search 94 s, text 119 s, up to 1.1 s for one evaluation).
+- **So nothing goes.** `engine/cel/estimate.py`, the cost side of `classify.py` and the pacing timers are what
+  bound an evaluation inside a workflow task, and stay. The evaluator service stays too: its forked child, with
+  256 MiB of address space and 5 s of CPU and of wall-clock time, is the only bound on an expression the
+  estimator sends to the activity, and nothing in the worker process can stop a native evaluation once it runs.
+  In a thread, a plain `map` over a 10,000-item list would take 1.75 GB of the worker's memory, and a search over a
+  large string would stop every activity and heartbeat of that worker for minutes. That is more than the loss this
+  task accepted (a crafted expression taking a worker down).
+- **Stays as it is:** the `cel-gates` CI job (the evaluator's tests fork from a single-threaded process, on Linux),
+  the Compose service, the per-profile queue, `docs/operations/cel-evaluator.md`.
+- **To cut it later** the runtime itself must enforce a deadline and a memory limit (a change to the patched
+  wheel), or every expression must be refused at publish unless the estimator bounds it, which loses expressions
+  over large values.
 
-### 3.4 Loop batches: measure, then decide
+### 3.4 Loop batches: measured, and kept
 
-- **Measure:** with batches disabled in a branch, the event count and snapshot size of a 10,000-iteration loop of
-  three steps at concurrency 10, as a work-unit test (events counted, not time).
-- **If** continue-as-new keeps each run under Temporal's history limits: remove `LoopBatch` (`engine/runtime/
-  workflow.py`, the budget protocol in `budget.py` and `execution.py`, its worker registration).
-- **Otherwise:** keep batches and stop here; the reason is recorded in the pull request.
+- **Measured:** each loop shape twice, as shipped and with every iteration inline in the run (the 100-item
+  threshold lifted in the test, no source change), ten iterations at a time, three steps an iteration. Counted from
+  the histories on the time-skipping server; the wait, cancel, iteration-cap and wall-time cases on Temporal's
+  development server, which enforces its limits. `tests/apps/worker/test_loop_inline_probe.py`, run by hand
+  (`DEWPOINT_PROBE`).
+  - 10,000 iterations inline: 124,595 events in 32 executions (31 continues), the longest history 4,057 events and
+    2.1 MB, the largest continued input 180,856 bytes. With batches: 127,843 events in 101 executions, no
+    continue, the longest history 1,286 events.
+  - History limits hold inline in every shape: at most 4,345 events (Temporal warns at 10,240 and stops at 51,200)
+    and 6.1 MB (10 MiB, 50 MiB) in one execution, since a run drains at 4,000 events or 8 MiB whatever it holds.
+  - Largest continued input inline, of the 1,572,864 bytes allowed: 10,000 iterations collecting 94 characters
+    each (1,039,000 bytes collected), 1,040,638; every third of 10,000 failing with `on_item_error: continue`,
+    565,373; 250 iterations of 4,000 characters, 650,497; 20 x 500 nested, 106,920 (100 x 100 runs inline either
+    way: 30,432); 1,000 iterations asleep across 7 continues, 63,459.
+  - The shape that fails: 2,000 iterations collecting 480 characters (980 KB in the end), each step returning tens
+    of kilobytes. Inline, the collected list and the open iterations' results travel in one continued input:
+    1,317,427 bytes with 16,000-character results, 1,555,726 with 30,000 (1.1% under the limit), and with 40,000
+    the run fails `snapshot_too_large` at iteration 1,672, its 5,017 step rows written. With batches the three
+    succeed: the run holds the list and never continues, and a batch carries only its own iterations (at most
+    617,797 bytes with 30,000-character results, 891,202 with 40,000).
+  - Kept either way: a cancel mid-loop (3,000 iterations, cancelled at 1,500: the run ends cancelled, no row left
+    `running`), a step row per iteration (30,001 rows at 10,000), the iteration budget (lowered to 2,500, a loop
+    of 3,000 fails `iteration_cap_exceeded` with exactly 2,500 used), and at most 100 open iterations in one
+    execution (91 activities at once in the nested shapes).
+  - Batches buy no parallelism for one loop: its batches run one after the other. On the development server the
+    inline run is faster: 5.8 s against 10.1 for 1,000 iterations, 17 against 27.5 for 3,000, 57 against 93 for
+    10,000. Nested, batches use more events (20 x 500: 221,231 in 159 executions against 115,838 in 28). By the
+    code, not measured: only a loop over more than 100 items inside two levels of loops runs wider with batches,
+    each batch having its own 100 open iterations and 100 outstanding activities.
+- **So nothing goes.** Without batches, a loop over more than 100 items that collects close to its 1 MiB while its
+  steps return tens of kilobytes would fail part-way, after the steps of the iterations before it ran, where it
+  completes today. `LoopBatch`, the batch's share of the budget protocol, `dewpoint.close_batch` and
+  `runs.unconfirmed_batches` stay as they are; the replay histories are unchanged.
+- **To cut it later** the collected list and the open iterations must fit one continued input together: a lower
+  cap on what a loop collects, or a collected list written out before the loop ends. Either is a design change,
+  the owner's to make; so is accepting the loss above, which the measurement leaves as the only one found.
+- **Not settled by the measurement:** iterations that wait, inline, past 1,000 iterations. On the time-skipping
+  server such a run stalled after 20 continues (the server refused a workflow task, `invalid history builder
+  state for action`, as the run continued with its timers asleep); on the development server 1,000 iterations
+  completed across 7 continues.
 
 ### 3.5 The editor component
 
-- **Changes:** `frontend/src/routes/editor/Editor.tsx` (one 1,500-line component) split by concern into hooks
-  beside it: draft saving and leaving, publish and activation, version viewing, keyboard and selection, history.
-  No behaviour change; `Editor.test.tsx` passes unchanged and is then split along the same lines.
-- **Also:** `src/test/nodeTypes.ts` generated from the backend's manifests by a script that CI checks, as
-  `messageCases.json` already is.
+- **Changed:** `frontend/src/routes/editor/Editor.tsx` (1,611 lines, one component holding every concern) is 967:
+  the page that loads the workflow, then a component that composes hooks and draws (about 360 lines of
+  composition and canvas commands, 460 of JSX). No behaviour change: no `data-testid`, role, label or text moved,
+  and the order of the effects is the one the component had.
+- **The hooks, beside it,** each owning one concern:
+  - `useDraftHistory`: the undo history (the document drawn, the document as of now, an edit recorded, a step back
+    or forward).
+  - `useDraftSync`: the saver and its state; says a failed save.
+  - `useLeaving`: the one decision an exit asks (the router's blocker, sign-out, a closed tab), the question, and
+    the hold on the document once an exit is agreed to.
+  - `useDraftCheck`: the saved draft's check, what only a publication found, and the per-step counts drawn from
+    the two.
+  - `usePublishing`: publish and make active, their confirmation, and the read that settles an answer lost.
+  - `useVersionView`: a version on the canvas in the draft's place.
+  - `useUnappliedEdits`: what is typed in a panel and not in the draft, what a step's drawer and the Triggers panel
+    may do, and settling every edit at once.
+  - `useLanding` and `useFocusWhenEditingStops`: where focus goes when a panel closes, a button goes, or editing
+    stops.
+  - `simulation/useResultOnCanvas`: a simulation's tags on the canvas and what changed since it ran.
+  - `editorKeys` is a plain function, not a hook (it holds no state): the canvas's keys, Escape while placing, and
+    Ctrl or Cmd+Z with the focus repair after it.
+- **Left in the component:** the canvas commands (add, connect, delete, nudge, place), the export, and the save a
+  simulation waits for. Each reads a dozen of the component's values, so a hook for them would take them all as
+  parameters. The hooks that need something declared after them (`change`, `whenSettled`, `focus`, the check's
+  `validate`) are given it as a function called later, as the component already did.
+- **Tests:** `Editor.test.tsx` (2,403 lines, 156 tests) passed unchanged against the split component, and was
+  then split by concern into nine files (`Editor.test.tsx` for the canvas and its keys, and `.saving`, `.check`,
+  `.publish`, `.focus`, `.unapplied`, `.drawer`, `.triggers`, `.simulation`), the bodies moved as they were, the
+  shared setup in `editorHarness.tsx`. The same 156 tests; the suite is 132 files and 1,734 tests, as before in
+  124.
+- **The node types the tests use:** `src/test/nodeTypes.ts` is generated, the flow plugin's eleven node types as
+  `GET /api/v1/node-types` serves them: `dewpoint plugins node-types-fixture` prepares the manifests as
+  `plugins sync` does, orders each object's keys as the registry's `jsonb` column gives them back, and passes them
+  through the route's own rows and answer model (`palette`, which the route now calls too). `pnpm gen:node-types`
+  writes the file; `pnpm check:node-types` fails on a difference, in CI's frontend job after `check:api`; a backend
+  test holds the file to the generator and the generator to the API's answer read through PostgreSQL. The made-up
+  types (a bare type with a given schema, the Acme service's steps) moved to the hand-written
+  `src/test/madeUpTypes.ts`.
+- **What the generated file showed:** the hand-kept one listed a step's fields in the order its config class
+  declares them, and the API serves them in the registry's key order (shortest name first), which is the order the
+  editor draws. Two assertions in `schemaForm.test.ts` changed to that order (Loop's options: collect, item_cap,
+  concurrency, on_item_error; Run workflow: input, then workflow_id). The fixture also gained what the hand-kept
+  one left out (icons, output schemas, four node types).
 
 ## Phase 4: new work (not planned here)
 

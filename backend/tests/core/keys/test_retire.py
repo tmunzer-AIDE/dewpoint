@@ -119,7 +119,7 @@ async def test_a_version_something_still_needs_doesnt_retire(rotated, owner_sess
             blob = await keyring.encrypt(s, tenant_id=t, purpose="claim", context="x", plaintext=b"p")
         old = b"\x01" + (1).to_bytes(4, "big") + blob[5:]  # a claim naming version 1, as one sealed before would
         await _sql(owner_sessionmaker, "insert into run_inputs (id, tenant_id, owner_run_id, root_run_id, "
-                   "sensitive_pointers, ciphertext, role, pointer) values (gen_random_uuid(), :t, :r, :r, '[]', :c, "
+                   "ciphertext, role, pointer) values (gen_random_uuid(), :t, :r, :r, :c, "
                    "'claim', '/x')", t=t, r=uuid.uuid4(), c=old)  # fmt: skip
     elif blocker == "rate_scope_key":  # the tenant's credential scope key, sealed under 1 (plugins-3 D9)
         async with admin_sessionmaker() as s, s.begin():

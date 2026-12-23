@@ -36,14 +36,26 @@ async def test_answers_what_a_field_can_read(app, owner_sessionmaker, api_settin
     assert (body["draft_revision"], body["state"], body["reason"], body["problem"]) == (1, "ok", None, None)
     value = next(e for e in body["entries"] if e["path"] == "steps.a.output.value")
     assert value["step"] == str(nid("a")) and value["nameable"] and value["types"] == []  # the echo's value: any
-    # Data the schema doesn't describe counts as sensitive (engine 2b spec §4.1), so a formula on it would need
-    # declassifying; `a` always runs before `c`, so nothing guards it.
-    assert value["sensitive"] and value["formula"] == {"guards": [], "sensitive": True, "null_test": True}
+    # Data no schema describes isn't marked sensitive; `a` always runs before `c`, so nothing guards it.
+    assert not value["sensitive"] and value["formula"] == {"guards": [], "sensitive": False, "null_test": True}
     assert next(e for e in body["entries"] if e["path"] == "run.now")["formula"] == {
         "guards": [],
         "sensitive": False,
         "null_test": False,
     }
+
+
+async def test_what_a_schema_marks_sensitive_is_sensitive_in_the_scope(app, owner_sessionmaker, api_settings) -> None:
+    schema = {"type": "object", "properties": {"token": {"type": "string", "x-sensitive": True},
+                                               "site": {"type": "string"}}}  # fmt: skip
+    c, tid = await session_client(app, owner_sessionmaker, api_settings, "editor")
+    async with c:
+        base = await _create(c, tid, DRAFT | {"settings": {"input_schema": schema}})
+        r = await c.get(f"{base}/draft/scope", params=FIELD)
+    assert r.status_code == 200, r.text
+    entries = {e["path"]: e for e in r.json()["entries"]}
+    assert entries["trigger.token"]["sensitive"] and entries["trigger.token"]["formula"]["sensitive"]
+    assert not entries["trigger.site"]["sensitive"] and not entries["trigger.site"]["formula"]["sensitive"]
 
 
 async def test_a_viewer_reads_the_scope_too(app, owner_sessionmaker, api_settings) -> None:

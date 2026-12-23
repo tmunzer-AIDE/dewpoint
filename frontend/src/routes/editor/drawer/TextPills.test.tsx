@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScopeEntry } from "../../../lib/data";
 import { fieldsOf } from "../../../lib/schemaForm";
-import { typeWith } from "../../../test/nodeTypes";
+import { typeWith } from "../../../test/madeUpTypes";
 import { FieldView } from "./FieldView";
 import { fakeApi, json, NODE_ID, showFields } from "./harness";
 

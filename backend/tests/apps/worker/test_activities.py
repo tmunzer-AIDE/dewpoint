@@ -412,12 +412,7 @@ async def test_simulation_calls_simulate_or_says_it_cannot() -> None:
     store = MemoryStore()
     echoed = await call(step_activity_for(Echo, store), step("testkit.echo@1", {"value": 1}, mode="simulate"))
     refused = await failure(step_activity_for(Sensitive, store), step("testkit.sensitive@1", mode="simulate"))
-    # an echo's output is undeclared: its value leaves as a handle, then the map holding it, whose key is undeclared
-    # too, leaves whole (engine 2b §3.5–3.6, review C1)
-    (value_id, value), (map_id, keyed) = store.claims.items()
-    assert echoed.outcome == "simulated" and value.value == 1
-    assert keyed.value == {"simulated": ClaimRef(value_id).to_json()}
-    assert ClaimRef.of(echoed.output["value"]) == ClaimRef(map_id)
+    assert echoed == StepResult({"value": {"simulated": 1}}, "simulated") and store.claims == {}
     assert (refused.type, refused.non_retryable) == ("simulation_unavailable", True)
 
 
@@ -439,7 +434,7 @@ def test_the_idempotency_key_is_per_step_and_iteration_not_per_attempt() -> None
 
 def test_the_workflow_sends_the_attempt_and_nothing_to_project() -> None:
     names = [f.name for f in dataclasses.fields(StepInput)]
-    assert names[-4:] == ["mode", "attempt", "root_run_id", "inline_limit"] and "cel_mode" not in names
+    assert names[-3:] == ["mode", "attempt", "root_run_id"] and "cel_mode" not in names
 
 
 @asynccontextmanager
@@ -566,14 +561,14 @@ async def test_a_version_too_large_to_load_is_unusable(monkeypatch: pytest.Monke
 
 
 async def test_output_the_claim_store_can_not_take_fails_the_step_and_keeps_its_outcome() -> None:
-    """Engine 2b spec §3.6: once the node ran, its effect happened. A claim store that fails then (an outage, say) fails
-    the step `claim_unavailable`, never retried, with the node's outcome: never a plain output instead."""
+    """Once the node ran, its effect happened. A claim store that fails then (an outage, say) fails the step
+    `claim_unavailable`, never retried, with the node's outcome: never an output past 64 KiB sent whole instead."""
 
     class Down(MemoryStore):
         async def write(self, *args: Any, **kwargs: Any) -> None:
             raise ConnectionError("the database went away")
 
-    failed = await failure(step_activity_for(Sensitive, Down()), step("testkit.sensitive@1"))
+    failed = await failure(step_activity_for(Blob, Down()), step("testkit.blob@1", {"size": 70_000}))
     assert (failed.type, failed.non_retryable, failed.details[0]["outcome"]) == ("claim_unavailable", True, "applied")
 
 
@@ -591,24 +586,16 @@ async def test_a_request_whose_bindings_hold_handles_without_claims_is_never_eva
 
 
 async def test_an_output_past_64_kib_is_a_size_claim_where_it_is_made() -> None:
-    """Engine 2b spec §5.1: what the workflow couldn't evaluate locally never enters history. The step returns the
-    handle; the claim holds the value, untainted, owned by the run."""
+    """What the workflow couldn't evaluate locally never enters history. The step returns the handle; the claim holds
+    the value, owned by the run."""
     store = MemoryStore()
     result = await call(step_activity_for(Blob, store), step("testkit.blob@1", {"size": 70_000}))
     handle = ClaimRef.of(result.output["value"])
     assert handle is not None and handle.pointer == ""
     held = store.claims[handle.id]
-    assert (held.value, held.sensitive_pointers, held.kind, held.owner) == ("x" * 70_000, (), "output", IDS["run_id"])
+    assert (held.value, held.kind, held.owner) == ("x" * 70_000, "output", IDS["run_id"])
     small = await call(step_activity_for(Blob, store), step("testkit.blob@1", {"size": 60_000}))
     assert small.output == {"value": "x" * 60_000}  # within 64 KiB: inline
-
-
-async def test_an_output_past_the_inline_limit_it_was_sent_is_a_size_claim() -> None:
-    """Engine 2b spec §5.4: above the live-state budget, the workflow sends a lower threshold (the 1 KiB floor)."""
-    store = MemoryStore()
-    result = await call(step_activity_for(Blob, store), step("testkit.blob@1", {"size": 2_000}, inline_limit=1_024))
-    handle = ClaimRef.of(result.output["value"])
-    assert handle is not None and store.claims[handle.id].value == "x" * 2_000
 
 
 async def test_an_output_violation_after_the_node_ran_records_its_outcome() -> None:

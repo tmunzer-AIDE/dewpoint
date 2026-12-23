@@ -187,7 +187,7 @@ class RunGraph(Execution):
             return await self._end_early(RunEnd("failed", Failure(VERSION_UNUSABLE, _unloadable(e))), start.iterations)
         self._charge_sent(data)  # its marker goes out with this workflow task's commands (engine 2b spec §5.2)
         try:
-            program = program_of(data)  # compiled once per worker process (engine 2b spec §5.3)
+            program = program_of(data)  # compiled once per worker process
         except Exception as e:
             workflow.logger.error("run_version_unusable", extra=_bug(e))
             message = f"This build can't run the version ({type(e).__name__}); the worker's log has the details."
@@ -215,7 +215,7 @@ class RunGraph(Execution):
                     await self._send(continued)
                     self._closing()
                     workflow.continue_as_new(continued)
-                # engine 2b spec §5.3: too large to carry on, the run ends here, cleanly (2b-1b bounds the state)
+                # too large to carry on: the run ends here, cleanly
                 self.sched.end(RunEnd("failed", Failure(SNAPSHOT_TOO_LARGE, RUN_SNAPSHOT_TOO_LARGE)))
             end = self.sched.ended or RunEnd("failed", Failure("error", "The run ended without a result."))
             if end.status == "succeeded" and target is None:  # a single step has no declared outputs (S2)
@@ -496,7 +496,7 @@ class LoopBatch(Execution):
                 result_type=VersionData,
                 start_to_close_timeout=timedelta(seconds=30),
             )
-            program = program_of(data)  # compiled once per worker process (engine 2b spec §5.3)
+            program = program_of(data)  # compiled once per worker process
         except asyncio.CancelledError:
             return BatchResult([], [], end=RunEnd("cancelled", CANCELLED).to_json(), iterations=start.iterations)
         except Exception as e:
@@ -516,14 +516,7 @@ class LoopBatch(Execution):
                 )
                 self.sched.init_vars(dict(start.variables))
                 outer = [
-                    OuterScope(
-                        tuple((str(k), int(i)) for k, i in o["key"]),
-                        o["results"],
-                        o["item"],
-                        o["index"],
-                        o.get("chain"),
-                        o.get("claimed", ""),
-                    )
+                    OuterScope(tuple((str(k), int(i)) for k, i in o["key"]), o["results"], o["item"], o["index"])
                     for o in start.outer
                 ]
                 self.sched.start_batch(
@@ -533,11 +526,10 @@ class LoopBatch(Execution):
                     offset=start.offset,
                     concurrency=start.concurrency,
                     stop_on_error=start.stop_on_error,
-                    base=start.collect_base,
                 )
             if await self._drive() == CONTINUE:
                 await self._flush()
-                # each value travels once (engine 2b spec §5.3): the snapshot holds the slice, the enclosing scopes and
+                # each value travels once: the snapshot holds the slice, the enclosing scopes and
                 # the variables, so the continued input carries none of them again
                 continued = replace(
                     start,
@@ -552,7 +544,7 @@ class LoopBatch(Execution):
                     await self._send(continued)
                     self._closing()
                     workflow.continue_as_new(continued)
-                # engine 2b spec §5.3: too large to carry on, the batch ends here and its loop fails
+                # too large to carry on: the batch ends here and its loop fails
                 stopped = Failure(SNAPSHOT_TOO_LARGE, BATCH_SNAPSHOT_TOO_LARGE).to_json()
                 return await self._returned(
                     self._checked(BatchResult([], [], stopped, iterations=self.sched.iterations))
@@ -578,8 +570,6 @@ class LoopBatch(Execution):
         result = BatchResult(
             collected=outcome.collected,
             failures=outcome.failures,
-            collection=outcome.collection,
-            failure_collection=outcome.failure_collection,
             stopped=outcome.stopped.to_json() if outcome.stopped else None,
             iterations=self.sched.iterations,
         )

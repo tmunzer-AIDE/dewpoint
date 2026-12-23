@@ -40,15 +40,15 @@ async def _claim(owner: Any, table: str, ctx: dict[str, Any], owner_run: uuid.UU
     claim = uuid.uuid4()
     pointer = "'/x'" if role == "claim" else "null"  # an envelope is no claim: it has none
     extra = ("role, pointer", f":role, {pointer}") if table == "run_inputs" else ("kind", "'output'")
-    await sql(owner, f"insert into {table} (id, tenant_id, owner_run_id, root_run_id, sensitive_pointers, ciphertext, "  # noqa: S608
-              f"{extra[0]}) values (:i, :t, :o, :r, '[]', :c, {extra[1]})",
+    await sql(owner, f"insert into {table} (id, tenant_id, owner_run_id, root_run_id, ciphertext, "  # noqa: S608
+              f"{extra[0]}) values (:i, :t, :o, :r, :c, {extra[1]})",
               i=claim, t=ctx["t"], o=owner_run, r=root, c=CIPHER, role=role)  # fmt: skip
     return claim
 
 
 SNAPSHOT_FIELDS = (
     "graph, node_refs, engine_abi, cel_profile, connection_ids, subflow_version_ids, failure_handler_version_id, "
-    "input_schema, output_schema, vars_schema, expressions, tainted_sites, output_taint, open_scopes_cap, loop_depth, "
+    "input_schema, output_schema, vars_schema, expressions, "
     "closure_version_ids, closure_workflow_ids, closure_node_refs, closure_cel_profiles, closure_depth, graph_hash"
 )
 

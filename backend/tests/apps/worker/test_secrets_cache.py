@@ -104,8 +104,7 @@ async def test_a_runs_boundaries_build_its_automaton_once_per_index_version(
     env: WorkflowEnvironment, builds: list[tuple[frozenset[str], int]]
 ) -> None:
     """Four steps and their projections all match against the index, which never moves after admission: its
-    automaton is built once, in a worker thread. The only other build is admission's splitter matching the trigger's
-    own secrets, once, before the run starts."""
+    automaton is built once, in a worker thread."""
     store = MemoryStore()
     g = G()
     g.settings = {
@@ -121,4 +120,4 @@ async def test_a_runs_boundaries_build_its_automaton_once_per_index_version(
         result = await run(env.client, store, g, {"token": SECRET}, claimed=True)
     assert result.status == "succeeded", result.error
     loop = threading.get_ident()
-    assert [t != loop for s, t in builds if SECRET in s] == [False, True]  # admission's, then the cached one
+    assert [t != loop for s, t in builds if SECRET in s] == [True]  # the cached one, off the event loop

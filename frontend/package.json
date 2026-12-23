@@ -12,7 +12,9 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "gen:api": "openapi-typescript src/api/openapi.json -o src/api/schema.d.ts --default-non-nullable false",
-    "check:api": "openapi-typescript src/api/openapi.json -o src/api/schema.d.ts --default-non-nullable false --check"
+    "check:api": "openapi-typescript src/api/openapi.json -o src/api/schema.d.ts --default-non-nullable false --check",
+    "gen:node-types": "cd ../backend && uv run dewpoint plugins node-types-fixture > ../frontend/src/test/nodeTypes.ts",
+    "check:node-types": "cd ../backend && uv run dewpoint plugins node-types-fixture | diff -u ../frontend/src/test/nodeTypes.ts -"
   },
   "dependencies": {
     "@dagrejs/dagre": "3.1.1",

@@ -4,7 +4,7 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { typeWith } from "../../../test/nodeTypes";
+import { typeWith } from "../../../test/madeUpTypes";
 import { fakeApi, showFields } from "./harness";
 
 beforeEach(() => {

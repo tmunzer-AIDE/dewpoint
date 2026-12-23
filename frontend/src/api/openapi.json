@@ -1250,65 +1250,6 @@
         "title": "CsvUploadOut",
         "type": "object"
       },
-      "DeclassifiedOut": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "title": "Field",
-            "type": "string"
-          },
-          "node": {
-            "title": "Node",
-            "type": "string"
-          },
-          "reveals": {
-            "title": "Reveals",
-            "type": "string"
-          }
-        },
-        "required": [
-          "node",
-          "field",
-          "reveals"
-        ],
-        "title": "DeclassifiedOut",
-        "type": "object"
-      },
-      "DeclassifySite": {
-        "additionalProperties": false,
-        "description": "A decision that may turn tainted input into plain output (engine 2b spec \u00a74.3): a node and its field, and for a\nswitch case's `when` the case's port (#78), so a reordered case keeps or loses its own entry, never another's.",
-        "properties": {
-          "field": {
-            "maxLength": 200,
-            "title": "Field",
-            "type": "string"
-          },
-          "node": {
-            "format": "uuid",
-            "title": "Node",
-            "type": "string"
-          },
-          "port": {
-            "anyOf": [
-              {
-                "pattern": "^[a-z][a-z0-9_]{0,30}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Port"
-          }
-        },
-        "required": [
-          "node",
-          "field"
-        ],
-        "title": "DeclassifySite",
-        "type": "object"
-      },
       "DiagnosticOut": {
         "additionalProperties": false,
         "description": "A problem with a graph: `node` is a node's id, or null for the workflow; `field` is a JSON pointer inside the\nnode's config, `/settings/...` for the workflow's, or into the whole document for `graph.format`.",
@@ -2374,14 +2315,6 @@
               }
             ],
             "default": null
-          },
-          "declassify": {
-            "items": {
-              "$ref": "#/components/schemas/DeclassifySite"
-            },
-            "maxItems": 200,
-            "title": "Declassify",
-            "type": "array"
           },
           "failure_handler": {
             "anyOf": [
@@ -6141,57 +6074,6 @@
         "title": "StepSummaryOut",
         "type": "object"
       },
-      "TaintOut": {
-        "additionalProperties": false,
-        "properties": {
-          "declassified": {
-            "items": {
-              "$ref": "#/components/schemas/DeclassifiedOut"
-            },
-            "title": "Declassified",
-            "type": "array"
-          },
-          "sites": {
-            "items": {
-              "$ref": "#/components/schemas/TaintSiteOut"
-            },
-            "title": "Sites",
-            "type": "array"
-          }
-        },
-        "required": [
-          "sites",
-          "declassified"
-        ],
-        "title": "TaintOut",
-        "type": "object"
-      },
-      "TaintSiteOut": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "title": "Field",
-            "type": "string"
-          },
-          "node": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Node"
-          }
-        },
-        "required": [
-          "node",
-          "field"
-        ],
-        "title": "TaintSiteOut",
-        "type": "object"
-      },
       "TargetIn": {
         "additionalProperties": false,
         "description": "A step to run alone (S2) and the values it reads, given or absent by pointer (the simulation design \u00a75.2).",
@@ -6611,9 +6493,6 @@
             "title": "Schedule Breaks",
             "type": "array"
           },
-          "taint": {
-            "$ref": "#/components/schemas/TaintOut"
-          },
           "valid": {
             "title": "Valid",
             "type": "boolean"
@@ -6624,7 +6503,6 @@
           "valid",
           "diagnostics",
           "expressions",
-          "taint",
           "conditional_steps",
           "schedule_breaks"
         ],
@@ -8046,7 +7924,7 @@
     },
     "/api/v1/node-types": {
       "get": {
-        "description": "The editor's palette: the registered node types. A raw Response\nskips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's\nreview of #60), off the event loop as the compression is: the catalog runs to megabytes.",
+        "description": "The editor's palette: the registered node types. A raw Response skips FastAPI's response model, so each row is\nchecked against NodeTypeOut here, as /trigger-types does, off the event loop as the compression is: the catalog\nruns to megabytes.",
         "operationId": "node_types_api_v1_node_types_get",
         "responses": {
           "200": {

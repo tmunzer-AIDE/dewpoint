@@ -348,7 +348,7 @@ async def original_input(db: AsyncSession, keys: KeySource, tenant_id: uuid.UUID
 
     async def fetch(claim_id: str) -> StoredClaim:
         stored = await claims.read_request_claim(db, cipher, tenant_id, request_id=old.id, claim_id=uuid.UUID(claim_id))
-        return StoredClaim(stored.value, stored.sensitive_pointers)
+        return StoredClaim(stored.value)
 
     try:
         envelope = await claims.read_envelope(db, cipher, tenant_id, request_id=old.id)
@@ -359,6 +359,6 @@ async def original_input(db: AsyncSession, keys: KeySource, tenant_id: uuid.UUID
         raise HTTPException(410, detail={"error": INPUT_NOT_RETAINED}) from None
     except Exception as e:
         raise key_unusable(e) from None
-    if not isinstance(resolved.value, dict):
+    if not isinstance(resolved, dict):
         raise HTTPException(410, detail={"error": INPUT_NOT_RETAINED})
-    return resolved.value
+    return resolved

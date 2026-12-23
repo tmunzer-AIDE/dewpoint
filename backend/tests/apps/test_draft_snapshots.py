@@ -9,13 +9,14 @@ from typing import Any
 from sqlalchemy import text
 
 from dewpoint.apps import workflow_ops
+from dewpoint.apps.worker.store import DbRunStore
 from dewpoint.core.db import tenant_scope
 from dewpoint.core.http import TenantContext
 from dewpoint.core.models.workflows import DraftSnapshot
 from dewpoint.core.workflows import drafts, service
 from dewpoint.engine import ENGINE_ABI
-from tests.apps.test_workflow_ops import ECHO_GRAPH, actor, create, declassifying_graph, publish, save
-from tests.support.graphs import G
+from tests.apps.test_workflow_ops import ECHO_GRAPH, actor, create, publish, save
+from tests.support.graphs import G, nid, ref
 from tests.support.registry import sync_test_plugins
 
 
@@ -51,7 +52,7 @@ async def test_a_draft_is_frozen_as_its_version_would_be(
     v = (await publish(api_sessionmaker, ctx, wf_id, api_settings)).version
     assert v is not None
     same = ("graph", "node_refs", "engine_abi", "cel_profile", "subflow_version_ids", "input_schema", "output_schema",
-            "vars_schema", "expressions", "tainted_sites", "output_taint", "open_scopes_cap", "loop_depth",
+            "vars_schema", "expressions", "step_schemas",
             "closure_workflow_ids", "closure_node_refs", "closure_cel_profiles", "closure_depth", "graph_hash",
             "version_hash", "connection_ids")  # fmt: skip
     assert {f: getattr(s, f) for f in same} == {f: getattr(v, f) for f in same}
@@ -88,20 +89,6 @@ async def test_another_engine_build_freezes_a_snapshot_of_its_own(
     assert later.id != first.id and (later.engine_abi, first.engine_abi) == (ENGINE_ABI + 1, ENGINE_ABI)
 
 
-async def test_a_simulation_refuses_an_undeclassifiable_draft(
-    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
-) -> None:
-    """Spec §6.3, step 4: what can't run blocks it; `declassify.forbidden` in a simulation's words."""
-    await sync_test_plugins(admin_sessionmaker)
-    editor = await actor(owner_sessionmaker)
-    declassifying = await create(api_sessionmaker, editor, declassifying_graph(), name="d")
-    out = await freeze(api_sessionmaker, editor, declassifying, api_settings)
-    assert out.new is None and [(d.code, d.field) for d in out.blocking] == [
-        ("declassify.forbidden", "/settings/declassify")
-    ]
-    assert out.blocking[0].message.startswith("Simulating a draft that declassifies sensitive data needs")
-
-
 async def test_a_snapshot_is_seen_only_within_its_tenant(
     owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, worker_sessionmaker, api_settings
 ) -> None:
@@ -125,3 +112,36 @@ async def test_a_snapshot_is_seen_only_within_its_tenant(
             assert (await s.execute(mine, {"t": ctx.tenant_id})).scalar_one() == 1
     async with admin_sessionmaker() as s, s.begin():
         assert (await s.execute(mine, {"t": ctx.tenant_id})).scalar_one() == 1
+
+
+async def test_a_version_and_a_snapshot_store_the_schemas_that_redact_their_control_steps(
+    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, worker_sessionmaker, api_settings
+) -> None:
+    """Only for a control step whose row may show a marked position: a transform field read from a sensitive input
+    field, a sub-flow's sensitive output. A workflow with none stores `{}`. The worker loads them with the version,
+    and with the snapshot a simulation runs."""
+    await sync_test_plugins(admin_sessionmaker)
+    ctx = await actor(owner_sessionmaker)
+    marked = {"type": "object", "properties": {"pin": {"type": "integer", "x-sensitive": True}}, "required": ["pin"]}
+    child = G().node("a", "testkit.echo@1", {"value": 1})
+    child.settings = {"input_schema": marked, "outputs": {"pin": ref("trigger.pin"), "n": 1}}
+    child_id = await create(api_sessionmaker, ctx, child.data(), name="child")
+    child_v = (await publish(api_sessionmaker, ctx, child_id, api_settings)).version
+    assert child_v is not None and child_v.step_schemas == {}
+    g = G().node("t", "flow.transform@1", {"fields": {"secret": ref("trigger.pin"), "lit": 1}})
+    g.node("r", "flow.run_workflow@1", {"workflow_id": str(child_id), "input": ref("trigger")})
+    g.node("i", "flow.if@1", {"condition": True}).node("e", "testkit.sensitive@1")
+    g.settings = {"input_schema": marked}
+    wf_id = await create(api_sessionmaker, ctx, g.data(), name="parent")
+    s = await snapshot(api_sessionmaker, ctx, wf_id, api_settings)
+    v = (await publish(api_sessionmaker, ctx, wf_id, api_settings)).version
+    assert v is not None
+    expected = {
+        str(nid("t")): {"output": {"properties": {"secret": {"x-sensitive": True}, "lit": {}}}},
+        str(nid("r")): {"output": {"properties": {"pin": {"x-sensitive": True}, "n": {}}}},
+    }
+    assert v.step_schemas == s.step_schemas == expected
+    store = DbRunStore(worker_sessionmaker, None)
+    for stored in (v.id, s.id, child_v.id):
+        data = await store.version(str(ctx.tenant_id), str(stored))
+        assert data.step_schemas == (expected if stored != child_v.id else {})

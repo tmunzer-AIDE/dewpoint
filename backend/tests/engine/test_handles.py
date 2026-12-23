@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Handles (engine 2b spec §3.2): `ClaimRef(id, pointer)` under a reserved marker key. A handle carries no taint and
-asserts nothing; it's bounded, so a reference that would make its pointer longer than POINTER_MAX derives a new claim
-instead; and data from outside is refused when it holds the marker anywhere."""
+"""Handles: `ClaimRef(id, pointer)` under a reserved marker key. A handle asserts nothing; it's bounded, so a
+reference that would make its pointer longer than POINTER_MAX derives a new claim instead; and data from outside is
+refused when it holds the marker anywhere."""
 
 import json
 import uuid
@@ -143,7 +143,7 @@ def test_a_handle_is_found_however_deep_it_sits() -> None:
 
 def _fetching(claims: dict[str, Any]) -> Any:
     async def fetch(claim_id: str) -> StoredClaim:
-        return StoredClaim(claims[claim_id], ())
+        return StoredClaim(claims[claim_id])
 
     return fetch
 
@@ -156,7 +156,7 @@ async def test_a_bound_refuses_a_value_built_past_it_at_any_source() -> None:
     """Issue #88: bounded, the resolution stops past `max_depth` levels of the value it builds, never descending
     further, whether the depth is the value's own, a chain of shallow claims or one deep claim."""
     fetch = _fetching({})
-    assert (await resolve_value(nest(64), fetch, max_depth=64)).value == nest(64)
+    assert await resolve_value(nest(64), fetch, max_depth=64) == nest(64)
     with pytest.raises(InputTooDeepError):
         await resolve_value(nest(65), fetch, max_depth=64)
     with pytest.raises(InputTooDeepError):
@@ -173,7 +173,7 @@ async def test_a_bound_refuses_a_value_built_past_it_at_any_source() -> None:
 async def test_a_bound_counts_across_claims_from_where_each_handle_sits() -> None:
     claims = {_id(0): nest(31, ClaimRef(_id(1)).to_json()), _id(1): nest(32)}
     within = {"x": ClaimRef(_id(0)).to_json()}  # 1 (the envelope) + 31 (the first claim) + 32 (the second) = 64
-    assert (await resolve_value(within, _fetching(claims), max_depth=64)).value["x"]["n"]
+    assert (await resolve_value(within, _fetching(claims), max_depth=64))["x"]["n"]
     with pytest.raises(InputTooDeepError):
         await resolve_value({"y": within}, _fetching(claims), max_depth=64)
 
@@ -182,7 +182,7 @@ async def test_without_a_bound_resolution_is_as_before() -> None:
     """The other callers (a step's config, a loop's items, a failure's strings) pass no bound: a claimed 65-level
     body resolves as it did."""
     claims = {_id(0): nest(65)}
-    assert (await resolve_value({"body": ClaimRef(_id(0)).to_json()}, _fetching(claims))).value == {"body": nest(65)}
+    assert await resolve_value({"body": ClaimRef(_id(0)).to_json()}, _fetching(claims)) == {"body": nest(65)}
 
 
 async def test_a_claim_chain_past_its_count_is_still_a_nesting_error() -> None:

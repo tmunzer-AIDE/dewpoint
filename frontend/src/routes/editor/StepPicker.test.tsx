@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { GROUPED, IF, typeWith } from "../../test/nodeTypes";
+import { GROUPED, typeWith } from "../../test/madeUpTypes";
+import { IF } from "../../test/nodeTypes";
 import { fakeApi, json } from "./drawer/harness";
 import { StepPicker, type PickMode } from "./StepPicker";
 

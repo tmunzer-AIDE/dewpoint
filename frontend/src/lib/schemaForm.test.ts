@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { CREATE, DELAY, DEVICE_UPDATE, FILTER, IF, LOOP, REMOTE, RUN_WORKFLOW, SWITCH, TRANSFORM, typeWith, UPDATE } from "../test/nodeTypes";
+import { CREATE, DEVICE_UPDATE, REMOTE, typeWith, UPDATE } from "../test/madeUpTypes";
+import { DELAY, FILTER, IF, LOOP, RUN_WORKFLOW, SWITCH, TRANSFORM } from "../test/nodeTypes";
 import {
   branchesOf, canFixed, canFormula, changeParts, emptyOf, entryOf, fieldLabel, fieldsOf, isReadOnly, itemOf, kindOf, offeredOf,
   pointerOf, propertiesOf, settingsOf, startsAsFormula, tabsOf, takesPills, unionTitle,
@@ -25,7 +26,7 @@ describe("fieldsOf", () => {
   it("chooses a formula for x-widget cel, a workflow picker for run_workflow, and a map for an open object", () => {
     expect(field(IF, "condition").widget).toBe("formula");
     expect(field(IF, "condition").base).toBe("boolean"); // the control for a fixed value
-    expect(fieldsOf(RUN_WORKFLOW).map((f) => f.widget)).toEqual(["workflow", "map"]);
+    expect(fieldsOf(RUN_WORKFLOW).map((f) => f.widget)).toEqual(["map", "workflow"]); // input, workflow_id: as served
     expect(field(TRANSFORM, "fields").widget).toBe("map");
     expect(field(DELAY, "duration_s").widget).toBe("integer");
     expect(field(LOOP, "collect").widget).toBe("json"); // untyped
@@ -90,7 +91,8 @@ describe("fieldsOf", () => {
 it("puts the required fields on Setup and the rest on Options", () => {
   const { setup, options } = tabsOf(fieldsOf(LOOP));
   expect(setup.map((f) => f.name)).toEqual(["items"]);
-  expect(options.map((f) => f.name)).toEqual(["concurrency", "item_cap", "on_item_error", "collect"]);
+  // The order the API serves them in: the registry keeps a schema's keys shortest first.
+  expect(options.map((f) => f.name)).toEqual(["collect", "item_cap", "concurrency", "on_item_error"]);
 });
 
 describe("the kinds of value a field takes", () => {

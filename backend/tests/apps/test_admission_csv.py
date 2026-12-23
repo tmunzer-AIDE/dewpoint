@@ -6,7 +6,7 @@ trigger's rows from a staged upload and consumes it in the same transaction.
   retry is recognized without the rows, after the upload is gone, and returned only to the upload's owner.
 - Then the upload, locked and checked (its tenant, its owner, its workflow, not expired, not consumed): concurrent
   starts yield one consumer, and a start that finds it consumed looks its own key up again.
-- The rows are built against the frozen version's declaration, the sensitive cells claimed with taint, the upload's
+- The rows are built against the frozen version's declaration, the sensitive cells' strings indexed, the upload's
   cells cleared, and the mapping, headers and skipped rows kept in a `run_inputs` row of the role `csv`."""
 
 import asyncio
@@ -73,10 +73,10 @@ async def full_input(dispatch: Any, ctx: Any, request_id: uuid.UUID) -> Any:
         async def fetch(claim_id: str) -> StoredClaim:
             got = await claims.read_request_claim(s, cipher, ctx.tenant_id, request_id=request_id,
                                                   claim_id=uuid.UUID(claim_id))  # fmt: skip
-            return StoredClaim(got.value, got.sensitive_pointers)
+            return StoredClaim(got.value)
 
         envelope = await claims.read_envelope(s, cipher, ctx.tenant_id, request_id=request_id)
-        return (await resolve_value(envelope, fetch)).value
+        return await resolve_value(envelope, fetch)
 
 
 async def upload_row(owner: Any, upload: uuid.UUID) -> Any:
@@ -100,12 +100,14 @@ async def test_a_csv_start_freezes_its_rows_and_consumes_its_upload(
     assert admitted.new and r.status == "queued"
     trigger = await full_input(dispatch_sessionmaker, ctx, r.id)
     assert trigger == {"token": TOKEN, "site": "a", "rows": ROWS, "row_count": 2}
+    async with dispatch_sessionmaker() as s, s.begin():
+        await tenant_scope(s, ctx.tenant_id)
+        index = await secret_index.read(s, ClaimCipher(KEYS, purpose=secret_index.PURPOSE), ctx.tenant_id, r.id)
+        marks = await claims.read_marks_record(s, ClaimCipher(KEYS), ctx.tenant_id, request_id=r.id)
     async with owner_sessionmaker() as s:
-        tainted_claims = text("select count(*) from run_inputs where owner_run_id = :r and role = 'claim' "
-                              "and sensitive_pointers::text = '[\"\"]'")  # fmt: skip
-        tainted = (await s.execute(tainted_claims, {"r": r.id})).scalar_one()
         audit = (await s.execute(text("select details from audit_log where action = 'run.request'"))).scalar_one()
-    assert tainted == 2  # the token and the one PSK cell, each claimed with taint
+    assert index.strings == ("s3cret-psk-1", TOKEN)  # the token and the one PSK cell, and no other cell
+    assert marks == ["/token"]  # the rows are never read back: none of theirs is listed
     row = await upload_row(owner_sessionmaker, upload)
     assert (row["staged"], row["consumed_by"]) == (None, r.id) and row["consumed_at"] is not None
     assert await record(api_sessionmaker, ctx, r.id) == {
@@ -252,7 +254,7 @@ async def test_sensitive_cells_past_the_secret_index_bound_refuse_the_start_and_
     csv_ready, owner_sessionmaker, api_sessionmaker, monkeypatch
 ) -> None:
     """Each sensitive cell joins the run tree's index (2b-3a task 18): a file whose cells pass its bound is refused with
-    `secret_index_limit`, its claims discarded and its upload left for another start."""
+    `secret_index_limit`, nothing of it kept and its upload left for another start."""
     ctx, wf = csv_ready
     upload = await staged(api_sessionmaker, ctx, wf, b"Site,VLAN,PSK\nparis,10,psk-one-1\nlyon,2,psk-two-2\n")
     monkeypatch.setattr(secret_index, "MAX_STRINGS", 2)  # the input's token and one cell fit; the second cell doesn't

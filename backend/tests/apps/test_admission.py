@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Admission (engine 2b spec §7.2, revision 7): a request frozen in its caller's transaction. An exact retry under the
 same idempotency key is the frozen request as it is now, whatever changed since; another request under the key is a
-conflict; a new key passes the mutable checks, is digested with the tenant's key, has its trigger claimed and its
+conflict; a new key passes the mutable checks, is digested with the tenant's key, has its trigger split and its
 envelope stored, and is inserted, all in one savepoint that a lost race discards whole. A durable source's refusal is
 kept as a `refused` request; an interactive one's is raised."""
 
@@ -36,6 +36,31 @@ SCHEMA = {
 }
 TOKEN_GRAPH = G().node("a", "testkit.echo@1", {"value": 1}).data() | {"settings": {"input_schema": SCHEMA}}
 OPEN_GRAPH = G().node("a", "testkit.echo@1", {"value": 1}).data() | {"settings": {"input_schema": {"type": "object"}}}
+SECRET = {"type": "string", "x-sensitive": True}
+NESTED_SCHEMA = {  # sensitive at its top, inside an object, inside a list's items, and a list marked whole
+    "type": "object",
+    "properties": {
+        "token": SECRET,
+        "site": {"type": "string"},
+        "wifi": {"type": "object", "properties": {"psk": SECRET, "ssid": {"type": "string"}}},
+        "users": {
+            "type": "array",
+            "items": {"type": "object", "properties": {"name": {"type": "string"}, "password": SECRET}},
+        },
+        "codes": {"type": "array", "items": {"type": "string"}, "x-sensitive": True},
+    },
+    "required": ["token"],
+}
+NESTED_GRAPH = G().node("a", "testkit.echo@1", {"value": 1}).data() | {"settings": {"input_schema": NESTED_SCHEMA}}
+NESTED_INPUT = {
+    "token": TOKEN,
+    "site": "paris-site",
+    "wifi": {"psk": "psk-value-1", "ssid": "guest-ssid", "band": "band-undeclared"},
+    "users": [{"name": "annabel", "password": "pass-ann-1"}, {"name": "bertrand", "password": "pass-bob-2"}],
+    "codes": ["code-one-1", "code-two-2"],
+    "note": "note-undeclared",
+}
+NESTED_SECRETS = ("code-one-1", "code-two-2", "pass-ann-1", "pass-bob-2", "psk-value-1", TOKEN)
 CSV_GRAPH = TOKEN_GRAPH | {
     "settings": {"input_schema": SCHEMA, "csv": {"columns": [{"header": "Site", "name": "site", "type": "string"}]}}
 }
@@ -80,7 +105,7 @@ async def ready(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispat
     return ctx, wf
 
 
-async def test_a_new_request_is_frozen_on_the_active_version_with_its_envelope_and_claims(
+async def test_a_new_request_is_frozen_on_the_active_version_with_its_envelope_and_its_marks(
     ready, owner_sessionmaker, api_sessionmaker, dispatch_sessionmaker
 ) -> None:
     ctx, wf = ready
@@ -93,15 +118,39 @@ async def test_a_new_request_is_frozen_on_the_active_version_with_its_envelope_a
         await tenant_scope(s, ctx.tenant_id)
         active = (await s.execute(text("select active_version_id from workflows where id = :w"), {"w": wf})).scalar()
         envelope = await claims.read_envelope(s, ClaimCipher(KEYS), ctx.tenant_id, request_id=r.id)
-        handle = envelope["token"]["$claim"]
-        token = await claims.fetch(s, ClaimCipher(KEYS), ctx.tenant_id, run_id=r.id, claim_id=uuid.UUID(handle))
-    assert r.workflow_version_id == active and envelope["site"] == "a" and token.value == TOKEN
+        marks = await claims.read_marks_record(s, ClaimCipher(KEYS), ctx.tenant_id, request_id=r.id)
+        secrets = await secret_index.read(s, ClaimCipher(KEYS, purpose=secret_index.PURPOSE), ctx.tenant_id, r.id)
+    assert r.workflow_version_id == active and envelope == {"token": TOKEN, "site": "a"}
+    assert marks == ["/token"]  # where the schema marks the input sensitive: what a read-back redacts
+    assert secrets.strings == (TOKEN,)  # the sensitive string, never the one beside it
     async with owner_sessionmaker() as s:
         audit = (await s.execute(text("select action, target_id, details from audit_log"))).all()
         index = (await s.execute(text("select root_run_id from run_secret_index"))).scalars().all()
     assert [(a.action, a.target_id) for a in audit if a.action.startswith("run.")] == [("run.request", str(r.id))]
     assert index == [r.id]  # the run tree's secret index is seeded under the request's id, the run's
     assert await count(owner_sessionmaker, "runs") == 0  # the dispatcher writes the run's row (§7.3)
+
+
+async def test_admission_indexes_the_strings_the_schema_marks_sensitive_and_no_other(
+    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings
+) -> None:
+    """The run tree's secret index takes the strings at the positions the input schema marks sensitive, wherever they
+    nest; never a declared field that isn't marked, nor a field the schema doesn't declare. The request's marks record
+    lists the same positions, and the envelope carries the input as it was given."""
+    ctx, wf = await published(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings, NESTED_GRAPH)
+    await current(dispatch_sessionmaker)
+    r = (await admit(api_sessionmaker, ctx, wf, input=NESTED_INPUT)).request
+    async with dispatch_sessionmaker() as s, s.begin():
+        await tenant_scope(s, ctx.tenant_id)
+        envelope = await claims.read_envelope(s, ClaimCipher(KEYS), ctx.tenant_id, request_id=r.id)
+        marks = await claims.read_marks_record(s, ClaimCipher(KEYS), ctx.tenant_id, request_id=r.id)
+        index = await secret_index.read(s, ClaimCipher(KEYS, purpose=secret_index.PURPOSE), ctx.tenant_id, r.id)
+    assert index.strings == NESTED_SECRETS
+    assert not {"paris-site", "guest-ssid", "band-undeclared", "annabel", "bertrand", "note-undeclared"} & set(
+        index.strings
+    )
+    assert sorted(marks) == ["/codes", "/token", "/users/0/password", "/users/1/password", "/wifi/psk"]
+    assert envelope == NESTED_INPUT
 
 
 async def test_an_exact_retry_is_the_frozen_request_whatever_changed_since(
@@ -220,7 +269,7 @@ async def test_a_durable_sources_refusal_is_kept_as_a_refused_request(
     assert (again.new, again.request.id) == (False, r.id)
 
 
-async def test_an_input_past_the_secret_index_bound_is_refused_and_its_claims_discarded(
+async def test_an_input_past_the_secret_index_bound_is_refused_and_nothing_of_it_is_kept(
     ready, owner_sessionmaker, api_sessionmaker, monkeypatch
 ) -> None:
     ctx, wf = ready

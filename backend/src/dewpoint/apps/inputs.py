@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Claiming a run's input before it starts (engine 2b spec §3.5). One function validates the input against the
-version's input schema, then splits it: its sensitive and undeclared values, text repeating them, and what's too large
-become claims owned by the run (§3.4), and the strings of the tainted ones seed the run tree's secret index (§3.7).
-What's left is the envelope the start carries, with handles in place of claims.
+"""Claiming a run's input before it starts. One function validates the input against the version's input schema, then
+splits it: what's too large becomes claims owned by the run, and the strings at the positions the schema marks
+`x-sensitive` seed the run tree's secret index. What's left is the envelope the start carries, with handles in place
+of claims.
 
 An input that doesn't match its schema is refused with the places and rules it breaks, never a value nor a key the data
 supplied (a map's key can be a secret, and a sub-flow's refusal is an activity result: history); one that holds the
-handle marker is refused: data from outside never crosses into a run as a handle (§3.2)."""
+handle marker is refused: data from outside never crosses into a run as a handle."""
 
 import asyncio
 import math
@@ -25,6 +25,7 @@ from dewpoint.core.crypto.keys import KeySource
 from dewpoint.engine.graph.model import MAX_DEPTH
 from dewpoint.engine.handles import ClaimRef, contains_marker
 from dewpoint.engine.runtime.projection import location
+from dewpoint.engine.sensitive import marked_positions, marked_strings
 from dewpoint.engine.split import Split, split
 
 FORGED = "The run's input holds the reserved key `$claim`, which only Dewpoint writes."
@@ -107,10 +108,13 @@ def reasons(schema: Mapping[str, Any], value: Any) -> list[str]:
     ]
 
 
-def checked(schema: Mapping[str, Any], value: dict[str, Any], *, against_schema: bool = True) -> Split:
-    """`value` checked against `schema`, then split: CPU only. Raises InputRefusedError. Its depth first: nothing
-    recursive reads an input deeper than the limit (issue #88). `against_schema` False: the caller checked it by rules
-    of its own (a step's seeds, S2), and the schema only says what's sensitive."""
+def checked(
+    schema: Mapping[str, Any], value: dict[str, Any], *, against_schema: bool = True
+) -> tuple[Split, list[str], list[str]]:
+    """`value` checked against `schema`, then split; its sensitive strings; and the pointers of its sensitive parts,
+    those of a CSV's rows apart (a read-back never shows them): CPU only. Raises InputRefusedError. Its depth first:
+    nothing recursive reads an input deeper than the limit. `against_schema` False: the caller checked it by rules of
+    its own (a step's seeds), and the schema only says what's sensitive."""
     if nests_too_deep(value):
         raise InputRefusedError([TOO_DEEP])
     refused = reasons(schema, value) if against_schema else []
@@ -118,7 +122,8 @@ def checked(schema: Mapping[str, Any], value: dict[str, Any], *, against_schema:
         raise InputRefusedError(refused)
     if contains_marker(value):
         raise InputRefusedError([FORGED])
-    return split(value, schema, lambda pointer: str(uuid.uuid4()))
+    marks = [p for p in marked_positions(value, schema) if p != "/rows" and not p.startswith("/rows/")]
+    return split(value, lambda pointer: str(uuid.uuid4())), marked_strings(value, schema), marks
 
 
 async def claim_input(
@@ -132,24 +137,24 @@ async def claim_input(
     value: dict[str, Any],
     off_loop: bool = False,
     against_schema: bool = True,
-) -> Any:
+) -> tuple[Any, list[str]]:
     """The envelope of `value`, its claims written (`run_inputs`) and its secrets indexed, inside the caller's
-    transaction. Raises InputRefusedError, having written nothing that commits. `off_loop`: the check and the split in a
-    thread, for the work a CSV slot bounds (seconds of CPU for a CSV's rows at the caps; the owner's ruling 2 on 2b-4b's
-    M3 checkpoint); the session stays on the event loop."""
+    transaction, and the pointers of its sensitive parts (`checked`), for the request's marks record. Raises
+    InputRefusedError, having written nothing that commits. `off_loop`: the check and the split in a thread, for the
+    work a CSV slot bounds (seconds of CPU for a CSV's rows at the caps); the session stays on the event loop."""
     if off_loop:
-        done = await asyncio.to_thread(checked, schema, value, against_schema=against_schema)
+        done, secrets, marks = await asyncio.to_thread(checked, schema, value, against_schema=against_schema)
     else:
-        done = checked(schema, value, against_schema=against_schema)
+        done, secrets, marks = checked(schema, value, against_schema=against_schema)
     if done.claims:
         cipher = ClaimCipher(keys)
         for c in done.claims:
-            new = claims.NewClaim(uuid.UUID(c.id), c.value, ("",) if c.tainted else (), run_id, root_run_id)
+            new = claims.NewClaim(uuid.UUID(c.id), c.value, run_id, root_run_id)
             await claims.write_input(s, cipher, tenant_id, new, pointer=c.pointer)
-    if done.secrets:
+    if secrets:
         index = ClaimCipher(keys, purpose=secret_index.PURPOSE)
         try:
-            await secret_index.extend(s, index, tenant_id, root_run_id, list(done.secrets))
+            await secret_index.extend(s, index, tenant_id, root_run_id, secrets)
         except secret_index.SecretIndexLimitError as e:
             raise InputRefusedError([str(e)], SECRET_INDEX_LIMIT) from None
-    return done.envelope
+    return done.envelope, marks

@@ -11,7 +11,9 @@ import re
 # What the server builds ids from, kept here so the codec's import stays small; tests pin each to its source.
 KEY = r"[a-z][a-z0-9_]{0,62}"  # a step key (engine.graph.model.KEY_PATTERN)
 MAX_LOOP_DEPTH = 3  # loops nest this deep at most (engine.graph.structure)
-ITEM_CAP_MAX = 10_000  # the largest `item_cap` a loop takes (plugins.flow): every index and start is below it
+# the most items a loop takes (plugins.flow's largest `item_cap`, and a CSV's row cap, engine.graph.csv.MAX_ROWS):
+# every index and start is below it
+ITEM_CAP_MAX = 10_000
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _INDEX = r"(?:0|[1-9][0-9]{0,3})"  # below ITEM_CAP_MAX, no leading zeros

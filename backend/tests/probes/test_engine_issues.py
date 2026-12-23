@@ -26,7 +26,7 @@ from dewpoint.apps.worker.activities import internal_activities
 from dewpoint.apps.worker.store import DbRunStore
 from dewpoint.core.claims.service import NewClaim
 from dewpoint.engine.handles import ClaimRef
-from dewpoint.engine.runtime import bounds
+from dewpoint.engine.runtime import size
 from dewpoint.engine.runtime.activities import CLAIMS_GRANT, GrantInput
 from dewpoint.engine.runtime.ids import run_workflow_id
 from tests.apps.test_admission import KEYS
@@ -51,7 +51,7 @@ async def dev() -> AsyncIterator[WorkflowEnvironment]:
 
 async def test_issue_16s_reproduction_carries_on_within_the_snapshot_bound(dev: WorkflowEnvironment) -> None:
     """#16's acceptance at its real size: its reproduction (nested loops 10 x 10, each inner iteration 200 parallel
-    steps) ends, every iteration done; no workflow task failed; each continued run's input within `SNAPSHOT_MAX`,
+    steps) ends, every iteration done; no workflow task failed; each continued run's input within `SNAPSHOT_BYTES`,
     encoded. Measured on `b5cbb9e`: succeeded in 240 s, 81 runs continued, the largest input 72,588 bytes."""
     client, store = dev.client, MemoryStore()
     loop = asyncio.get_running_loop()
@@ -64,7 +64,7 @@ async def test_issue_16s_reproduction_carries_on_within_the_snapshot_bound(dev: 
     print(f"issue 16: {result.status} in {took:.1f} s; {len(sizes)} continued, largest {max(sizes, default=0)} bytes")
     assert (result.status, result.outputs) == ("succeeded", {"n": 10}), result
     assert failures == []
-    assert sizes and max(sizes) <= bounds.SNAPSHOT_MAX
+    assert sizes and max(sizes) <= size.SNAPSHOT_BYTES
 
 
 @workflow.defn(name="ProbeGrant", sandboxed=False)
