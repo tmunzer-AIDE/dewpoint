@@ -63,7 +63,6 @@ from dewpoint.engine.runtime.execution import INTERNAL_ERROR, VERSION_UNUSABLE
 from dewpoint.engine.runtime.ids import run_of, tenant_of
 from dewpoint.engine.runtime.projection import REDACTED
 from dewpoint.engine.runtime.resolve import Part, ValueFailure, join
-from dewpoint.engine.runtime.scheduler import assembled
 from dewpoint.engine.runtime.size import inline_limit
 from dewpoint.engine.sensitive import MIN_SECRET, marked_positions
 from dewpoint.engine.split import ForgedHandleError, json_bytes, split
@@ -526,7 +525,7 @@ def config_secrets(config: Any, schema: Mapping[str, Any]) -> list[str]:
 async def claim_output(output: Any, schema: Mapping[str, Any], step: StepInput, store: ClaimStore) -> Any:
     """A step's output as it may leave the activity: split by the node's output schema, what's sensitive or
     undeclared, and text that repeats a secret the run knows, claimed; their strings join the index. Then what's
-    larger than 64 KiB, and the envelope down to the inline limit the workflow sent (§5.1, §5.4). What the run
+    larger than 64 KiB, and the envelope down to the inline limit. What the run
     knows is the index at this boundary, not the copy read before the attempt (`seen`, §3.7): another activity may
     have extended it meanwhile, or does while this one splits, which the extension that follows shows. The claims'
     ids come from the attempt and their place, so writing them again writes the same rows."""
@@ -540,7 +539,7 @@ async def claim_output(output: Any, schema: Mapping[str, Any], step: StepInput, 
             schema,
             lambda pointer: str(uuid.uuid5(seed, pointer)),
             known=held.matcher,
-            envelope=step.inline_limit,
+            envelope=inline_limit(),
         )
         merged = await store.remember(tenant, root, done.secrets)
         wrote = not held.known.issuperset(done.secrets)  # an extension makes one new version (§3.7)
@@ -810,50 +809,16 @@ async def child_input(data: ChildInput, store: ClaimStore) -> ChildInputResult:
 
 
 async def spill(data: SpillInput, store: ClaimStore) -> None:
-    """`claims.spill` (§5.2): the workflow's values written as size claims owned by its run, untainted (the workflow
-    holds nothing sensitive in plain), before a command carries their handles. Written again, a claim must hold the
-    same content (hash-checked), or nothing is written."""
+    """`claims.spill`: the workflow's values written as size claims owned by its run, untainted (the workflow holds
+    nothing sensitive in plain): before a command carries their handles, or a finished loop's collected list. Written
+    again, a claim must hold the same content (hash-checked), or nothing is written."""
     tenant, run = caller()
-    rows: dict[str, list[NewClaim]] = {}
-    for entry in data.claims:
-        value: Any
-        kind = entry.get("kind", "spill")
-        if "assemble" in entry:  # a collection as one list, from its segments (§5.3)
-            value = await assembled(entry["assemble"], lambda claim_id: _stored(claim_id, store, tenant, run))
-            claim = NewClaim(uuid.UUID(entry["id"]), value, (), uuid.UUID(run), uuid.UUID(data.root_run_id or run))
-            rows.setdefault(kind, []).append(claim)
-            continue
-        if "concat" in entry:  # a list written in parts: joined, so its handle addresses each item by position
-            value = [item for part in entry["concat"] for item in await _stored(part, store, tenant, run)]
-            claim = NewClaim(uuid.UUID(entry["id"]), value, (), uuid.UUID(run), uuid.UUID(data.root_run_id or run))
-            rows.setdefault(kind, []).append(claim)
-            continue
-        value = entry["value"]
-        if entry.get("prev"):  # a container claimed again: its earlier keys are read through the claim before
-            value = {**await _forwarding(entry["prev"], store, tenant, run), **value}
-        claim = NewClaim(uuid.UUID(entry["id"]), value, (), uuid.UUID(run), uuid.UUID(data.root_run_id or run))
-        rows.setdefault(kind, []).append(claim)
-    for kind, new in rows.items():
-        await store.write(tenant, new, kind=kind, step_id=data.step_id, iteration_key=data.iteration_key)
-
-
-async def _stored(claim_id: str, store: ClaimStore, tenant: str, run: str) -> Any:
-    try:
-        return (await store.fetch(tenant, run, claim_id)).value
-    except UNREADABLE:
-        raise ApplicationError(UNAVAILABLE, type=CLAIM_UNAVAILABLE, non_retryable=True) from None
-
-
-async def _forwarding(prev: str, store: ClaimStore, tenant: str, run: str) -> dict[str, Any]:
-    """A container's earlier claim, as handles: each key to where its value is (§5.3), the earlier claim or the one it
-    forwarded to already, so any key is read in two hops at most."""
-    try:
-        before = (await store.fetch(tenant, run, prev)).value
-    except UNREADABLE:
-        raise ApplicationError(UNAVAILABLE, type=CLAIM_UNAVAILABLE, non_retryable=True) from None
-    return {
-        k: v if ClaimRef.of(v) is not None else ClaimRef(prev, "/" + escape(k)).to_json() for k, v in before.items()
-    }
+    new = [
+        NewClaim(uuid.UUID(entry["id"]), entry["value"], (), uuid.UUID(run), uuid.UUID(data.root_run_id or run))
+        for entry in data.claims
+    ]
+    if new:
+        await store.write(tenant, new, kind="spill", step_id=data.step_id, iteration_key=data.iteration_key)
 
 
 async def message(data: MessageInput, store: ClaimStore) -> MessageResult:

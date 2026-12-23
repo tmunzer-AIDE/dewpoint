@@ -439,7 +439,7 @@ def test_the_idempotency_key_is_per_step_and_iteration_not_per_attempt() -> None
 
 def test_the_workflow_sends_the_attempt_and_nothing_to_project() -> None:
     names = [f.name for f in dataclasses.fields(StepInput)]
-    assert names[-4:] == ["mode", "attempt", "root_run_id", "inline_limit"] and "cel_mode" not in names
+    assert names[-3:] == ["mode", "attempt", "root_run_id"] and "cel_mode" not in names
 
 
 @asynccontextmanager
@@ -601,14 +601,6 @@ async def test_an_output_past_64_kib_is_a_size_claim_where_it_is_made() -> None:
     assert (held.value, held.sensitive_pointers, held.kind, held.owner) == ("x" * 70_000, (), "output", IDS["run_id"])
     small = await call(step_activity_for(Blob, store), step("testkit.blob@1", {"size": 60_000}))
     assert small.output == {"value": "x" * 60_000}  # within 64 KiB: inline
-
-
-async def test_an_output_past_the_inline_limit_it_was_sent_is_a_size_claim() -> None:
-    """Engine 2b spec §5.4: above the live-state budget, the workflow sends a lower threshold (the 1 KiB floor)."""
-    store = MemoryStore()
-    result = await call(step_activity_for(Blob, store), step("testkit.blob@1", {"size": 2_000}, inline_limit=1_024))
-    handle = ClaimRef.of(result.output["value"])
-    assert handle is not None and store.claims[handle.id].value == "x" * 2_000
 
 
 async def test_an_output_violation_after_the_node_ran_records_its_outcome() -> None:

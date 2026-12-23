@@ -20,6 +20,7 @@ from dewpoint.engine.cel.record import ExpressionRecord
 from dewpoint.engine.graph import cel_check
 from dewpoint.engine.graph import liveness as lv
 from dewpoint.engine.graph.csv import INPUT_ROOT as CSV_INPUT_ROOT
+from dewpoint.engine.graph.csv import MAX_ROWS as CSV_MAX_ROWS
 from dewpoint.engine.graph.csv import RESERVED as CSV_RESERVED
 from dewpoint.engine.graph.csv import is_canonical, trigger_schema
 from dewpoint.engine.graph.diagnostics import Diagnostic, Severity
@@ -732,6 +733,16 @@ class _Validator:
                 items = resolved[pointer]
                 self.item_schema[n.id] = element_schema(items.schema) if items is not None else None
                 self.item_taint[n.id] = items.taint.element() if items is not None else TAINTED
+        if spec.ref == C.LOOP:
+            items, cap = n.config.get("items"), n.config.get("item_cap", CSV_MAX_ROWS)
+            if isinstance(items, list) and isinstance(cap, int) and len(items) > cap:
+                self.err(
+                    "loop.item_cap_exceeded",
+                    f"This loop lists {len(items)} items, more than its cap of {cap}.",
+                    node=n.id,
+                    fld="/items",
+                    fix="List fewer items, or split them over several loops.",
+                )
         if spec.ref == C.SET_VARIABLES:
             for pointer, r in resolved.items():
                 if pointer[:1] == ("assignments",) and len(pointer) >= 2 and r is not None and r.taint.tainted:

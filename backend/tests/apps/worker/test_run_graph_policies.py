@@ -127,9 +127,10 @@ async def test_an_iteration_that_fails_while_a_sibling_runs_cancels_only_that_si
 
 
 async def test_the_item_cap_fails_the_loop(env: WorkflowEnvironment) -> None:
+    """A count known only at run time (publish refuses a written list past its cap)."""
     store = MemoryStore()
     g = graph(code=ref("steps.l.error.code", default="none"))
-    g.node("l", LOOP, {"items": [1, 2, 3], "item_cap": 2}, on_error="continue")
+    g.node("l", LOOP, {"items": cel("[1, 2, 3]"), "item_cap": 2}, on_error="continue")
     g.node("x", ECHO).edge("l", "x", "body")
     async with workers(env.client, store):
         assert (await run(env.client, store, g, TRIGGER)).outputs == {"code": "item_cap_exceeded"}

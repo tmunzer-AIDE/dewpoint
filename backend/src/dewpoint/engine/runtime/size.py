@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What the engine sends Temporal, and what it gets back, measured before it goes (engine 2b spec §5.2). Temporal
-refuses a payload over 2 MiB once the codec has encoded it, and its SDK then retries the workflow task forever; so
-each payload is checked where it's produced — a step's result in its activity, a run's result in the run, a command
-before the workflow sends it — against PAYLOAD_BYTES, measured as the payload converter's JSON plus CODEC_OVERHEAD,
-a bound on what the tenant codec adds (a test of the codec proves it). A command spills its largest values into size
-claims first (engine 2b spec §5.2); what still doesn't fit fails the step, the loop or the run with
-`payload_too_large`: a result, never a retried workflow task.
+"""What the engine sends Temporal, and what it gets back, measured before it goes. Temporal refuses a payload over
+2 MiB once the codec has encoded it, and its SDK then retries the workflow task forever; so each payload is checked
+where it's produced — a step's result in its activity, a run's result in the run, a command before the workflow sends
+it — against PAYLOAD_BYTES, measured as the payload converter's JSON plus CODEC_OVERHEAD, a bound on what the tenant
+codec adds (a test of the codec proves it). A command has its largest values written as size claims first; what still
+doesn't fit fails the step, the loop or the run with `payload_too_large`: a result, never a retried workflow task. A
+continued run's input is held to SNAPSHOT_BYTES the same way: a state past it ends the run, `snapshot_too_large`.
 
 `fits` reads the limit from this module when it's called, so a test can lower it; workflow code imports names from
 this module's full path, which the sandbox passes through (a submodule taken from its package would be a copy)."""
@@ -15,9 +15,9 @@ from typing import Any
 from temporalio.converter import PayloadConverter
 
 CODEC_OVERHEAD = 256  # bytes the tenant codec adds to a payload, at most: its metadata, the nonce and the tag
-INLINE_LIMIT = 65_536  # a value larger than this, as JSON, is a size claim where it's produced (engine 2b spec §5.1)
+INLINE_LIMIT = 65_536  # a value larger than this, as JSON, is a size claim where it's produced
 PAYLOAD_BYTES = 1_835_008  # 1.75 MiB, encoded: a margin under Temporal's 2 MiB (2,097,152) payload limit
-SNAPSHOT_BYTES = 1_572_864  # 1.5 MiB, encoded: a continued run's input (spec §5.3's SNAPSHOT_MAX)
+SNAPSHOT_BYTES = 1_572_864  # 1.5 MiB, encoded: a continued run's input
 PAYLOAD_TOO_LARGE = "payload_too_large"
 SNAPSHOT_TOO_LARGE = "snapshot_too_large"
 STEP_INPUT_TOO_LARGE = "The step's input is too large to send (over 1.75 MiB)."

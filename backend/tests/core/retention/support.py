@@ -48,7 +48,7 @@ async def _claim(owner: Any, table: str, ctx: dict[str, Any], owner_run: uuid.UU
 
 SNAPSHOT_FIELDS = (
     "graph, node_refs, engine_abi, cel_profile, connection_ids, subflow_version_ids, failure_handler_version_id, "
-    "input_schema, output_schema, vars_schema, expressions, tainted_sites, output_taint, open_scopes_cap, loop_depth, "
+    "input_schema, output_schema, vars_schema, expressions, tainted_sites, output_taint, "
     "closure_version_ids, closure_workflow_ids, closure_node_refs, closure_cel_profiles, closure_depth, graph_hash"
 )
 

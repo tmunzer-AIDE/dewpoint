@@ -5,7 +5,6 @@ level. A loop step inside an iteration starts only when its loop can open an ite
 are never deferred; a batch-mode loop inside an iteration holds its slot until it ends. So open scopes never pass the
 cap plus `D`, and the deepest iteration on the path can always progress: sibling loops can't starve it (§11.2)."""
 
-import dataclasses
 import json
 from typing import Any
 
@@ -17,7 +16,7 @@ ECHO, LOOP = "testkit.echo@1", "flow.loop@1"
 
 
 def capped(g: G, cap: int) -> Scheduler:
-    s = Scheduler(dataclasses.replace(program(g), open_scopes_cap=cap))
+    s = Scheduler(program(g), cap=cap)
     s.start()
     return s
 

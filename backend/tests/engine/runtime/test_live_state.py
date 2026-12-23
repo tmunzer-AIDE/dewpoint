@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The live-state counter (engine 2b spec §5.3, component 5): every value a snapshot holds inline, the trigger aside,
+"""The live-state counter: every value a snapshot holds inline, the trigger aside,
 counted at its compact JSON size as it enters the state and uncounted as it leaves: results and items of open scopes,
 loops' item lists and what they collected, the variables and their undo records. It isn't stored: a restore counts
 again, and the two agree (the property test checks it after every change)."""
@@ -30,8 +30,8 @@ def test_the_live_state_counts_values_as_they_enter_and_leave() -> None:
     s.succeed(a, {"n": "abc"})
     assert s.live == size({}) + size({"output": {"n": "abc"}})
     [loop] = s.take_ready()
-    s.open_loop(loop, ["p", "q"], concurrency=1, stop_on_error=False)  # its items, what it collects, its failures
-    base = size({}) + size({"output": {"n": "abc"}}) + size(["p", "q"]) + size([]) + size([])  # two segment lists
+    s.open_loop(loop, ["p", "q"], concurrency=1, stop_on_error=False)  # its items; it has collected nothing yet
+    base = size({}) + size({"output": {"n": "abc"}}) + size(["p", "q"])
     assert s.live == base + size("p")  # and the open iteration's item
     [x] = s.take_ready()
     s.fail(x, Failure("testkit.boom", "it broke"))  # the iteration fails: its scope goes, the failure stays

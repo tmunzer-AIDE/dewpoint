@@ -1041,8 +1041,6 @@ CREATE TABLE public.draft_snapshots (
     tainted_sites jsonb DEFAULT '[]'::jsonb NOT NULL,
     output_taint jsonb,
     declassified jsonb DEFAULT '[]'::jsonb NOT NULL,
-    open_scopes_cap integer,
-    loop_depth integer,
     closure_version_ids uuid[] NOT NULL,
     closure_workflow_ids uuid[] NOT NULL,
     closure_node_refs text[] NOT NULL,
@@ -1657,7 +1655,7 @@ CREATE TABLE public.step_outputs (
     step_id uuid,
     iteration_key text,
     attempt integer,
-    CONSTRAINT step_outputs_kind CHECK (((kind)::text = ANY (ARRAY[('output'::character varying)::text, ('cel'::character varying)::text, ('derived'::character varying)::text, ('filter'::character varying)::text, ('spill'::character varying)::text, ('segment'::character varying)::text])))
+    CONSTRAINT step_outputs_kind CHECK (((kind)::text = ANY ((ARRAY['output'::character varying, 'cel'::character varying, 'derived'::character varying, 'filter'::character varying, 'spill'::character varying])::text[])))
 );
 
 ALTER TABLE ONLY public.step_outputs FORCE ROW LEVEL SECURITY;
@@ -1953,9 +1951,7 @@ CREATE TABLE public.workflow_versions (
     published_by uuid,
     published_at timestamp with time zone DEFAULT now() NOT NULL,
     tainted_sites jsonb DEFAULT '[]'::jsonb NOT NULL,
-    output_taint jsonb,
-    open_scopes_cap integer,
-    loop_depth integer
+    output_taint jsonb
 );
 
 ALTER TABLE ONLY public.workflow_versions FORCE ROW LEVEL SECURITY;

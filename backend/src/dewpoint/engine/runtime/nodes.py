@@ -9,6 +9,7 @@ from typing import Any
 
 from dewpoint.engine.cel.evaluate import TYPE_MISMATCH
 from dewpoint.engine.registry import control
+from dewpoint.engine.runtime.ids import ITEM_CAP_MAX
 from dewpoint.engine.runtime.scheduler import Failure, ItemsRef, RunEnd, count
 
 INLINE_ITEMS = 100  # larger loops run in batches of this many items, one child workflow per batch (spec §6)
@@ -19,7 +20,7 @@ WORKFLOW_FAILED = "workflow_failed"  # a fail node ended the run
 
 @dataclass(frozen=True)
 class LoopStart:
-    items: list[Any] | ItemsRef  # or a claimed list: a count and a handle (engine 2b spec §5.3)
+    items: list[Any] | ItemsRef  # or a claimed list: a count and a handle
     concurrency: int
     stop_on_error: bool
     batch: int = 0  # > 0: the items run in child workflows of this many
@@ -96,10 +97,10 @@ def decide(ref: str, config: Mapping[str, Any]) -> Decision:
         return Decision(output={}, wait_until=until)
     if ref == control.LOOP:
         items = config.get("items")
-        if not isinstance(items, list | ItemsRef):  # or a claimed list, as a count and a handle (engine 2b spec §5.3)
+        if not isinstance(items, list | ItemsRef):  # or a claimed list, as a count and a handle
             return _mismatch("`items` must be a list.")
         n = count(items)
-        cap = int(config.get("item_cap", 10_000))
+        cap = int(config.get("item_cap", ITEM_CAP_MAX))
         if n > cap:
             return Decision(failure=Failure(ITEM_CAP_EXCEEDED, f"{n} items exceed this loop's cap of {cap}."))
         batch = INLINE_ITEMS if n > INLINE_ITEMS else 0

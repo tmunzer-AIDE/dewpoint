@@ -5,7 +5,6 @@ fail at their first iteration, so each one starts or settles. An execution conti
 waiting need and no child's grant: the quiescence check requires it, and the snapshot refuses otherwise, so neither
 travels in a continued input."""
 
-import dataclasses
 from typing import Any
 
 import pytest
@@ -118,7 +117,7 @@ def drain(s: Scheduler, *, refuse_asks: bool = False, child_turns: int = 0) -> d
 def test_an_exhausted_root_budget_starts_or_settles_every_queued_loop_step() -> None:
     """§11.2's scale, small: 3 × 3 iterations of 24 sibling loops, a budget of 40 iterations. Each loop starts once
     the budget has decided, and the refused ones fail their first iteration (`iteration_cap_exceeded`)."""
-    s = Scheduler(dataclasses.replace(program(siblings(24)), open_scopes_cap=2), budget=Budget(40, root=True))
+    s = Scheduler(program(siblings(24)), cap=2, budget=Budget(40, root=True))
     s.start()
     outcome = drain(s, child_turns=200)
     assert s.ended is not None and outcome["refused"] > 0
@@ -126,7 +125,7 @@ def test_an_exhausted_root_budget_starts_or_settles_every_queued_loop_step() -> 
 
 
 def test_a_child_whose_asks_are_refused_starts_or_settles_every_queued_loop_step() -> None:
-    s = Scheduler(dataclasses.replace(program(siblings(8)), open_scopes_cap=2), budget=Budget(10, root=False))
+    s = Scheduler(program(siblings(8)), cap=2, budget=Budget(10, root=False))
     s.start()
     outcome = drain(s, refuse_asks=True)
     assert s.ended is not None and outcome["refused"] > 0

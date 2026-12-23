@@ -51,7 +51,7 @@ async def test_a_draft_is_frozen_as_its_version_would_be(
     v = (await publish(api_sessionmaker, ctx, wf_id, api_settings)).version
     assert v is not None
     same = ("graph", "node_refs", "engine_abi", "cel_profile", "subflow_version_ids", "input_schema", "output_schema",
-            "vars_schema", "expressions", "tainted_sites", "output_taint", "open_scopes_cap", "loop_depth",
+            "vars_schema", "expressions", "tainted_sites", "output_taint",
             "closure_workflow_ids", "closure_node_refs", "closure_cel_profiles", "closure_depth", "graph_hash",
             "version_hash", "connection_ids")  # fmt: skip
     assert {f: getattr(s, f) for f in same} == {f: getattr(v, f) for f in same}

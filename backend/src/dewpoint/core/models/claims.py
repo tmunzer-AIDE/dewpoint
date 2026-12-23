@@ -42,8 +42,8 @@ class InputClaim(_Claim, Base):
 
 
 class OutputClaim(_Claim, Base):
-    """A claim made during a run: a plugin output, a CEL result, a derived claim, a filter's kept items, a spill or a
-    segment."""
+    """A claim made during a run: a plugin output, a CEL result, a derived claim, a filter's kept items, or a value
+    the workflow wrote itself (a spill)."""
 
     __tablename__ = "step_outputs"
     kind: Mapped[str] = mapped_column(String(16))

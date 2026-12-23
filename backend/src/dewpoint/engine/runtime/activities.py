@@ -10,7 +10,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from dewpoint.engine import ENGINE_ABI
-from dewpoint.engine.runtime.size import INLINE_LIMIT
 
 ENGINE_QUEUE = "dewpoint-engine"
 # The engine's own activities (the projection, a batch's close, the claims crossings), in the same version of the
@@ -122,7 +121,6 @@ class BatchInput:
     drain_events: int = DRAIN_EVENTS
     iterations: int = 0  # a continued batch: what it had used, readable even when its snapshot isn't
     items_ref: list[Any] | None = None  # the slice of a claimed list, as [handle, n, first]: `items` is then empty
-    collect_base: str = ""  # the loop's collections' base: it names the segments this batch writes (2b §5.3)
 
 
 @dataclass(frozen=True)
@@ -132,8 +130,6 @@ class BatchResult:
     stopped: dict[str, Any] | None = None  # the failure that stopped the slice (`on_item_error: stop`)
     end: dict[str, Any] | None = None  # the run ended inside the batch (a fail or stop node, the deadline)
     iterations: int = 0
-    collection: dict[str, Any] | None = None  # spilled (2b §5.3): what it collected, as segments; `collected` empty
-    failure_collection: dict[str, Any] | None = None  # and its failures, the same way
 
 
 @dataclass(frozen=True)
@@ -153,8 +149,6 @@ class VersionData:
     subflow_version_ids: dict[str, str] = field(default_factory=dict)  # run_workflow node id -> pinned version id
     failure_handler_version_id: str | None = None
     engine_abi: int | None = None  # the ABI it was published for; None only in histories recorded before 2a-3c
-    open_scopes_cap: int | None = None  # its open-iteration cap, pinned at publish (engine 2b spec §5.3)
-    loop_depth: int | None = None  # its deepest loop nesting, D
 
 
 @dataclass(frozen=True)
@@ -169,7 +163,6 @@ class StepInput:
     mode: str = LIVE
     attempt: int = 1  # RunGraph counts attempts: each one is its own activity execution
     root_run_id: str = ""  # the run tree's root: its claims record it, and its secret index masks (engine 2b §3.7)
-    inline_limit: int = INLINE_LIMIT  # an output past this, as JSON, is claimed and its handle returned (2b §5.1, §5.4)
 
 
 @dataclass(frozen=True)
@@ -248,11 +241,9 @@ class GrantInput:
 
 @dataclass(frozen=True)
 class SpillInput:
-    """Values the workflow holds, written as claims owned by its run: before a command carries their handles (engine
-    2b spec §5.2), or as its live state's containers (§5.3). Each entry: {"id", "value"}, and "prev", a claim this one
-    forwards to: a container claimed again (its keys not in "value" are read through it). They're the workflow's
-    own, so plain or handles, never sensitive (§3.6): untainted. Their ids come from the workflow, so a retry writes
-    the same rows, hash-checked."""
+    """Values the workflow holds, written as claims owned by its run: before a command carries their handles, or a
+    finished loop's collected list. Each entry: {"id", "value"}. They're the workflow's own, so plain or handles,
+    never sensitive: untainted. Their ids come from the workflow, so a retry writes the same rows, hash-checked."""
 
     claims: list[dict[str, Any]]
     root_run_id: str

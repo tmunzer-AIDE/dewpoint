@@ -111,6 +111,7 @@ def test_the_grammars_limits_are_the_engines() -> None:
     """The ids module keeps its own copies, so the codec imports little: each matches what it copies."""
     from annotated_types import Le
 
+    from dewpoint.engine.graph.csv import MAX_ROWS
     from dewpoint.engine.graph.model import KEY_PATTERN
     from dewpoint.engine.graph.structure import MAX_LOOP_DEPTH
     from dewpoint.engine.runtime import ids
@@ -119,4 +120,4 @@ def test_the_grammars_limits_are_the_engines() -> None:
     assert f"^{ids.KEY}$" == KEY_PATTERN
     assert ids.MAX_LOOP_DEPTH == MAX_LOOP_DEPTH
     caps = [m.le for m in LoopConfig.model_fields["item_cap"].metadata if isinstance(m, Le)]
-    assert caps == [ids.ITEM_CAP_MAX]
+    assert caps == [ids.ITEM_CAP_MAX] and ids.ITEM_CAP_MAX == MAX_ROWS  # a loop takes a whole CSV, and no more

@@ -7,9 +7,15 @@ order, so a replay applies them the same way. Nothing else creates concurrency.
 
 Children draw their iterations from their parent's budget (spec §6): a child signals `request_budget` to its parent,
 which answers `budget` in the order the requests reach its history. An execution continues-as-new at a quiescent
-point (no activity and no child outstanding): opportunistically past `checkpoint_events`, or after draining past
-`drain_events` (or when Temporal suggests it), when it starts nothing new and waits for what's outstanding. A timer
-isn't outstanding: its wake time goes into the snapshot, and the continued run re-arms it."""
+point (no activity and no child outstanding): opportunistically past `checkpoint_events`, while its state is small,
+or after draining past `drain_events` (or when Temporal suggests it), when it starts nothing new and waits for what's
+outstanding. A timer isn't outstanding: its wake time goes into the snapshot, and the continued run re-arms it.
+
+Nothing moves an execution's state out of the workflow, so what it may hold is capped where it grows (a loop's
+collected output, `scheduler.LOOP_OUTPUT_MAX`), and a state too large for a continued run's input ends the run
+(`snapshot_too_large`). The one thing the workflow writes as claims itself (`claims.spill`) is a value on its way
+out: a command's largest values when it wouldn't fit a payload, a value many CEL binding sets share, and a finished
+loop's collected list."""
 
 import asyncio
 import dataclasses
@@ -95,7 +101,6 @@ with workflow.unsafe.imports_passed_through():
     )
     from dewpoint.engine.runtime.scheduler import (
         CAP_MESSAGE,
-        INLINE_FLOOR,
         ITERATION_CAP_EXCEEDED,
         SNAPSHOT_FORMAT,
         STEP_WEIGHT,
@@ -108,10 +113,10 @@ with workflow.unsafe.imports_passed_through():
         Failure,
         Instance,
         ItemsRef,
+        Output,
         RunEnd,
         Scheduler,
         ScopeKey,
-        Spill,
         count,
         iteration_key,
     )
@@ -133,7 +138,7 @@ with workflow.unsafe.imports_passed_through():
 IN_FLIGHT_CAP = 100  # activities and child workflows outstanding per execution (spec §6)
 PROJECT_BYTES = 256 * 1024  # a projection's rows at most, as JSON: far below Temporal's 2 MiB payload limit
 # Ends without settling (B4b) made into rows per projection, at most: a run that ends with thousands of open instances
-# rows them over several workflow tasks, each projection's, never in one (a workflow task's CPU, engine 2b spec §5.3)
+# rows them over several workflow tasks, each projection's, never in one (a workflow task's CPU)
 ENDS_PER_PROJECTION = 500
 CEL_BATCH = 1_000  # binding sets per cel.evaluate request
 CEL_REQUEST_BYTES = 1_835_008  # a cel.evaluate request's JSON bytes, a margin under Temporal's 2 MiB limit (#15)
@@ -325,9 +330,7 @@ class Execution:
         self._drained: dict[str, Any] = {}  # what draining waited for, and added: history events and bytes
         self._draining = False  # drain mode: nothing new starts until the execution continues-as-new
         self._shapes: dict[str, Shape] = {}  # a node type's output taint (`_output_shape`)
-        self._spill_units: dict[tuple[Instance, str, int], Spill] = {}  # containers' claims queued or running (§5.3)
-        self._merging: list[tuple[tuple[Any, ...], _Effect]] = []  # results claimed before they merge (§5.3)
-        self._merges: dict[Instance, _Effect] = {}  # control steps' among them, rowed if their run or scope ends first
+        self._output_units: dict[Instance, Output] = {}  # loops' output claims queued or running, by loop
         self._view_sizes: dict[uuid.UUID | None, int] = {}  # the steps a step's view reads, by region
 
     # --- the budget signals ----------------------------------------------------------------------------------------
@@ -383,15 +386,12 @@ class Execution:
         try:
             while self.sched.ended is None:
                 self._serve_budget()
-                # containers' claims are units under the in-flight cap; a drain starts them too: they only shrink the
-                # state, and a continue waits until it's back within its budget (engine 2b spec §5.3)
-                for sp in self.sched.take_spills():
-                    self._spill_units[(sp.owner, sp.which, sp.first)] = sp
-                    waiting.append(("spill", sp.owner, sp.which, sp.first))
-                for unit, merged in self._merging:
-                    tasks[("merge", *unit[1:])] = asyncio.create_task(self._claimed_result(unit, merged))
-                self._merging = []
-                if not self._draining:  # a take takes what this workflow task's share allows (engine 2b spec §5.3)
+                # a finished loop's output claims are units under the in-flight cap; a drain starts them too: they
+                # only shrink the state
+                for o in self.sched.take_outputs():
+                    self._output_units[o.loop] = o
+                    waiting.append(("output", o.loop))
+                if not self._draining:  # a take takes what this workflow task's share allows
                     waiting += [("step", i) for i in self.sched.take_ready(self._take_limit())]
                     self._task_budget().charge(structure=TAKE_WEIGHT * self.sched.taken_last)
                     waiting += [("collect", c) for c in self.sched.take_collects()]
@@ -420,8 +420,11 @@ class Execution:
                         "bytes": [workflow.info().get_current_history_size()],
                         "units": self._units(tasks),  # what the drain waits for
                     }
+                # early (past `checkpoint_events`) only while the state is small enough to carry on; a drain must
+                # continue whatever it holds, and a state too large for the continued run's input then ends the run
+                early = length >= self.checkpoint_events and self.sched.live <= live_state.LIVE_BUDGET
                 if (
-                    (self._draining or length >= self.checkpoint_events)
+                    (self._draining or early)
                     and self._quiescent(tasks)
                     and self.seeds is None  # a single step carries nothing a continue could (S2; ruling 164)
                 ):
@@ -433,10 +436,10 @@ class Execution:
                         [w[1] for w in waiting if w[0] == "step"],
                         [w[1] for w in waiting if w[0] == "collect"],
                         [self._batches.pop((w[1], w[2])) for w in waiting if w[0] == "batch"],
-                        [self._spill_units.pop((w[1], w[2], w[3])) for w in waiting if w[0] == "spill"],
+                        [self._output_units.pop(w[1]) for w in waiting if w[0] == "output"],
                     )
                     return CONTINUE
-                startable = [w for w in waiting if not self._draining or w[0] == "spill"]
+                startable = [w for w in waiting if not self._draining or w[0] == "output"]
                 for unit in startable[: max(0, IN_FLIGHT_CAP - self._in_flight(tasks))]:
                     waiting.remove(unit)
                     tasks[unit] = asyncio.create_task(self._unit(unit))
@@ -533,7 +536,7 @@ class Execution:
         return dict(sorted(kinds.items()))
 
     def _kind(self, key: tuple[Any, ...]) -> str:
-        if key[0] in ("spill", "merge"):
+        if key[0] == "output":
             return "claims"
         if key[0] == "batch":
             return "children"
@@ -547,7 +550,7 @@ class Execution:
         return "children" if step.ref == control.RUN_WORKFLOW else "values"
 
     def _quiescent(self, tasks: Mapping[tuple[Any, ...], asyncio.Task[Any]]) -> bool:
-        return quiescent(tasks, self._timers, self.sched.budget, self._mail, self._answers, live=self.sched.live)
+        return quiescent(tasks, self._timers, self.sched.budget, self._mail, self._answers)
 
     async def _settle_for_continue(self, tasks: dict[tuple[Any, ...], asyncio.Task[Any]]) -> None:
         """Continue-as-new: the sleeping timer steps stop here (their wake times go into the snapshot), and the
@@ -578,18 +581,13 @@ class Execution:
             return (self.sched.order(Instance(c.scope, c.loop.step)), 1)
         if key[0] == "batch":
             return (self.sched.order(key[1]), 2, key[2])
-        if key[0] == "merge":
-            return (self.sched.order(key[1]), 0)
-        if key[0] == "spill":
-            return (self.sched.order(key[1]), 4, key[2], key[3])
+        if key[0] == "output":
+            return (self.sched.order(key[1]), 4)
         return ((), 3, key[1])
 
     def _gone(self, unit: tuple[Any, ...]) -> bool:
-        """A queued unit whose scope has ended since: it never starts. A claim always goes: it only shrinks the
-        state, and its container, if it's gone, ignores it."""
-        if unit[0] == "spill":
-            return False
-        key = unit[1].scope  # a step's, a batch's loop's, or a collect's own
+        """A queued unit whose scope has ended since: it never starts."""
+        key = unit[1].scope  # a step's, a batch's loop's, a loop's whose output is claimed, or a collect's own
         scope = self.sched.scopes.get(key)
         return scope is None or scope.failure is not None
 
@@ -603,30 +601,18 @@ class Execution:
             return await self._step(inst)
         if key[0] == "batch":
             return await self._batch(self._batches.pop((key[1], key[2])))
-        if key[0] == "spill":
-            sp = self._spill_units.pop((key[1], key[2], key[3]))
-            return _Effect(failure=await self._spill_entry(sp.entry, sp.owner.scope))
+        if key[0] == "output":
+            o = self._output_units.pop(key[1])
+            return _Effect(failure=await self._claim_output(o))
         return await self._collect(key[1])
 
     def _apply(self, key: tuple[Any, ...], effect: _Effect) -> None:
-        if key[0] == "spill":
-            if effect.failure is not None:  # the claim store couldn't take it: the run can't stay within its state
-                self.sched.end(RunEnd("failed", effect.failure))
+        if key[0] == "output":
+            if effect.failure is not None:  # the claim store couldn't take it: the loop step fails
+                self.sched.output_failed(key[1], effect.failure)
             else:
-                self.sched.spilled(key[1], key[2], key[3])
+                self.sched.output_claimed(key[1])
             return
-        if key[0] == "merge":
-            key = ("step", key[1])
-            if self.sched.step(key[1]).control and self._merges.pop(key[1], None) is None:
-                return  # rowed as its run or its scope ended (`_queue_end`): what it merges counts no more
-        elif key[0] == "step" and effect.output is not None and effect.loop is None and effect.end is None:
-            n = live_state.size(effect.output)  # merges are authoritative (engine 2b spec §5.3): past the budget, the
-            over = n > INLINE_FLOOR and self.sched.live + n > live_state.LIVE_BUDGET  # result is claimed before it
-            if over and not self._late(key[1]):  # merges; one that counts no more is rowed at once, below (D-a3)
-                self._merging.append((key, effect))
-                if self.sched.step(key[1]).control:
-                    self._merges[key[1]] = effect  # its row, should the run or its scope end before it merges
-                return
         if key[0] == "collect":
             c: Collect = key[1]
             if effect.failure is not None:
@@ -666,7 +652,7 @@ class Execution:
             self.sched.fail(inst, effect.failure)
         else:
             if effect.variables:
-                self.sched.set_variables(effect.variables, inst)  # the next variable version (engine 2b spec §5.3)
+                self.sched.set_variables(effect.variables)  # the next variable version
             self.sched.succeed(inst, effect.output, effect.ports)
 
     def _late(self, inst: Instance) -> bool:
@@ -819,13 +805,10 @@ class Execution:
         """An instance that ended without settling (B4b; the simulation design §3.3): `skipped` and `not_started`
         record attempt 1 and no start. A stopped one was handed out: `cancelled` once it began (a control step, or a
         plugin step still resolving its values), `not_started` if it never did. A plugin step that reached an attempt
-        rows its own end, and a unit that finished has its real outcome (D-a3), one whose result was still to merge too.
+        rows its own end, and a unit that finished has its real outcome.
         The row's key, if it made one."""
         step = self.sched.step(inst)
         if kind == live_state.STOPPED:
-            merging = self._merges.pop(inst, None)
-            if merging is not None:
-                return self._queue_late(inst, merging)
             if inst in self._finished or (not step.control and inst in self._attempted):
                 return None
             if inst in self._started:
@@ -958,7 +941,7 @@ class Execution:
         variables: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], str | None]:
         """Every envelope's value, by JSON pointer, and the CEL mode used (activity wins over local). `variables`:
-        those a loop step inside an iteration captured when it became ready (engine 2b spec §5.3); otherwise the
+        those a loop step inside an iteration captured when it became ready; otherwise the
         current ones."""
         values: dict[str, Any] = {}
         mode: str | None = None
@@ -1091,7 +1074,7 @@ class Execution:
     async def _items(self, handle: ClaimRef, owner: Step, scope: ScopeKey) -> ItemsRef:
         """A loop's items that are a handle (engine 2b spec §4.3): their count, from the activity that reads the claim
         (a listed loop's declassified decision, or the plain count of a list only its size claimed), as a cursor:
-        each item a handle into the list, made as it opens (§5.3). A count past the largest item cap is cut there:
+        each item a handle into the list, made as it opens. A count past the largest item cap is cut there:
         the loop then fails its cap."""
         if handle.extend(str(ITEM_CAP_MAX)).too_long():
             bounded = ClaimRef.of(await self._bounded(handle, owner, scope))
@@ -1259,7 +1242,7 @@ class Execution:
         return self._yield
 
     def _step_units(self, inst: Instance) -> int:
-        """A step unit's structural units (engine 2b spec §5.3): its own work, and the view it reads (the steps of its
+        """A step unit's structural units: its own work, and the view it reads (the steps of its
         region and the regions around it). A count from the version, so a replay charges the same."""
         region = self.program.steps[inst.step].region
         size = self._view_sizes.get(region)
@@ -1269,11 +1252,11 @@ class Execution:
         return STEP_WEIGHT + VIEW_WEIGHT * size
 
     def _take_limit(self) -> int:
-        """How many ready steps this workflow task may still take (engine 2b spec §5.3)."""
+        """How many ready steps this workflow task may still take."""
         return self._task_budget().takes_left(TAKE_WEIGHT)
 
     async def _stepwise[T](self, steps: Generator[int, None, T]) -> T:
-        """A snapshot or a restore, part by part (engine 2b spec §5.3): each part's units are charged to the workflow
+        """A snapshot or a restore, part by part: each part's units are charged to the workflow
         task; once its share is spent, the next part waits for the next task (the 1 ms durable timer, as §5.6's
         interpreter does). The units count what's encoded, so a replay yields at the same points."""
         while True:
@@ -1401,10 +1384,10 @@ class Execution:
         step = self.sched.step(inst)
         skip = ("/collect",) if step.ref == "flow.loop@1" else ("/predicate",) if step.ref == "flow.filter@1" else ()
         pairs = [(p, v) for p, v in step.values if not any(p == s or p.startswith(s + "/") for s in skip)]
-        units = self._step_units(inst)  # its work in this workflow task, charged before it starts (§5.3)
+        units = self._step_units(inst)  # its work in this workflow task, charged before it starts
         await self._yield_point(None, structure=units, whole=True)  # the task's whole share: a step's work is light
         self._task_budget().charge(structure=units)
-        captured = self.sched.consume_capture(inst)  # a loop step's variables, as when it became ready (§5.3)
+        captured = self.sched.consume_capture(inst)  # a loop step's variables, as when it became ready
         try:
             values, cel_mode = await self._values(step, pairs, inst.scope, captured)
         except resolve.ValueFailure as e:
@@ -1640,41 +1623,14 @@ class Execution:
                 return failed
         return done.envelope
 
-    async def _claimed_result(self, key: tuple[Any, ...], effect: _Effect) -> _Effect:
-        """A result that would take the live state past its budget, claimed before it merges (engine 2b spec §5.3):
-        its largest parts, down to the floor, so what merges is small."""
-        inst: Instance = key[1]
-        step = self.sched.step(inst)
-        where = f"merge/{iteration_key(inst.scope)}/{step.topo}"
-        fitted = await self._fit(effect.output, INLINE_FLOOR, where, step=step, scope=inst.scope)
-        if isinstance(fitted, Failure):
-            return replace(effect, output=None, failure=fitted)
-        return replace(effect, output=fitted)
-
-    async def _spill_entry(self, entry: dict[str, Any], scope: ScopeKey) -> Failure | None:
-        """A container's claim. A list past one spill's payload goes in parts first, then the claim joins them, so
-        its handle still addresses each item by position (engine 2b spec §5.3)."""
-        converter = workflow.payload_converter()
-        empty = SpillInput([], self.root_run_id, None, iteration_key(scope))
-        if fits(replace(empty, claims=[entry]), converter) or not isinstance(entry["value"], list):
-            return await self._spill([entry], None, scope)
-        limit = payload_bytes() - encoded_bytes(empty, converter) - SPILL_FRAME
-        parts: list[list[Any]] = [[]]
-        weight = 0
-        for item in entry["value"]:
-            size = json_bytes(item) + 1
-            if parts[-1] and weight + size > limit:
-                parts.append([])
-                weight = 0
-            parts[-1].append(item)
-            weight += size
-        ids = [str(uuid.uuid5(uuid.UUID(entry["id"]), str(k))) for k in range(len(parts))]
-        kind = entry.get("kind", "spill")
-        for part_id, part in zip(ids, parts, strict=True):
-            failed = await self._spill([{"id": part_id, "value": part, "kind": kind}], None, scope)
-            if failed is not None:
-                return failed
-        return await self._spill([{"id": entry["id"], "concat": ids, "kind": kind}], None, scope)
+    async def _claim_output(self, o: Output) -> Failure | None:
+        """A finished loop's lists past the inline limit, written as one claim each, in one `claims.spill`: the loop's
+        cap keeps them under one payload, and it's checked all the same, so a command is never one Temporal refuses."""
+        step = self.sched.step(o.loop)
+        data = SpillInput(o.claims, self.root_run_id, str(step.id), iteration_key(o.loop.scope))
+        if not fits(data, workflow.payload_converter()):
+            return Failure(PAYLOAD_TOO_LARGE, SPILL_FAILED)
+        return await self._spill(o.claims, step, o.loop.scope)
 
     async def _spill(self, claims: list[dict[str, Any]], step: Step | None, scope: ScopeKey) -> Failure | None:
         data = SpillInput(claims, self.root_run_id, str(step.id) if step else None, iteration_key(scope))
@@ -1737,17 +1693,9 @@ class Execution:
         out = []
         for depth in range(len(loop.scope) + 1):
             scope = self.sched.scopes[loop.scope[:depth]]
-            inline = {**(scope.rbox.sealing or {}), **scope.results}  # and what's claimed, by its handle (§5.3)
-            results = {k: v for k, v in inline.items() if reads is None or k in reads}
+            results = {k: v for k, v in scope.results.items() if reads is None or k in reads}
             out.append(
-                {
-                    "key": [[k, i] for k, i in scope.key],
-                    "results": results,
-                    "item": scope.item,
-                    "index": scope.index,
-                    "chain": scope.rbox.head,
-                    "claimed": self.sched.claimed_in(scope),
-                }
+                {"key": [[k, i] for k, i in scope.key], "results": results, "item": scope.item, "index": scope.index}
             )
         return out
 
@@ -1822,10 +1770,7 @@ class Execution:
                 return _Effect(failure=CANCELLED)
             return _Effect(end=end)
         stopped = Failure.from_json(result.stopped) if result.stopped else None
-        outcome = BatchOutcome(
-            list(result.collected), list(result.failures), stopped, result.collection, result.failure_collection
-        )
-        return _Effect(batch=outcome)
+        return _Effect(batch=BatchOutcome(list(result.collected), list(result.failures), stopped))
 
     def _batch_input(self, b: Batch, grant: int) -> BatchInput:
         step = self.sched.step(b.loop)
@@ -1849,7 +1794,6 @@ class Execution:
             outer=self._outer(b.loop),
             items=b.items if isinstance(b.items, list) else [],
             items_ref=b.items.to_json() if isinstance(b.items, ItemsRef) else None,
-            collect_base=self.sched.collect_base(b.loop),
             offset=b.start,
             concurrency=loop.concurrency,
             stop_on_error=loop.stop_on_error,
@@ -1902,7 +1846,6 @@ class Execution:
                 mode=self.mode,
                 attempt=attempt,
                 root_run_id=self.root_run_id,
-                inline_limit=inline_limit() if self.sched.live <= live_state.LIVE_BUDGET else INLINE_FLOOR,  # §5.4
             )
             converter = workflow.payload_converter()
             fitted: Any = None
@@ -2017,7 +1960,7 @@ class Execution:
     # --- continue-as-new ------------------------------------------------------------------------------------------
 
     async def _snapshot(self) -> dict[str, Any]:
-        """Where a continued run carries on (spec §6; `snapshot_format` 2, engine 2b spec §5.3). The projection is
+        """Where a continued run carries on (spec §6; `snapshot_format` 2). The projection is
         written first, so no row is carried; timers carry their wake times. Timers and open loops carry their start:
         they began in an earlier execution, so one that ends now is `cancelled`, never `not_started` (B4b)."""
         return {
@@ -2076,17 +2019,14 @@ def quiescent(
     budget: Budget,
     mail: Sequence[Any],
     answers: Sequence[Any],
-    *,
-    live: int = 0,
 ) -> bool:
     """Where an execution may continue as new: no activity and no child outstanding, and no request to or from a
     parent or child; a sleeping timer step doesn't count, nor a projection (it's written before the run continues).
-    Nor may its iteration budget hold a waiting need or a child's grant (engine 2b spec §5.3, the at-continue term):
-    a continued input carries only the budget's fixed counters. And its live state is within its budget, its claims
-    landed: a continued input carries at most LIVE_BUDGET of values."""
+    Nor may its iteration budget hold a waiting need or a child's grant: a continued input carries only the budget's
+    fixed counters."""
     idle = all(k[0] == "project" or (k[0] == "step" and k[1] in timers) for k in tasks)
     settled = not budget.asking and not budget.waiting and not budget.reserved and not mail and not answers
-    return idle and settled and live <= live_state.LIVE_BUDGET
+    return idle and settled
 
 
 PROGRAM_CACHE = 64  # compiled versions a worker process keeps
@@ -2094,7 +2034,7 @@ _PROGRAMS: dict[tuple[str, str], Program] = {}
 
 
 def program_of(data: Any) -> Program:
-    """A version's program, compiled once per worker process (engine 2b spec §5.3, a workflow task's CPU): compiling
+    """A version's program, compiled once per worker process (a workflow task's CPU): compiling
     a large version took most of a workflow task, in the first task of every execution and every continue. A version
     is immutable, so its program is the same wherever and whenever it's compiled, and a replay gets the same one; a
     program is never changed once compiled. Keyed by the version's content as well as its id: a damaged version
@@ -2110,8 +2050,6 @@ def program_of(data: Any) -> Program:
             data.cel_profile,
             data.subflow_version_ids,
             data.failure_handler_version_id,
-            data.open_scopes_cap,
-            data.loop_depth,
         )
     _PROGRAMS[key] = found  # the most recently used last
     while len(_PROGRAMS) > PROGRAM_CACHE:

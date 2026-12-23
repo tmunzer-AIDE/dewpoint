@@ -257,14 +257,28 @@ green; after each, the same.
 
 ### 3.1 Loop state within fixed caps
 
-- **Goes:** live-state spilling and segment collections: `engine/runtime/bounds.py` and their parts of
-  `scheduler.py`, `execution.py`, `size.py` and `apps/worker/claims.py` (the spill activity).
-- **Replaces it:** fixed limits checked at publish and at run time: at most 10,000 iterations per loop (the CSV
-  row cap), and a loop's collected output is claimed as one value when it passes 64 KiB, as any large value is. A
-  run past a limit fails with a clear reason.
-- **Lost:** loops of 100,000 iterations with megabytes of live state.
+- **Goes:** live-state spilling and segment collections: `engine/runtime/bounds.py`, the containers' claims, the
+  live-state budget's enforcement and the segment collections in `scheduler.py`, their units in `execution.py`
+  (results claimed before they merge, the 1 KiB floor sent to activities), the assemble, concat and forwarding
+  forms of the spill activity in `apps/worker/claims.py`, the `segment` claim kind, and the open-iteration cap
+  pinned in each version (`open_scopes_cap` and `loop_depth` in the two version tables): the cap is the constant
+  100.
+- **Stays:** the `claims.spill` activity in its plain form, a value the workflow holds written as a size claim. A
+  command over the payload limit still has its largest values claimed first, a value many CEL binding sets share
+  is still sent once, and a loop's collected list is written through it.
+- **Replaces it:** fixed limits. A loop takes at most 10,000 items (the CSV row cap; `item_cap_exceeded` at run
+  time, `loop.item_cap_exceeded` at publish for a list written in the workflow). What a loop collects, its values
+  and failures together, is held in the workflow until it ends, at most 1 MiB (`loop_output_too_large`), and each
+  list past 64 KiB is then claimed as one value. Nothing else leaves the workflow: a run that must continue as new
+  with more than 1.5 MiB of state fails `snapshot_too_large`, and it continues early only while its state is under
+  1 MiB.
+- **Lost:** loops of 100,000 iterations with megabytes of live state; a loop collecting more than 1 MiB (at 10,000
+  items, more than about 95 bytes each; a reference to a stored value counts 50 to 85 bytes); a long run holding
+  more than 1.5 MiB of inline results at once (for example ten iterations at a time of several steps returning tens
+  of kilobytes each), whatever its iteration count.
 - **Done when:** a 10,000-row CSV loop completes in the work-unit test, and the snapshot stays under Temporal's
-  payload limit in that test.
+  payload limit in that test. Measured: 45,538 events in 204 executions, the longest history 449 events, the
+  largest continued input 882,154 bytes with 90 bytes collected a row; at the cap, 1,096,332 bytes.
 
 ### 3.2 Claims by size, redaction in the run view
 

@@ -15,39 +15,33 @@ Every iteration and filter item is debited from the execution's `Budget` (spec �
 iteration that can't be debited waits for budget, or ends the loop at the cap. A settled iteration's scope is pruned
 once its loop has taken its result: only open scopes stay, which keeps a continue-as-new snapshot small.
 
-Open iterations are capped per execution (engine 2b spec §5.3): at most the version's `OPEN_SCOPES_CAP_v` open
-iteration scopes, plus one reserved per nesting level (`D`) for the progress path, the oldest open iteration at each
-level. A loop step inside an iteration starts only when its loop can open an iteration at once (it waits, queued,
-holding nothing); root-region loop steps are never deferred; a batch-mode loop inside an iteration holds its slot
-until it ends. The deepest iteration on the path can always open one of its own loop's iterations, so it completes,
-frees its scopes, and the path moves on.
+Open iterations are capped per execution: at most OPEN_SCOPES_CAP open iteration scopes, plus one reserved per
+nesting level (`D`) for the progress path, the oldest open iteration at each level. A loop step inside an iteration
+starts only when its loop can open an iteration at once (it waits, queued, holding nothing); root-region loop steps are
+never deferred; a batch-mode loop inside an iteration holds its slot until it ends. The deepest iteration on the path
+can always open one of its own loop's iterations, so it completes, frees its scopes, and the path moves on.
 
 The scheduler keeps the variables: numbered versions (the defaults are 0; each root `set_variables` makes the next).
 A loop step inside an iteration captures the version it became ready under, and reads it when it starts, however
 long the cap deferred it; every other step reads the current ones. While a queued step names an older version, each
 write since keeps what it replaced (an undo record), and the snapshot keeps them too.
 
-The live state (engine 2b spec §5.3, component 5) is every value a snapshot holds inline, the trigger aside: results
-and items of open scopes, loops' item lists and what they collected, the variables and their undo records. Each is
-counted at its compact JSON size as it enters and uncounted as it leaves (`live`); a restore counts again
-(`recount`), and the two agree. After every change, while it passes LIVE_BUDGET, the largest spillable container
-(past HANDLE_MAX) is claimed (`take_spills`, then `spilled`), ties broken by scheduling order: a scope's result set or
-its item, the variables, an undo record. What's on its way to a claim still counts, and is still read inline, until
-its claim is written. A reference into a claimed container reads by handle (`result_of`, `vars`): the workflow never
-reads a claim. A scope's result set and the variables are claimed again as they grow: each new claim forwards to the
-one before (the activity writes it), so one handle reaches every part.
+The live state is every value a snapshot holds inline, the trigger aside: results and items of open scopes, loops'
+item lists and what they collected, the variables and their undo records. Each is counted at its compact JSON size as
+it enters and uncounted as it leaves (`live`); a restore counts again (`recount`), and the two agree. Nothing moves it
+out of the workflow: an execution continues as new early only while it is within LIVE_BUDGET, and a state too large to
+carry on when it must ends the run (`snapshot_too_large`).
 
-Collections compact: a loop's collected values and its failures are immutable segment claims plus a short inline
-tail, by absolute index. The tail is claimed as one segment past SEGMENT_BYTES, or earlier when the budget needs it;
-the segment list is a container too, claimed as index segments. A loop whose collection spilled ends with one claim of
-the whole list, assembled from its segments (`assembled`), so its handle addresses each item by position. A batch
-child writes its segments where its parent's loop names them, and returns its collection for the parent to merge.
+What a loop collects is held whole until the loop ends, so it has a fixed cap: its collected values and its failures
+together weigh at most LOOP_OUTPUT_MAX as JSON, and the loop fails `loop_output_too_large` past it (its own
+`on_error` applies). When the loop ends, a list past the inline limit is written as one claim (`take_outputs`, then
+`output_claimed`), as any large value is: its handle addresses each item by position.
 
-A snapshot (`snapshot_format` 2, engine 2b spec §5.3) holds states, not queues: one code per node and per edge in
+A snapshot (`snapshot_format` 2) holds states, not queues: one code per node and per edge in
 region order, steps and loops by their topological index. Restoring rebuilds what's queued from those states, minus
 what was handed out before the snapshot and is still running.
 
-Every instance of every opened scope ends exactly once (B4b, the simulation design §3): it settles (`take_settled`),
+Every instance of every opened scope ends exactly once: it settles (`take_settled`),
 or it ends otherwise (`take_ends`): `skipped`, on a branch not taken; `unstarted`, waiting or queued when its scope
 failed or the run ended; `stopped`, handed out then, so cancelled too (the workflow knows whether it began). An
 iteration never opened has no instances."""
@@ -56,30 +50,32 @@ import bisect
 import heapq
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from dewpoint.engine.handles import HANDLE_MAX, ClaimRef
-from dewpoint.engine.registry.control import SET_VARIABLES
+from dewpoint.engine.handles import ClaimRef
 from dewpoint.engine.runtime.budget import LOCAL, Answer, Ask, Budget, Need
 from dewpoint.engine.runtime.program import BODY, DONE, ERROR_PORT, Program, Step
 from dewpoint.engine.runtime.size import inline_limit
 
 ScopeKey = tuple[tuple[str, int], ...]
-SKIPPED, UNSTARTED, STOPPED = "skipped", "unstarted", "stopped"  # how an instance ended without settling (B4b)
-ITERATION_CAP = 100_000  # loop iterations and filter items across the whole logical run (spec §4.2)
+SKIPPED, UNSTARTED, STOPPED = "skipped", "unstarted", "stopped"  # how an instance ended without settling
+ITERATION_CAP = 100_000  # loop iterations and filter items across the whole logical run
 ITERATION_CAP_EXCEEDED = "iteration_cap_exceeded"
 CAP_MESSAGE = "This run reached its limit of 100,000 loop iterations."
 SNAPSHOT_FORMAT = 2
-OPEN_SCOPES_CAP = 100  # open iteration scopes per execution, besides the progress path's reservation (§5.3)
-LIVE_BUDGET = 1_048_576  # the live state a snapshot may hold, at most (§5.3, component 5)
-INLINE_FLOOR = 1_024  # above the budget, activities claim outputs larger than this (§5.4)
-SEGMENT_BYTES = 262_144  # a collection's tail is claimed as one segment past this (§5.3)
-NIL = uuid.UUID(int=0)  # the owner of a container that isn't a step's: a scope's, the variables'
-CLAIMS = uuid.UUID("2b1b5e11-0000-4000-8000-000000000535")  # containers' claim ids: from where they were claimed
-# A workflow task's CPU (§5.3), in structural units: a node or edge code decoded is one; the other parts are weighted by
+OPEN_SCOPES_CAP = 100  # open iteration scopes per execution, besides the progress path's reservation
+LIVE_BUDGET = 1_048_576  # the live state an execution may hold when it continues as new before it must
+# What a loop may collect, its values and its failures together, as JSON: held whole in the workflow until the loop
+# ends, then sent once to be claimed, so it stays under a continued run's input (1.5 MiB, with 512 KiB left for the
+# rest of the state) and under one payload (1.75 MiB)
+LOOP_OUTPUT_MAX = 1_048_576
+LOOP_OUTPUT_TOO_LARGE = "loop_output_too_large"
+OUTPUT_MESSAGE = "This loop collected more than it may hold (over 1 MiB of collected values and failures)."
+CLAIMS = uuid.UUID("2b1b5e11-0000-4000-8000-000000000535")  # loops' output claim ids: from where they were claimed
+# A workflow task's CPU, in structural units: a node or edge code decoded is one; the other parts are weighted by
 # their measured cost against it, so a task's share of units is a share of time, counted deterministically.
 STRUCTURE_STEP = 2_000  # a snapshot or a restore yields its work after about this many units
 REBUILD_WEIGHT = 6  # a queued step rebuilt from the node states (a scan and a sort)
@@ -135,7 +131,6 @@ def _then_wake[**P, T](fn: Callable[P, T]) -> Callable[P, T]:
         out = fn(*args, **kwargs)
         self: Scheduler = args[0]  # type: ignore[assignment]
         self._settle_wakes()
-        self._enforce_budget()  # whatever changed, the live state goes back under its budget (§5.3)
         return out
 
     return wrapper
@@ -146,37 +141,6 @@ def size(value: Any) -> int:
     return len(json.dumps(value, separators=(",", ":")))
 
 
-def segment_id(base: str, first: int) -> str:
-    """A collection's segment claim: named by its loop (`base`, the parent's for a batch child) and its first index."""
-    return str(uuid.uuid5(CLAIMS, f"{base}/{first}"))
-
-
-async def assembled(spec: dict[str, Any], fetch: Callable[[str], Awaitable[Any]]) -> list[Any]:
-    """A collection as one list (§5.3), from its segments (and the index segments that list them), and its tail: the
-    values by position, null where nothing was collected; or, for failures, the entries in index order. `fetch` reads
-    a claim as it's stored."""
-    values: dict[int, Any] = {}
-
-    async def walk(entries: list[Any]) -> None:
-        for e in entries:
-            index = ClaimRef.of(e)
-            if index is not None:
-                stored = await fetch(index.id)
-                await walk(stored["segs"])
-                if stored.get("prev") is not None:
-                    await walk([stored["prev"]])
-                continue
-            for i, v in await fetch(segment_id(spec["base"], int(e[0]))):
-                values[int(i)] = v
-
-    await walk(list(spec["segs"]))
-    for i, v in spec["tail"]:
-        values[int(i)] = v
-    if spec["entries"]:
-        return [{"index": i, **values[i]} for i in sorted(values)]
-    return [values.get(int(spec["offset"]) + p) for p in range(int(spec["n"]))]
-
-
 def run_steps[T](steps: Generator[int, None, T]) -> T:
     """Stepwise work, run to its end at once."""
     while True:
@@ -185,11 +149,6 @@ def run_steps[T](steps: Generator[int, None, T]) -> T:
         except StopIteration as done:
             value: T = done.value
             return value
-
-
-def claimed_codes(program: Program, region: uuid.UUID | None, keys: set[str]) -> str:
-    """One character per step of `region`, in region order: "c" where its result is in the scope's claim."""
-    return "".join("c" if program.steps[m].key in keys else "." for m in program.regions[region].members)
 
 
 def iteration_key(scope: ScopeKey) -> str:
@@ -221,7 +180,7 @@ class Failure:
 
 @dataclass(frozen=True)
 class ItemsRef:
-    """A loop's items in a claimed list (§5.3: pending work is cursors): `n` of them, from position `first` of the
+    """A loop's items in a claimed list (pending work is cursors): `n` of them, from position `first` of the
     list `handle` addresses. Item p is the handle extended by `first + p`: no list of handles is ever built."""
 
     handle: dict[str, Any]
@@ -256,166 +215,50 @@ def sliced(items: "list[Any] | ItemsRef", start: int, stop: int) -> "list[Any] |
 
 
 @dataclass
-class Box:
-    """A container's claims (§5.3): the part being claimed (`sealing`: it still counts, and is still read inline,
-    until its claim is written), and the newest claim's handle (`head`), which reaches every part claimed so far.
-    `claims`: how many were made, which numbers the next."""
-
-    sealing: Any = None
-    head: dict[str, Any] | None = None
-    claims: int = 0
-    sealing_size: int = field(default=0, compare=False)  # the part's size, measured once
-
-    def seal(self, part: Any) -> None:
-        self.sealing, self.sealing_size = part, size(part)
-
-    def bytes(self) -> int:
-        return self.sealing_size + (size(self.head) if self.head is not None else 0)
-
-    def to_json(self) -> list[Any]:
-        return [self.sealing, self.head, self.claims]
-
-    @classmethod
-    def from_json(cls, raw: list[Any] | None) -> "Box":
-        if not raw:
-            return cls()
-        box = cls(None, raw[1], int(raw[2]))
-        if raw[0] is not None:
-            box.seal(raw[0])
-        return box
-
-
-@dataclass
-class Undo:
-    """What one root `set_variables` write replaced, kept while a queued loop step captured a version before it:
-    `vals` ({name: [old]}, or [] when there was none), or `head` once claimed. `step` names the write by its
-    topological index: its assignment names are static, so a claimed record is read by name."""
-
-    step: int
-    vals: dict[str, list[Any]] | None
-    head: dict[str, Any] | None = None
-    sealing: bool = False
-
-    def bytes(self) -> int:
-        return size(self.vals) if self.vals is not None else size(self.head)
-
-
-@dataclass
 class Collection:
-    """A loop's collected values or its failures, by absolute index (§5.3): segment claims (`segs`: [first, count]
-    each, or an index claim's handle) and an inline `tail`. A position with nothing reads as null. `sealing`: tails
-    on their way to a segment (still counted, still read inline); `ibox`: the segment list's own claims (index
-    segments); `assembled`: the handle of the whole list, once it's written at the loop's end."""
+    """A loop's collected values or its failures, by absolute index. A position with nothing reads as null."""
 
-    base: str
     n: int
     offset: int
     entries: bool = False  # failures: read as entries in index order
-    segs: list[Any] = field(default_factory=list)
-    tail: dict[int, Any] = field(default_factory=dict)
-    sealing: dict[int, list[list[Any]]] = field(default_factory=dict)
-    ibox: Box = field(default_factory=lambda: Box())
-    assembling: bool = False
-    assembled: dict[str, Any] | None = None
-    tail_bytes: int = 0
-    sealing_bytes: int = 0
+    values: dict[int, Any] = field(default_factory=dict)
+    bytes: int = 0
 
     @staticmethod
     def entry_bytes(index: int, value: Any) -> int:
         return size([index, value]) + 1
 
-    def live_bytes(self) -> int:
-        handle = size(self.assembled) if self.assembled is not None else 0
-        return self.tail_bytes + self.sealing_bytes + size(self.segs) + self.ibox.bytes() + handle
-
-    @property
-    def spilled(self) -> bool:
-        return bool(self.segs or self.sealing or self.ibox.head is not None or self.ibox.sealing is not None)
-
-    @property
-    def busy(self) -> bool:
-        return bool(self.sealing) or self.ibox.sealing is not None or self.assembling
-
     def put(self, index: int, value: Any) -> int:
         added = self.entry_bytes(index, value) - (
-            self.entry_bytes(index, self.tail[index]) if index in self.tail else 0
+            self.entry_bytes(index, self.values[index]) if index in self.values else 0
         )
-        self.tail[index] = value
-        self.tail_bytes += added
+        self.values[index] = value
+        self.bytes += added
         return added
 
-    def seal(self) -> tuple[int, list[list[Any]]] | None:
-        if not self.tail:
-            return None
-        pairs = [[i, self.tail[i]] for i in sorted(self.tail)]
-        self.tail = {}
-        self.sealing[pairs[0][0]] = pairs
-        self.sealing_bytes += self.tail_bytes
-        self.tail_bytes = 0
-        return pairs[0][0], pairs
-
-    def sealed(self, first: int) -> None:
-        pairs = self.sealing.pop(first)
-        self.sealing_bytes -= sum(self.entry_bytes(i, v) for i, v in pairs)
-        self.segs.append([first, len(pairs)])
-
-    def merge(self, other: dict[str, Any]) -> None:
-        """A batch child's collection: its segments, its index's head as one entry, and its tail."""
-        self.segs.extend(other["segs"])
-        head = Box.from_json(other.get("index")).head
-        if head is not None:
-            self.segs.append(head)
-        for i, v in other["tail"]:
-            self.put(int(i), v)
-
     def output(self) -> list[Any]:
-        """Nothing spilled: the values by position, or the failures' entries in index order."""
+        """The values by position, or the failures' entries in index order."""
         if self.entries:
-            return [{"index": i, **self.tail[i]} for i in sorted(self.tail)]
-        return [self.tail.get(self.offset + p) for p in range(self.n)]
+            return [{"index": i, **self.values[i]} for i in sorted(self.values)]
+        return [self.values.get(self.offset + p) for p in range(self.n)]
 
-    def spec(self) -> dict[str, Any]:
-        """What `assembled` reads."""
-        segs = self.segs + ([self.ibox.head] if self.ibox.head is not None else [])
-        tail = [[i, self.tail[i]] for i in sorted(self.tail)]
-        return {
-            "base": self.base,
-            "segs": segs,
-            "tail": tail,
-            "n": self.n,
-            "offset": self.offset,
-            "entries": self.entries,
-        }
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "base": self.base, "n": self.n, "offset": self.offset, "entries": self.entries, "segs": self.segs,
-            "tail": [[i, self.tail[i]] for i in sorted(self.tail)],
-            "sealing": [[f, pairs] for f, pairs in sorted(self.sealing.items())], "index": self.ibox.to_json(),
-            "assembling": self.assembling, "assembled": self.assembled,
-        }  # fmt: skip
+    def to_json(self) -> list[Any]:
+        return [self.n, self.offset, int(self.entries), [[i, self.values[i]] for i in sorted(self.values)]]
 
     @classmethod
-    def from_json(cls, raw: dict[str, Any]) -> "Collection":
-        tail = {int(i): v for i, v in raw["tail"]}
-        sealing = {int(f): pairs for f, pairs in raw["sealing"]}
-        return cls(
-            str(raw["base"]), int(raw["n"]), int(raw["offset"]), bool(raw["entries"]), list(raw["segs"]), tail,
-            sealing, Box.from_json(raw["index"]), bool(raw["assembling"]), raw["assembled"],
-            sum(cls.entry_bytes(i, v) for i, v in tail.items()),
-            sum(cls.entry_bytes(int(i), v) for pairs in sealing.values() for i, v in pairs),
-        )  # fmt: skip
+    def from_json(cls, raw: list[Any]) -> "Collection":
+        values = {int(i): v for i, v in raw[3]}
+        weight = sum(cls.entry_bytes(i, v) for i, v in values.items())
+        return cls(int(raw[0]), int(raw[1]), bool(raw[2]), values, weight)
 
 
 @dataclass(frozen=True)
-class Spill:
-    """A container's part on its way to a claim, for `claims.spill`: `entry` is what the activity writes."""
+class Output:
+    """A loop that ended with a list past the inline limit: `claims` ({"id", "value"} each) are written before it
+    succeeds, and their handles are its output."""
 
-    owner: Instance  # the scope's (step NIL), or a loop step's
-    which: str  # r, t: a scope's results, its item; v: the variables; u: an undo record; i: a loop's item list;
-    # c, f: a collection's segment (collected values, failures); xc, xf: its index segment; ac, af: its whole list
-    first: int  # the claim's number in its container
-    entry: dict[str, Any]
+    loop: Instance
+    claims: list[dict[str, Any]]
 
 
 @dataclass
@@ -429,11 +272,8 @@ class Scope:
     index: int | None = None
     failure: Failure | None = None  # the unhandled failure that ended this scope
     frozen: bool = False  # an enclosing scope a batch child reads, and never runs
-    seq: int = 0  # its opening order: the oldest open iterations make the progress path (§5.3)
+    seq: int = 0  # its opening order: the oldest open iterations make the progress path
     reserved: bool = False  # opened from its level's reserved scope
-    rbox: Box = field(default_factory=Box)  # its results' claims (§5.3)
-    item_sealing: bool = False  # its item is being claimed
-    claimed: str = ""  # a frozen scope: which results are in its claim (`claimed_codes`)
 
     @property
     def settled(self) -> bool:
@@ -454,11 +294,11 @@ class LoopRun:
     next: int = 0  # the next item to open, as a position in `items`
     open: list[int] = field(default_factory=list)  # open iterations, by absolute index
     collecting: set[int] = field(default_factory=set)  # settled iterations whose `collect` is being evaluated
-    coll: Collection = field(default_factory=lambda: Collection("", 0, 0))  # what it collected (§5.3)
-    fails: Collection = field(default_factory=lambda: Collection("", 0, 0, entries=True))  # its failed iterations
+    coll: Collection = field(default_factory=lambda: Collection(0, 0))  # what it collected
+    fails: Collection = field(default_factory=lambda: Collection(0, 0, entries=True))  # its failed iterations
     running_batch: int | None = None  # the start of the batch a child is running
     waiting: bool = False  # the next iteration waits for budget
-    items_sealing: bool = False  # its inline list is being claimed: it waits for the claim, then reads by handle
+    closing: bool = False  # every item is done: its output's claims are being written, then it succeeds
 
 
 @dataclass(frozen=True)
@@ -487,8 +327,6 @@ class BatchOutcome:
     collected: list[Any]
     failures: list[dict[str, Any]]
     stopped: Failure | None = None
-    collection: dict[str, Any] | None = None  # spilled (§5.3): its collection, whose segments its parent's loop names
-    failure_collection: dict[str, Any] | None = None  # and its failures, the same way
 
 
 @dataclass(frozen=True)
@@ -499,8 +337,6 @@ class OuterScope:
     results: dict[str, dict[str, Any]]
     item: Any = None
     index: int | None = None
-    chain: dict[str, Any] | None = None  # the handle to its claimed results, if any were claimed (§5.3)
-    claimed: str = ""  # which results are in that claim (`claimed_codes`)
 
 
 @dataclass(frozen=True)
@@ -523,9 +359,11 @@ class RunEnd:
 
 
 class Scheduler:
-    def __init__(self, program: Program, *, budget: Budget | None = None, prefix: str = "") -> None:
+    def __init__(
+        self, program: Program, *, budget: Budget | None = None, prefix: str = "", cap: int = OPEN_SCOPES_CAP
+    ) -> None:
         self.program = program
-        self.prefix = prefix  # the execution's workflow id: what its containers' claim ids derive from
+        self.prefix = prefix  # the execution's workflow id: what its loops' output claim ids derive from
         self.budget = budget if budget is not None else Budget(ITERATION_CAP, root=True)
         self.scopes: dict[ScopeKey, Scope] = {}
         self.loops: dict[Instance, LoopRun] = {}
@@ -536,9 +374,10 @@ class Scheduler:
         self._ready: list[Instance] = []
         self._collects: list[Collect] = []
         self._batches: list[Batch] = []
+        self._outputs: list[Output] = []
         self._cancels: list[Instance] = []
         self._settled: list[tuple[Instance, dict[str, Any]]] = []
-        self._ends: list[tuple[Instance, str]] = []  # instances that ended without settling, and how (B4b)
+        self._ends: list[tuple[Instance, str]] = []  # instances that ended without settling, and how
         self._budget_waits: dict[str, Instance] = {}  # a need's key -> the loop waiting for it
         self._topo_of_key = {s.key: s.topo for s in program.steps.values()}
         self._members: dict[uuid.UUID | None, tuple[uuid.UUID, ...]] = {
@@ -550,10 +389,11 @@ class Scheduler:
         self._handed: set[Instance] = set()
         self._collects_out: set[tuple[Instance, int]] = set()
         self._batches_out: set[tuple[Instance, int]] = set()
-        # the open-iteration cap (§5.3), pinned in the version, and the reservation: one scope per nesting level
-        self.cap = OPEN_SCOPES_CAP if program.open_scopes_cap is None else program.open_scopes_cap
-        if self.cap < 1:  # never the default instead: a version no cap fits was never published (§5.3)
-            raise ValueError(f"an open-iteration cap of {self.cap}: the version's bound was never established")
+        self._outputs_out: set[Instance] = set()
+        # the open-iteration cap, and the reservation: one scope per nesting level
+        if cap < 1:
+            raise ValueError(f"an open-iteration cap of {cap}")
+        self.cap = cap
         self.reserve = program.depth
         self._seq = 0
         self._n_open = 0  # open iteration scopes, frozen ones aside
@@ -572,14 +412,8 @@ class Scheduler:
         }
         self._vars: dict[str, Any] = {}
         self.vars_version = 0
-        self.undo: dict[int, Undo] = {}  # write k (version k -> k + 1): what it replaced
-        self.vbox = Box()  # the variables' claims
-        self._var_names = sorted(
-            set(program.graph.settings.vars_schema.get("properties", {}))
-            | {n for st in program.steps.values() if st.ref == SET_VARIABLES for n in st.config.get("assignments", {})}
-        )  # every name a variable can have: the schema's, and what the version's writes assign
-        self._spills: list[Spill] = []
-        self._spills_out: set[tuple[Instance, str, int]] = set()
+        # write k (version k -> k + 1): what it replaced, {name: [old]}, or [] when there was none
+        self.undo: dict[int, dict[str, list[Any]]] = {}
         self.taken_last = 0  # how many ready steps the last take took
         self._captures: dict[Instance, int] = {}  # a queued loop step -> the version it became ready under
         self._released: dict[Instance, int] = {}  # handed out, its unit not yet started
@@ -615,34 +449,29 @@ class Scheduler:
         offset: int,
         concurrency: int,
         stop_on_error: bool,
-        base: str = "",
     ) -> None:
         """A batch child: rebuild the loop's enclosing scopes read-only, outermost first, and run items `offset` ..
-        `offset + len(items)` of it. The loop's own scope is the last one. `base`: the parent loop's collection base,
-        which names the segments this child writes."""
+        `offset + len(items)` of it. The loop's own scope is the last one."""
         chain = self.program.chain(self.program.steps[loop_step].region)  # innermost first
         for depth, o in enumerate(outer):
             region = chain[len(outer) - 1 - depth]
-            frozen = Scope(o.key, region, {}, {}, dict(o.results), o.item, o.index, frozen=True, claimed=o.claimed)
-            frozen.rbox.head = o.chain
+            frozen = Scope(o.key, region, {}, {}, dict(o.results), o.item, o.index, frozen=True)
             self.scopes[o.key] = frozen
             self._live += self._scope_bytes(frozen)
         loop_inst = Instance(outer[-1].key, loop_step)
         self.batch_loop = loop_inst
         items = items if isinstance(items, ItemsRef) else list(items)
-        base = base or self.collect_base(loop_inst)
-        coll, fails = Collection(base + "/c", count(items), offset), Collection(base + "/f", count(items), offset, True)
+        coll, fails = Collection(count(items), offset), Collection(count(items), offset, True)
         loop = LoopRun(loop_inst, items, concurrency, stop_on_error, offset=offset, coll=coll, fails=fails)
         self.loops[loop_inst] = loop
         self._live += self._loop_bytes(loop)
         self._advance(loop)
-        self._enforce_budget()
 
     def take_ready(self, limit: int | None = None) -> list[Instance]:
         """Ready steps, in (scope, topological) order. They are running from now on. A loop step inside an iteration
-        is handed out only when its loop can open an iteration at once; until then it stays queued (§5.3). With
-        `limit`, at most that many of the queue are taken, in queue order, so a replay takes the same: the rest wait
-        for the next take, in the next workflow task (§5.3, a task's CPU)."""
+        is handed out only when its loop can open an iteration at once; until then it stays queued. With `limit`, at
+        most that many of the queue are taken, in queue order, so a replay takes the same: the rest wait for the next
+        take, in the next workflow task (a task's CPU)."""
         ready = []
         taking = self._ready if limit is None else self._ready[:limit]
         for inst in taking:
@@ -686,68 +515,37 @@ class Scheduler:
         return out
 
     def take_ends(self) -> list[tuple[Instance, str]]:
-        """Instances that ended without settling since the last call (B4b): SKIPPED, UNSTARTED or STOPPED, in the
+        """Instances that ended without settling since the last call: SKIPPED, UNSTARTED or STOPPED, in the
         order they ended."""
         out, self._ends = self._ends, []
         return out
 
-    def take_spills(self) -> list[Spill]:
-        """Containers' parts to claim, as units: they only shrink the state, so a drain still starts them."""
-        out, self._spills = self._spills, []
-        self._spills_out.update((sp.owner, sp.which, sp.first) for sp in out)
+    def take_outputs(self) -> list[Output]:
+        """Loops that ended with a list past the inline limit: its claims are written, then `output_claimed`."""
+        out, self._outputs = self._outputs, []
+        self._outputs_out.update(o.loop for o in out)
         return out
 
     @_then_wake
-    def spilled(self, owner: Instance, which: str, first: int) -> None:
-        """A container's part is in its claim now: its handle replaces it."""
-        self._spills_out.discard((owner, which, first))
-        handle = ClaimRef(self._claim_id(owner, which, first)).to_json()
-        if which in ("r", "t"):
-            sc = self.scopes.get(owner.scope)
-            if sc is None:
-                return
-            if which == "r" and sc.rbox.sealing is not None and sc.rbox.claims == first:
-                before = sc.rbox.bytes()
-                sc.rbox = Box(None, handle, first + 1)
-                self._live += sc.rbox.bytes() - before
-            elif which == "t" and sc.item_sealing:
-                self._live += size(handle) - size(sc.item)
-                sc.item, sc.item_sealing = handle, False
-        elif which in ("c", "f", "xc", "xf", "ac", "af"):
-            loop = self.loops.get(owner)
-            if loop is None:
-                return
-            coll = loop.coll if which[-1] == "c" else loop.fails
-            before = coll.live_bytes()
-            if len(which) == 1 and first in coll.sealing:
-                coll.sealed(first)
-            elif which[0] == "x" and coll.ibox.sealing is not None and coll.ibox.claims == first:
-                coll.ibox = Box(None, handle, first + 1)
-            elif which[0] == "a" and coll.assembling:
-                coll.assembling, coll.assembled = False, handle
-            self._live += coll.live_bytes() - before
-            self._advance(loop)
-        elif which == "i":
-            loop = self.loops.get(owner)
-            if loop is None or not loop.items_sealing or not isinstance(loop.items, list):
-                return
-            listed = ItemsRef(handle, len(loop.items))
-            self._live += size(listed.to_json()) - size(loop.items)
-            loop.items, loop.items_sealing = listed, False
-            self._advance(loop)
-        elif which == "v" and self.vbox.sealing is not None and self.vbox.claims == first:
-            before = self.vbox.bytes()
-            self.vbox = Box(None, handle, first + 1)
-            self._live += self.vbox.bytes() - before
-        elif which == "u" and first in self.undo and self.undo[first].sealing:
-            rec = self.undo[first]
-            before = rec.bytes()
-            rec.vals, rec.head, rec.sealing = None, handle, False
-            self._live += rec.bytes() - before
-            self._gc_versions()
+    def output_claimed(self, loop_inst: Instance) -> None:
+        """A loop's output is in its claims now: it succeeds, with their handles."""
+        self._outputs_out.discard(loop_inst)
+        loop = self.loops.get(loop_inst)
+        if loop is None or not loop.closing:
+            return
+        self._complete(loop, claimed=True)
+
+    @_then_wake
+    def output_failed(self, loop_inst: Instance, failure: Failure) -> None:
+        """A loop's output couldn't be claimed: the loop step fails, and its own `on_error` applies."""
+        self._outputs_out.discard(loop_inst)
+        loop = self.loops.get(loop_inst)
+        if loop is None or not loop.closing:
+            return
+        self._abort(loop, failure)
 
     def give_back(
-        self, steps: list[Instance], collects: list[Collect], batches: list[Batch], spills: list[Spill] | None = None
+        self, steps: list[Instance], collects: list[Collect], batches: list[Batch], outputs: list[Output] | None = None
     ) -> None:
         """Work handed over but never started (drain mode, the in-flight cap): it waits in the queues again, first,
         for the continued run."""
@@ -761,8 +559,8 @@ class Scheduler:
                 self._captures[inst] = self._released.pop(inst)
         self._collects_out -= {(c.loop, c.index) for c in collects}
         self._batches_out -= {(b.loop, b.start) for b in batches}
-        self._spills = list(spills or []) + self._spills
-        self._spills_out -= {(sp.owner, sp.which, sp.first) for sp in spills or []}
+        self._outputs = list(outputs or []) + self._outputs
+        self._outputs_out -= {o.loop for o in outputs or []}
 
     @_then_wake
     def succeed(self, inst: Instance, output: Any, ports: tuple[str, ...] | None = None) -> None:
@@ -818,12 +616,11 @@ class Scheduler:
         if scope is None:
             return
         items = items if isinstance(items, ItemsRef) else list(items)
-        base = self.collect_base(inst)
-        coll, fails = Collection(base + "/c", count(items), 0), Collection(base + "/f", count(items), 0, True)
+        coll, fails = Collection(count(items), 0), Collection(count(items), 0, True)
         loop = LoopRun(inst, items, concurrency, stop_on_error, batch=batch, coll=coll, fails=fails)
         self.loops[inst] = loop
         self._live += self._loop_bytes(loop)
-        if batch and self._iter_loop(inst):  # it opens no scope: it holds its slot until it ends (§5.3)
+        if batch and self._iter_loop(inst):  # it opens no scope: it holds its slot until it ends
             self._held[inst] = self._starting.pop(inst, False)
         self._advance(loop)
 
@@ -837,7 +634,8 @@ class Scheduler:
         loop.collecting.discard(index)
         self._live += loop.coll.put(index, value)
         self._prune(self._iteration_scope(loop, index))
-        self._maybe_seal(loop)
+        if not self._within_output(loop):
+            return
         self._advance(loop)
 
     @_then_wake
@@ -858,27 +656,21 @@ class Scheduler:
         if loop is None or loop.running_batch != start:
             return
         loop.running_batch = None
-        for coll, merged in ((loop.coll, outcome.collection), (loop.fails, outcome.failure_collection)):
-            if merged is not None:
-                before = coll.live_bytes()
-                coll.merge(merged)
-                self._live += coll.live_bytes() - before
-        if outcome.collection is None:
-            for n, value in enumerate(outcome.collected):
-                if value is not None:
-                    self._live += loop.coll.put(start + n, value)
-        if outcome.failure_collection is None:
-            for f in outcome.failures:
-                self._live += loop.fails.put(int(f["index"]), {"code": f["code"], "message": f["message"]})
-        self._maybe_seal(loop)
+        for n, value in enumerate(outcome.collected):
+            if value is not None:
+                self._live += loop.coll.put(start + n, value)
+        for f in outcome.failures:
+            self._live += loop.fails.put(int(f["index"]), {"code": f["code"], "message": f["message"]})
         if outcome.stopped is not None:
             self._abort(loop, outcome.stopped)
+            return
+        if not self._within_output(loop):
             return
         self._advance(loop)
 
     def cut_batch(self, loop_inst: Instance, start: int, end: int) -> None:
         """The running batch that starts at `start` ends at `end` instead: the items after it didn't fit in one payload
-        with it (engine 2b spec §5.2). They go in the loop's next batch."""
+        with it. They go in the loop's next batch."""
         loop = self.loops.get(loop_inst)
         if loop is not None and loop.running_batch == start and start < end < loop.next:
             loop.next = end
@@ -933,7 +725,7 @@ class Scheduler:
         self._released.clear()
         self._vrefs.clear()
         self._gc_versions()
-        self._spills = []
+        self._outputs = []
         self._batches = []
         self.budget.drop_local()  # a loop waiting for its next iteration opens none now
         self._budget_waits.clear()
@@ -976,10 +768,8 @@ class Scheduler:
     # --- internals -------------------------------------------------------------------------------------------------
 
     def order(self, inst: Instance) -> tuple[Any, ...]:
-        """The ready queue's order: scope (by its loops' topological index, then item index), then the step's (a
-        scope's own containers first)."""
-        step = self.program.steps.get(inst.step)
-        return (tuple((self._topo_of_key[loop], i) for loop, i in inst.scope), step.topo if step else -1)
+        """The ready queue's order: scope (by its loops' topological index, then item index), then the step's."""
+        return (tuple((self._topo_of_key[loop], i) for loop, i in inst.scope), self.program.steps[inst.step].topo)
 
     def _running(self, inst: Instance) -> tuple[Scope | None, Step]:
         """The instance's scope, or None when its result no longer counts (the scope failed, the run ended)."""
@@ -1059,7 +849,7 @@ class Scheduler:
             scope.nodes[node_id] = NodeState.RUNNING  # queued; take_ready() hands it over
             inst = Instance(scope.key, node_id)
             self._ready.append(inst)
-            if self.batch_loop is None and self._iter_loop(inst):  # its variables, as of now (§5.3)
+            if self.batch_loop is None and self._iter_loop(inst):  # its variables, as of now
                 self._captures[inst] = self.vars_version
                 self._vrefs[self.vars_version] = self._vrefs.get(self.vars_version, 0) + 1
             return None
@@ -1110,6 +900,7 @@ class Scheduler:
             del self._budget_waits[key]
             self.budget.waiting = [n for n in self.budget.waiting if not (n.requester == LOCAL and n.key == key)]
         self._batches = [b for b in self._batches if b.loop != loop.instance]
+        self._outputs = [o for o in self._outputs if o.loop != loop.instance]
 
     def _after_settle(self, scope: Scope) -> None:
         if scope.frozen:
@@ -1142,13 +933,15 @@ class Scheduler:
             self._abort(loop, failure)
             return
         self._live += loop.fails.put(index, {"code": failure.code, "message": failure.message})
-        self._maybe_seal(loop)
+        if not self._within_output(loop):
+            return
         self._advance(loop)
 
     def _abort(self, loop: LoopRun, failure: Failure) -> None:
-        """The loop ends early (an iteration failed under `stop`, or the run reached its iteration cap): its open
-        iterations end first, running steps cancelled and queued ones dropped, and then the loop step fails, so its
-        own `on_error` applies. Nothing the loop opened outlives it. In a batch child, its slice stops instead."""
+        """The loop ends early (an iteration failed under `stop`, the run reached its iteration cap, or the loop
+        collected past its cap): its open iterations end first, running steps cancelled and queued ones dropped, and
+        then the loop step fails, so its own `on_error` applies. Nothing the loop opened outlives it. In a batch
+        child, its slice stops instead."""
         self._drop_loop(loop)
         for other in loop.open:
             key = self._iteration_scope(loop, other)
@@ -1162,12 +955,9 @@ class Scheduler:
             self.fail(loop.instance, failure)
 
     def _batch_over(self, loop: LoopRun, stopped: Failure | None) -> None:
-        """A batch child's slice is done: what it collected, plain while nothing spilled, else its collections."""
+        """A batch child's slice is done: what it collected."""
         if self.ended is None:
-            if loop.coll.spilled or loop.fails.spilled:
-                self.outcome = BatchOutcome([], [], stopped, loop.coll.to_json(), loop.fails.to_json())
-            else:
-                self.outcome = BatchOutcome(loop.coll.output(), loop.fails.output(), stopped)
+            self.outcome = BatchOutcome(loop.coll.output(), loop.fails.output(), stopped)
             self.ended = RunEnd("succeeded")
 
     def _open_next(self, loop: LoopRun, *, reserved: bool = False) -> None:
@@ -1180,8 +970,8 @@ class Scheduler:
 
     def _advance(self, loop: LoopRun) -> None:
         """Open iterations up to the concurrency (or hand out the next batch), or complete the loop when every item
-        is done. A loop whose inline list is on its way to a claim waits for it."""
-        if loop.items_sealing:
+        is done. A loop whose output is being claimed waits for it."""
+        if loop.closing:
             return
         n = count(loop.items)
         if loop.batch:
@@ -1209,32 +999,47 @@ class Scheduler:
                     return
         if loop.open or loop.next < n or loop.running_batch is not None or loop.waiting:
             return
-        colls = self._colls(loop)
-        for which, coll in colls:  # past 64 KiB, or spilled already, what's left goes to a segment too (§5.1)
-            if not coll.sealing and coll.tail_bytes > INLINE_FLOOR:
-                if coll.spilled or coll.tail_bytes > inline_limit() or self._live > LIVE_BUDGET:
-                    self._seal(loop, which, coll)
-        if any(coll.busy for _, coll in colls):
-            return  # it ends once its claims have landed
         if loop.instance == self.batch_loop:
             self._drop_loop(loop)
             self._batch_over(loop, None)
             return
-        for which, coll in colls:  # one claim of the whole list, so its handle addresses each item by position
-            if coll.spilled and coll.assembled is None:
-                coll.assembling = True
-                entry = {"id": self._claim_id(loop.instance, "a" + which, 0), "assemble": coll.spec()}
-                self._spills.append(Spill(loop.instance, "a" + which, 0, entry))
-        if any(coll.busy for _, coll in colls):
+        claims = [
+            {"id": self._claim_id(loop.instance, which), "value": coll.output()}
+            for which, coll in (("items", loop.coll), ("failures", loop.fails))
+            if coll.bytes > inline_limit()
+        ]
+        if claims:  # one claim of a whole list, so its handle addresses each item by position
+            loop.closing = True
+            self._outputs.append(Output(loop.instance, claims))
             return
+        self._complete(loop, claimed=False)
+
+    def _complete(self, loop: LoopRun, *, claimed: bool) -> None:
+        """The loop step succeeds with what it collected: each list inline, or its claim's handle."""
         self._drop_loop(loop)
-        items = loop.coll.assembled if loop.coll.assembled is not None else loop.coll.output()
-        failures = loop.fails.assembled if loop.fails.assembled is not None else loop.fails.output()
+        out: dict[str, Any] = {}
+        for which, coll in (("items", loop.coll), ("failures", loop.fails)):
+            if claimed and coll.bytes > inline_limit():
+                out[which] = ClaimRef(self._claim_id(loop.instance, which)).to_json()
+            else:
+                out[which] = coll.output()
         scope = self.scopes.get(loop.instance.scope)
         if scope is not None and scope.failure is None and self.ended is None:
-            self.succeed(loop.instance, {"items": items, "failures": failures, "count": n}, (DONE,))
+            self.succeed(loop.instance, {**out, "count": count(loop.items)}, (DONE,))
 
-    # --- the live state (engine 2b spec §5.3, component 5) -----------------------------------------------------------
+    def _within_output(self, loop: LoopRun) -> bool:
+        """Whether what the loop holds is within LOOP_OUTPUT_MAX; past it, the loop ends here, failed."""
+        if loop.coll.bytes + loop.fails.bytes <= LOOP_OUTPUT_MAX:
+            return True
+        self._abort(loop, Failure(LOOP_OUTPUT_TOO_LARGE, OUTPUT_MESSAGE))
+        return False
+
+    def _claim_id(self, loop: Instance, which: str) -> str:
+        """A loop's output claim id, from where it was claimed: a retry, a replay or a restore derives the same."""
+        topo = self.program.steps[loop.step].topo
+        return str(uuid.uuid5(CLAIMS, f"{self.prefix}/{which}/{iteration_key(loop.scope)}/{topo}"))
+
+    # --- the live state -----------------------------------------------------------------------------------------------
 
     @property
     def live(self) -> int:
@@ -1243,206 +1048,21 @@ class Scheduler:
 
     def recount(self) -> int:
         """The same sum, counted from scratch: what a restore starts from, and what `live` must equal."""
-        total = size(self._vars) + self.vbox.bytes() + sum(u.bytes() for u in self.undo.values())
+        total = size(self._vars) + sum(size(u) for u in self.undo.values())
         total += sum(self._scope_bytes(sc) for sc in self.scopes.values())
         return total + sum(self._loop_bytes(loop) for loop in self.loops.values())
 
     @staticmethod
     def _scope_bytes(sc: Scope) -> int:
         item = size(sc.item) if sc.item is not None else 0
-        return sum(size(r) for r in sc.results.values()) + item + sc.rbox.bytes()
+        return sum(size(r) for r in sc.results.values()) + item
 
     @staticmethod
     def _loop_bytes(loop: LoopRun) -> int:
         items = size(loop.items.to_json()) if isinstance(loop.items, ItemsRef) else size(loop.items)
-        return items + loop.coll.live_bytes() + loop.fails.live_bytes()
+        return items + loop.coll.bytes + loop.fails.bytes
 
-    @staticmethod
-    def _colls(loop: LoopRun) -> list[tuple[str, Collection]]:
-        return [("c", loop.coll), ("f", loop.fails)]
-
-    def collect_base(self, loop: Instance) -> str:
-        """What a loop's collections' segments are named by, a UUID (its size is fixed in the snapshot): a batch
-        child is given its parent's."""
-        return str(
-            uuid.uuid5(CLAIMS, f"{self.prefix}/{iteration_key(loop.scope)}/{self.program.steps[loop.step].topo}")
-        )
-
-    def _seal(self, loop: LoopRun, which: str, coll: Collection) -> None:
-        """A collection's tail goes to a segment claim."""
-        sealed = coll.seal()
-        if sealed is not None:
-            first, pairs = sealed
-            entry = {"id": segment_id(coll.base, first), "value": pairs, "kind": "segment"}
-            self._spills.append(Spill(loop.instance, which, first, entry))
-
-    def _maybe_seal(self, loop: LoopRun) -> None:
-        """A tail past SEGMENT_BYTES goes to a segment, whatever the budget."""
-        for which, coll in self._colls(loop):
-            if coll.tail_bytes >= SEGMENT_BYTES:
-                self._seal(loop, which, coll)
-
-    def _enforce_budget(self) -> None:
-        """Past LIVE_BUDGET, the largest spillable container goes to a claim, until what's on its way out brings the
-        live state back under: the relief is counted only past the budget, so a change costs nothing below it."""
-        if self.ended is not None:
-            return
-        while self._live > LIVE_BUDGET and self._live - self._relief() > LIVE_BUDGET:
-            candidates = self._containers()
-            if not candidates:
-                break
-            _, _, which, target = min(candidates, key=lambda c: (-c[0], c[1], c[2]))
-            self._spill_container(which, target)
-
-    def _containers(self) -> list[tuple[int, tuple[Any, ...], str, Any]]:
-        """The spillable containers (past HANDLE_MAX), with none of theirs on its way: (bytes, scheduling order, kind,
-        target)."""
-        out: list[tuple[int, tuple[Any, ...], str, Any]] = []
-        for sc in self.scopes.values():
-            order = self.order(Instance(sc.key, NIL))
-            n = sum(size(r) for r in sc.results.values())
-            if n > HANDLE_MAX and sc.rbox.sealing is None:
-                out.append((n, order, "r", sc))
-            if sc.item is not None and not sc.item_sealing and ClaimRef.of(sc.item) is None:
-                n = size(sc.item)
-                if n > HANDLE_MAX:
-                    out.append((n, order, "t", sc))
-        for lp in self.loops.values():
-            order = self.order(lp.instance)
-            if isinstance(lp.items, list) and not lp.items_sealing:
-                n = size(lp.items)
-                if n > HANDLE_MAX:
-                    out.append((n, order, "i", lp))
-            for which, coll in self._colls(lp):
-                if coll.tail_bytes > HANDLE_MAX:
-                    out.append((coll.tail_bytes, order, which, (lp, coll)))
-                n = size(coll.segs)
-                if n > HANDLE_MAX and coll.ibox.sealing is None:
-                    out.append((n, order, "x" + which, (lp, coll)))
-        root = self.order(Instance((), NIL))
-        n = size(self._vars)
-        if n > HANDLE_MAX and self.vbox.sealing is None:
-            out.append((n, root, "v", None))
-        for k, rec in self.undo.items():
-            if rec.vals is not None and not rec.sealing and rec.bytes() > HANDLE_MAX:
-                out.append((rec.bytes(), root, f"u{k:08d}", k))
-        return out
-
-    def _relief(self) -> int:
-        """What the claims on their way will take out of the live state."""
-        out = self.vbox.sealing_size + sum(u.bytes() for u in self.undo.values() if u.sealing)
-        out += sum(size(lp.items) for lp in self.loops.values() if lp.items_sealing)
-        for lp in self.loops.values():
-            out += sum(coll.sealing_bytes + coll.ibox.sealing_size for _, coll in self._colls(lp))
-        for sc in self.scopes.values():
-            out += sc.rbox.sealing_size + (size(sc.item) if sc.item_sealing else 0)
-        return out
-
-    def _claim_id(self, owner: Instance, which: str, first: int) -> str:
-        """A container's claim id, from where it was claimed: a retry, a replay or a restore derives the same."""
-        sc = self.scopes.get(owner.scope)
-        seq = sc.seq if sc is not None and which in ("r", "t") else 0
-        topo = self.program.steps[owner.step].topo if owner.step != NIL else -1
-        return str(uuid.uuid5(CLAIMS, f"{self.prefix}/{which}/{iteration_key(owner.scope)}/{seq}/{topo}/{first}"))
-
-    def _spill_container(self, which: str, target: Any) -> None:
-        root = Instance((), NIL)
-        if which == "r":
-            sc: Scope = target
-            owner, first = Instance(sc.key, NIL), sc.rbox.claims
-            before = self._scope_bytes(sc)
-            sc.rbox.seal(sc.results)
-            if sc.frozen:  # its results are in its claim from now on, as the scope reads them
-                keys = self._keys(sc.region)
-                codes = sc.claimed or "." * len(keys)
-                claimed = {k for k, c in zip(keys, codes, strict=True) if c == "c"} | set(sc.results)
-                sc.claimed = claimed_codes(self.program, sc.region, claimed)
-            sc.results = {}
-            self._live += self._scope_bytes(sc) - before
-            prev = ClaimRef.of(sc.rbox.head)
-            entry = {
-                "id": self._claim_id(owner, "r", first),
-                "value": sc.rbox.sealing,
-                "prev": prev.id if prev else None,
-            }
-            self._spills.append(Spill(owner, "r", first, entry))
-        elif which in ("c", "f"):
-            self._seal(target[0], which, target[1])
-        elif which in ("xc", "xf"):
-            lp, coll = target
-            before = coll.live_bytes()
-            first = coll.ibox.claims
-            coll.ibox.seal(coll.segs)
-            coll.segs = []
-            self._live += coll.live_bytes() - before
-            prev = coll.ibox.head
-            entry = {
-                "id": self._claim_id(lp.instance, which, first),
-                "value": {"segs": coll.ibox.sealing, "prev": prev},
-                "kind": "segment",
-            }
-            self._spills.append(Spill(lp.instance, which, first, entry))
-        elif which == "i":
-            lp = target
-            lp.items_sealing = True
-            entry = {"id": self._claim_id(lp.instance, "i", 0), "value": lp.items}
-            self._spills.append(Spill(lp.instance, "i", 0, entry))
-        elif which == "t":
-            sc = target
-            owner = Instance(sc.key, NIL)
-            sc.item_sealing = True
-            self._spills.append(Spill(owner, "t", 0, {"id": self._claim_id(owner, "t", 0), "value": sc.item}))
-        elif which == "v":
-            first = self.vbox.claims
-            before = size(self._vars) + self.vbox.bytes()
-            self.vbox.seal(self._vars)
-            self._vars = {}
-            self._live += size(self._vars) + self.vbox.bytes() - before
-            prev = ClaimRef.of(self.vbox.head)
-            entry = {
-                "id": self._claim_id(root, "v", first),
-                "value": self.vbox.sealing,
-                "prev": prev.id if prev else None,
-            }
-            self._spills.append(Spill(root, "v", first, entry))
-        else:  # an undo record
-            k = int(target)
-            self.undo[k].sealing = True
-            self._spills.append(Spill(root, "u", k, {"id": self._claim_id(root, "u", k), "value": self.undo[k].vals}))
-
-    def _keys(self, region: uuid.UUID | None) -> list[str]:
-        return [self.program.steps[m].key for m in self._members[region]]
-
-    def result_of(self, sc: Scope, name: str) -> Any:
-        """A step's result as its scope holds it: inline, on its way to a claim (still read inline), or a handle into
-        the scope's claimed results; `{}` when it has none (it didn't settle, or it died)."""
-        found = sc.results.get(name)
-        if found is not None:
-            return found
-        if sc.rbox.sealing is not None and name in sc.rbox.sealing:
-            return sc.rbox.sealing[name]
-        head = ClaimRef.of(sc.rbox.head)
-        if head is not None and name in self.program.by_key:
-            if sc.frozen:
-                keys = self._keys(sc.region)
-                if name in keys and sc.claimed and sc.claimed[keys.index(name)] == "c":
-                    return head.extend(name).to_json()
-            elif sc.nodes.get(self.program.by_key[name]) in (NodeState.DONE, NodeState.FAILED):
-                return head.extend(name).to_json()
-        return {}
-
-    def claimed_in(self, sc: Scope) -> str:
-        """`claimed_codes` for a scope, as a batch child reads it: which of its results are in its claim."""
-        if sc.frozen:
-            return sc.claimed
-        if sc.rbox.head is None:
-            return ""
-        inline = set(sc.results) | set(sc.rbox.sealing or {})
-        done = (NodeState.DONE, NodeState.FAILED)
-        keys = {self.program.steps[m].key for m, st in sc.nodes.items() if st in done} - inline
-        return claimed_codes(self.program, sc.region, keys)
-
-    # --- the open-iteration cap (engine 2b spec §5.3) --------------------------------------------------------------
+    # --- the open-iteration cap --------------------------------------------------------------------------------------
 
     @property
     def open_scopes(self) -> int:
@@ -1490,7 +1110,7 @@ class Scheduler:
         """Queued loop steps that may start now, each taking a slot its loop's first iteration then uses: under the
         cap, in scheduling order; past it, one per level on the progress path, from that level's reserved scope. None
         while the iteration budget waits or asks: queued loop steps share its one request, and never add a need of
-        their own (§5.3). Once it decides, they start: a refused one fails at its first iteration."""
+        their own. Once it decides, they start: a refused one fails at its first iteration."""
         out: list[Instance] = []
         if not self._deferred or self.budget.waiting or self.budget.asking:
             return out
@@ -1563,7 +1183,7 @@ class Scheduler:
         finally:
             self._waking = False
 
-    # --- the variables, their versions and captures (engine 2b spec §5.3) -------------------------------------------
+    # --- the variables, their versions and captures -------------------------------------------------------------------
 
     def init_vars(self, values: dict[str, Any]) -> None:
         """Version 0: the defaults, or a batch's variables (which never change)."""
@@ -1573,26 +1193,16 @@ class Scheduler:
 
     @property
     def vars(self) -> dict[str, Any]:
-        """The current variables, what a step reads when it starts: inline, on their way to a claim, or handles into
-        their claims."""
-        out: dict[str, Any] = {}
-        head = ClaimRef.of(self.vbox.head)
-        if head is not None:
-            out = {name: head.extend(name).to_json() for name in self._var_names}
-        if self.vbox.sealing is not None:
-            out.update(self.vbox.sealing)
-        out.update(self._vars)
-        return out
+        """The current variables, what a step reads when it starts."""
+        return dict(self._vars)
 
-    def set_variables(self, values: Mapping[str, Any], step: Instance | None = None) -> None:
+    def set_variables(self, values: Mapping[str, Any]) -> None:
         """A root `set_variables` settled: the next version. While a queued loop step names an older one, this write
         keeps what it replaced."""
         if self._captures or self._released:
-            current = self.vars
-            topo = self.program.steps[step.step].topo if step is not None else -1
-            rec = Undo(topo, {name: [current[name]] if name in current else [] for name in values})
+            rec = {name: [self._vars[name]] if name in self._vars else [] for name in values}
             self.undo[self.vars_version] = rec
-            self._live += rec.bytes()
+            self._live += size(rec)
         self._live -= size(self._vars)
         self._vars.update(values)
         self._live += size(self._vars)
@@ -1602,19 +1212,11 @@ class Scheduler:
         """The variables as they were at `version`: each written name from the oldest write after it."""
         out = self.vars
         for k in range(self.vars_version - 1, version - 1, -1):
-            rec = self.undo[k]
-            if rec.vals is not None:
-                for name, old in rec.vals.items():
-                    if old:
-                        out[name] = old[0]
-                    else:
-                        out.pop(name, None)
-                continue
-            head = ClaimRef.of(rec.head)
-            if head is None:  # a record holds its values or its claim
-                raise ValueError("an undo record with neither its values nor its claim")
-            for name in self.program.steps[self._by_topo[rec.step]].config.get("assignments", {}):
-                out[name] = head.extend(name, 0).to_json()
+            for name, old in self.undo[k].items():
+                if old:
+                    out[name] = old[0]
+                else:
+                    out.pop(name, None)
         return out
 
     def consume_capture(self, inst: Instance) -> dict[str, Any] | None:
@@ -1652,13 +1254,13 @@ class Scheduler:
         """Undo records no captured version needs any more are dropped."""
         if self.undo:
             oldest = min(self._vrefs) if self._vrefs else self.vars_version
-            for k in [k for k in self.undo if k < oldest and not self.undo[k].sealing]:
-                self._live -= self.undo.pop(k).bytes()
+            for k in [k for k in self.undo if k < oldest]:
+                self._live -= size(self.undo.pop(k))
 
     # --- continue-as-new ---------------------------------------------------------------------------------------------
 
     def to_json(self, *, check: bool = False) -> dict[str, Any]:
-        """The scheduler's state for a continue-as-new snapshot (`snapshot_format` 2, engine 2b spec §5.3): scopes,
+        """The scheduler's state for a continue-as-new snapshot (`snapshot_format` 2): scopes,
         steps and loops by index, node and edge states as one code each in region order, and no queue: what's queued
         is rebuilt from the states on restore. Taken between units: nothing settled or cancelled is left to hand over.
         `check` (tests): restoring would rebuild exactly what's queued now."""
@@ -1670,10 +1272,8 @@ class Scheduler:
         snapshot is taken only when nothing runs."""
         if self._settled or self._cancels or self._ends or self.ended is not None:
             raise ValueError("a snapshot is taken only between units, and never after the run ended")
-        if self.budget.waiting or self.budget.reserved or self._budget_waits:  # the at-continue term (§5.3)
+        if self.budget.waiting or self.budget.reserved or self._budget_waits:
             raise ValueError("a snapshot is taken only when the iteration budget holds no waiting need or child grant")
-        if self._live > LIVE_BUDGET:  # a container on its way to a claim still counts until it lands
-            raise ValueError("a snapshot is taken only within the live-state budget, once its claims have landed")
         if check:
             self._check_queues()
         loops = set(self.loops)
@@ -1714,27 +1314,28 @@ class Scheduler:
             "held": [[self._i(i), int(r)] for i, r in sorted(self._held.items(), key=lambda c: self.order(c[0]))],
             "seq": self._seq,
             "vars": self._vars,
-            "vbox": self.vbox.to_json(),
             "vars_version": self.vars_version,
-            "undo": [[k, u.step, u.vals, u.head, int(u.sealing)] for k, u in sorted(self.undo.items())],
-            "spills_out": [
-                [self._i(i), w, n] for i, w, n in sorted(self._spills_out, key=lambda o: (self.order(o[0]), o[1], o[2]))
-            ],
+            "undo": [[k, u] for k, u in sorted(self.undo.items())],
+            "outputs_out": [self._i(i) for i in sorted(self._outputs_out, key=self.order) if i in loops],
             "released": [[self._i(i), v] for i, v in sorted(self._released.items(), key=lambda c: self.order(c[0]))],
         }
 
     @classmethod
-    def from_json(cls, program: Program, data: dict[str, Any], *, prefix: str = "") -> "Scheduler":
-        s = cls.restoring(program, data, prefix=prefix)
+    def from_json(
+        cls, program: Program, data: dict[str, Any], *, prefix: str = "", cap: int = OPEN_SCOPES_CAP
+    ) -> "Scheduler":
+        s = cls.restoring(program, data, prefix=prefix, cap=cap)
         run_steps(s.decoding(data))
         return s
 
     @classmethod
-    def restoring(cls, program: Program, data: dict[str, Any], *, prefix: str = "") -> "Scheduler":
+    def restoring(
+        cls, program: Program, data: dict[str, Any], *, prefix: str = "", cap: int = OPEN_SCOPES_CAP
+    ) -> "Scheduler":
         """An empty scheduler for `data`, which `decoding` then fills."""
         if data.get("snapshot_format") != SNAPSHOT_FORMAT:
             raise ValueError(f"unknown snapshot format {data.get('snapshot_format')!r}")
-        return cls(program, budget=Budget.from_json(data["budget"]), prefix=prefix)
+        return cls(program, budget=Budget.from_json(data["budget"]), prefix=prefix, cap=cap)
 
     def decoding(self, data: dict[str, Any]) -> Generator[int, None, None]:
         """`from_json` in parts: after each, it yields the structural units it took (codes decoded, queued steps
@@ -1760,18 +1361,16 @@ class Scheduler:
         s._held = {s._if(i): bool(r) for i, r in data["held"]}
         s._seq = int(data["seq"])
         s._vars = dict(data["vars"])
-        s.vbox = Box.from_json(data["vbox"])
         s.vars_version = int(data["vars_version"])
-        s.undo = {int(k): Undo(int(t), v, h, bool(g)) for k, t, v, h, g in data["undo"]}
-        s._spills_out = {(s._if(i), str(w), int(n)) for i, w, n in data["spills_out"]}
+        s.undo = {int(k): dict(u) for k, u in data["undo"]}
+        s._outputs_out = {s._if(i) for i in data["outputs_out"]}
         s._released = {s._if(i): int(v) for i, v in data["released"]}
         for version in s._released.values():
             s._vrefs[version] = s._vrefs.get(version, 0) + 1
         s._n_open = sum(1 for sc in s.scopes.values() if sc.key and not sc.frozen)
         s._live = s.recount()
-        s._spills = [sp for sp in s._pending() if (sp.owner, sp.which, sp.first) not in s._spills_out]
         yield units + len(data["loops"])
-        ready, s._collects, s._batches = s._rebuilt()
+        ready, s._collects, s._batches, s._outputs = s._rebuilt()
         yield sum(len(sc.nodes) for sc in s.scopes.values()) + REBUILD_WEIGHT * len(ready)
         # the queued loop steps inside iterations, deferred in bulk: `ready` is in scheduling order, so each scope's
         # list is built sorted, and the heap, built in that order, is a heap already
@@ -1797,52 +1396,6 @@ class Scheduler:
         }
         yield units + len(s.scopes)
 
-    def _pending(self) -> list[Spill]:
-        """The containers' parts on their way to a claim, rebuilt from the state."""
-        out: list[Spill] = []
-        for sc in self.scopes.values():
-            owner = Instance(sc.key, NIL)
-            if sc.rbox.sealing is not None:
-                prev = ClaimRef.of(sc.rbox.head)
-                entry = {
-                    "id": self._claim_id(owner, "r", sc.rbox.claims),
-                    "value": sc.rbox.sealing,
-                    "prev": prev.id if prev else None,
-                }
-                out.append(Spill(owner, "r", sc.rbox.claims, entry))
-            if sc.item_sealing:
-                out.append(Spill(owner, "t", 0, {"id": self._claim_id(owner, "t", 0), "value": sc.item}))
-        root = Instance((), NIL)
-        if self.vbox.sealing is not None:
-            prev = ClaimRef.of(self.vbox.head)
-            entry = {
-                "id": self._claim_id(root, "v", self.vbox.claims),
-                "value": self.vbox.sealing,
-                "prev": prev.id if prev else None,
-            }
-            out.append(Spill(root, "v", self.vbox.claims, entry))
-        for k, u in sorted(self.undo.items()):
-            if u.sealing:
-                out.append(Spill(root, "u", k, {"id": self._claim_id(root, "u", k), "value": u.vals}))
-        for lp in self.loops.values():
-            if lp.items_sealing:
-                out.append(Spill(lp.instance, "i", 0, {"id": self._claim_id(lp.instance, "i", 0), "value": lp.items}))
-            for which, coll in self._colls(lp):
-                for first, pairs in sorted(coll.sealing.items()):
-                    entry = {"id": segment_id(coll.base, first), "value": pairs, "kind": "segment"}
-                    out.append(Spill(lp.instance, which, first, entry))
-                if coll.ibox.sealing is not None:
-                    entry = {
-                        "id": self._claim_id(lp.instance, "x" + which, coll.ibox.claims),
-                        "value": {"segs": coll.ibox.sealing, "prev": coll.ibox.head},
-                        "kind": "segment",
-                    }
-                    out.append(Spill(lp.instance, "x" + which, coll.ibox.claims, entry))
-                if coll.assembling:
-                    entry = {"id": self._claim_id(lp.instance, "a" + which, 0), "assemble": coll.spec()}
-                    out.append(Spill(lp.instance, "a" + which, 0, entry))
-        return out
-
     def _handed_now(self) -> set[Instance]:
         """Steps handed out and still running, loop steps aside (their loop says they run)."""
         out = set()
@@ -1852,9 +1405,9 @@ class Scheduler:
                 out.add(inst)
         return out
 
-    def _rebuilt(self) -> tuple[list[Instance], list[Collect], list[Batch]]:
+    def _rebuilt(self) -> tuple[list[Instance], list[Collect], list[Batch], list[Output]]:
         """What's queued, from the states: running steps not handed out, iterations whose `collect` waits, batches
-        not handed out."""
+        not handed out, the claims of loops that are closing."""
         ready = sorted(
             (
                 Instance(sc.key, n)
@@ -1875,7 +1428,19 @@ class Scheduler:
             for loop in self.loops.values()
             if loop.running_batch is not None and (loop.instance, loop.running_batch) not in self._batches_out
         ]
-        return ready, collects, batches
+        outputs = [
+            Output(
+                loop.instance,
+                [
+                    {"id": self._claim_id(loop.instance, which), "value": coll.output()}
+                    for which, coll in (("items", loop.coll), ("failures", loop.fails))
+                    if coll.bytes > inline_limit()
+                ],
+            )
+            for loop in self.loops.values()
+            if loop.closing and loop.instance not in self._outputs_out
+        ]
+        return ready, collects, batches, outputs
 
     def _check_queues(self) -> None:
         """Restoring rebuilds exactly what's queued now, and counts the live state the same."""
@@ -1884,7 +1449,7 @@ class Scheduler:
         handed = self._handed | set(self.loops)
         saved, self._handed = self._handed, handed
         try:
-            ready, collects, batches = self._rebuilt()
+            ready, collects, batches, outputs = self._rebuilt()
         finally:
             self._handed = saved
         if set(ready) != set(self._ready) | self._deferred:
@@ -1895,9 +1460,8 @@ class Scheduler:
             (b.loop, b.start, count(b.items)) for b in self._batches
         }:
             raise AssertionError("the rebuilt batches differ from those queued")
-        pending = {(sp.owner, sp.which, sp.first) for sp in self._pending()} - self._spills_out
-        if pending != {(sp.owner, sp.which, sp.first) for sp in self._spills}:
-            raise AssertionError("the rebuilt claims differ from those queued")
+        if [o.loop for o in outputs] != [o.loop for o in self._outputs]:
+            raise AssertionError("the rebuilt output claims differ from those queued")
 
     # indexes: a scope key as [loop topo, item index, ...], an instance as [key, step topo]
     def _k(self, key: ScopeKey) -> list[int]:
@@ -1907,10 +1471,10 @@ class Scheduler:
         return tuple((self.program.steps[self._by_topo[raw[j]]].key, int(raw[j + 1])) for j in range(0, len(raw), 2))
 
     def _i(self, inst: Instance) -> list[Any]:
-        return [self._k(inst.scope), self.program.steps[inst.step].topo if inst.step != NIL else -1]
+        return [self._k(inst.scope), self.program.steps[inst.step].topo]
 
     def _if(self, raw: list[Any]) -> Instance:
-        return Instance(self._kf(raw[0]), self._by_topo[int(raw[1])] if int(raw[1]) >= 0 else NIL)
+        return Instance(self._kf(raw[0]), self._by_topo[int(raw[1])])
 
     def _edge_order(self, region: uuid.UUID | None) -> list[int]:
         """A region's edges in the order `_open_scope` lays them out."""
@@ -1921,8 +1485,7 @@ class Scheduler:
         return order
 
     def _scope_json(self, sc: Scope, captures: Mapping[uuid.UUID, int]) -> list[Any]:
-        """[key, region, node codes, edge codes, results, item, index, failure, frozen, seq, reserved, captures, box,
-        item being claimed, claimed codes]:
+        """[key, region, node codes, edge codes, results, item, index, failure, frozen, seq, reserved, captures]:
         results by step index, as [index, 0, output], [index, 1, error] or [index, 2, output, error]; the captures,
         two characters per loop step of the region (none: ".."), or "" when there are none. A frozen scope has no
         codes."""
@@ -1946,10 +1509,9 @@ class Scheduler:
             codes = "".join(
                 _capture_code(captures[m]) if m in captures else NO_CAPTURE for m in self._loop_members[sc.region]
             )
-        box = sc.rbox.to_json() if sc.rbox.head is not None or sc.rbox.sealing is not None else None
         return [
             self._k(sc.key), region, nodes, edges, results, sc.item, sc.index, failure, int(sc.frozen), sc.seq,
-            int(sc.reserved), codes, box, int(sc.item_sealing), sc.claimed,
+            int(sc.reserved), codes,
         ]  # fmt: skip
 
     def _scope_from(self, raw: list[Any]) -> Scope:
@@ -1973,9 +1535,7 @@ class Scheduler:
                 version = _capture_from(code)
                 self._captures[Instance(key, m)] = version
                 self._vrefs[version] = self._vrefs.get(version, 0) + 1
-        scope = Scope(key, region, nodes, edges, results, raw[5], raw[6], failure, frozen, int(raw[9]), bool(raw[10]))
-        scope.rbox, scope.item_sealing, scope.claimed = Box.from_json(raw[12]), bool(raw[13]), str(raw[14])
-        return scope
+        return Scope(key, region, nodes, edges, results, raw[5], raw[6], failure, frozen, int(raw[9]), bool(raw[10]))
 
     def _loop_json(self, loop: LoopRun) -> list[Any]:
         listed = loop.items.to_json() if isinstance(loop.items, ItemsRef) else None
@@ -1983,7 +1543,7 @@ class Scheduler:
         return [
             self._i(loop.instance), inline, loop.concurrency, int(loop.stop_on_error), loop.offset, loop.batch,
             loop.next, list(loop.open), sorted(loop.collecting), loop.coll.to_json(), loop.fails.to_json(),
-            loop.running_batch, int(loop.waiting), listed, int(loop.items_sealing),
+            loop.running_batch, int(loop.waiting), listed, int(loop.closing),
         ]  # fmt: skip
 
     def _loop_from(self, raw: list[Any]) -> LoopRun:
@@ -1993,7 +1553,7 @@ class Scheduler:
             offset=int(raw[4]), batch=int(raw[5]), next=int(raw[6]), open=[int(i) for i in raw[7]],
             collecting={int(i) for i in raw[8]}, coll=Collection.from_json(raw[9]),
             fails=Collection.from_json(raw[10]), running_batch=raw[11], waiting=bool(raw[12]),
-            items_sealing=bool(raw[14]),
+            closing=bool(raw[14]),
         )  # fmt: skip
 
 
@@ -2006,21 +1566,17 @@ __all__ = [
     "VIEW_WEIGHT",
     "run_steps",
     "Batch",
-    "Box",
     "Collection",
-    "SEGMENT_BYTES",
-    "assembled",
-    "segment_id",
     "ItemsRef",
     "count",
     "item_at",
     "sliced",
-    "INLINE_FLOOR",
     "LIVE_BUDGET",
-    "NIL",
-    "Spill",
-    "Undo",
-    "claimed_codes",
+    "LOOP_OUTPUT_MAX",
+    "LOOP_OUTPUT_TOO_LARGE",
+    "OPEN_SCOPES_CAP",
+    "OUTPUT_MESSAGE",
+    "Output",
     "BatchOutcome",
     "CAP_MESSAGE",
     "Collect",

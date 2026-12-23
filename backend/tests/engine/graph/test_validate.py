@@ -136,6 +136,20 @@ def test_loop_scopes() -> None:
     assert codes(_loops(None, None, ref("steps.outer.output.count"))) == []
 
 
+def test_a_loop_that_lists_more_items_than_its_cap_is_refused_at_publish() -> None:
+    """The count of a literal list is known at publish; a count known only at run time fails the loop there."""
+
+    def looped(n: int, **config: Any) -> G:
+        g = G().node("l", LOOP, {"items": list(range(n)), **config}).node("x", ECHO, {"value": ref("item")})
+        return g.edge("l", "x", "body")
+
+    assert codes(looped(3, item_cap=3)) == [] and codes(looped(10_000)) == []
+    assert codes(looped(4, item_cap=3)) == ["loop.item_cap_exceeded"]
+    [d] = check(looped(10_001)).diagnostics
+    assert (d.code, d.field) == ("loop.item_cap_exceeded", "/items")
+    assert d.message == "This loop lists 10001 items, more than its cap of 10000."
+
+
 SITES = {
     "type": "object",
     "properties": {
