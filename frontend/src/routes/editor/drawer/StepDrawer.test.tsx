@@ -2,7 +2,7 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it } from "vitest";
-import { CREATE, GROUPED, REMOTE, UPDATE } from "../../../test/nodeTypes";
+import { CREATE, GROUPED, REMOTE, UPDATE } from "../../../test/madeUpTypes";
 import { fakeApi, showDrawer } from "./harness";
 
 it("names a step's group under its title", () => {

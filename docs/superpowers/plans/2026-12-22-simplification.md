@@ -29,7 +29,8 @@ done. The detail of a task is worked out when the task starts, in its pull reque
   - backend: `cd backend && uv run ruff check . && uv run mypy src && uv run lint-imports`, then the tests of the
     packages touched with `uv run pytest -n auto <paths>`; the whole suite before merge;
   - frontend, when touched: `cd frontend && npx pnpm@12.6.0 check:api && npx pnpm@12.6.0 lint && npx pnpm@12.6.0
-    typecheck && npx pnpm@12.6.0 test`;
+    typecheck && npx pnpm@12.6.0 test`, and `npx pnpm@12.6.0 check:node-types` when a flow node's manifest
+    changes;
   - once per phase: the Compose run of task 1.2 end to end, then the Playwright specs.
 - **Kept as they are:** the tenant model and row-level security, sign-in with mandatory MFA, roles and
   permissions, envelope encryption, the audit chain with a signed file anchor, the egress guard, the payload
@@ -386,11 +387,49 @@ green; after each, the same.
 
 ### 3.5 The editor component
 
-- **Changes:** `frontend/src/routes/editor/Editor.tsx` (one 1,500-line component) split by concern into hooks
-  beside it: draft saving and leaving, publish and activation, version viewing, keyboard and selection, history.
-  No behaviour change; `Editor.test.tsx` passes unchanged and is then split along the same lines.
-- **Also:** `src/test/nodeTypes.ts` generated from the backend's manifests by a script that CI checks, as
-  `messageCases.json` already is.
+- **Changed:** `frontend/src/routes/editor/Editor.tsx` (1,611 lines, one component holding every concern) is 967:
+  the page that loads the workflow, then a component that composes hooks and draws (about 360 lines of
+  composition and canvas commands, 460 of JSX). No behaviour change: no `data-testid`, role, label or text moved,
+  and the order of the effects is the one the component had.
+- **The hooks, beside it,** each owning one concern:
+  - `useDraftHistory`: the undo history (the document drawn, the document as of now, an edit recorded, a step back
+    or forward).
+  - `useDraftSync`: the saver and its state; says a failed save.
+  - `useLeaving`: the one decision an exit asks (the router's blocker, sign-out, a closed tab), the question, and
+    the hold on the document once an exit is agreed to.
+  - `useDraftCheck`: the saved draft's check, what only a publication found, and the per-step counts drawn from
+    the two.
+  - `usePublishing`: publish and make active, their confirmation, and the read that settles an answer lost.
+  - `useVersionView`: a version on the canvas in the draft's place.
+  - `useUnappliedEdits`: what is typed in a panel and not in the draft, what a step's drawer and the Triggers panel
+    may do, and settling every edit at once.
+  - `useLanding` and `useFocusWhenEditingStops`: where focus goes when a panel closes, a button goes, or editing
+    stops.
+  - `simulation/useResultOnCanvas`: a simulation's tags on the canvas and what changed since it ran.
+  - `editorKeys` is a plain function, not a hook (it holds no state): the canvas's keys, Escape while placing, and
+    Ctrl or Cmd+Z with the focus repair after it.
+- **Left in the component:** the canvas commands (add, connect, delete, nudge, place), the export, and the save a
+  simulation waits for. Each reads a dozen of the component's values, so a hook for them would take them all as
+  parameters. The hooks that need something declared after them (`change`, `whenSettled`, `focus`, the check's
+  `validate`) are given it as a function called later, as the component already did.
+- **Tests:** `Editor.test.tsx` (2,403 lines, 156 tests) passed unchanged against the split component, and was
+  then split by concern into nine files (`Editor.test.tsx` for the canvas and its keys, and `.saving`, `.check`,
+  `.publish`, `.focus`, `.unapplied`, `.drawer`, `.triggers`, `.simulation`), the bodies moved as they were, the
+  shared setup in `editorHarness.tsx`. The same 156 tests; the suite is 132 files and 1,734 tests, as before in
+  124.
+- **The node types the tests use:** `src/test/nodeTypes.ts` is generated, the flow plugin's eleven node types as
+  `GET /api/v1/node-types` serves them: `dewpoint plugins node-types-fixture` prepares the manifests as
+  `plugins sync` does, orders each object's keys as the registry's `jsonb` column gives them back, and passes them
+  through the route's own rows and answer model (`palette`, which the route now calls too). `pnpm gen:node-types`
+  writes the file; `pnpm check:node-types` fails on a difference, in CI's frontend job after `check:api`; a backend
+  test holds the file to the generator and the generator to the API's answer read through PostgreSQL. The made-up
+  types (a bare type with a given schema, the Acme service's steps) moved to the hand-written
+  `src/test/madeUpTypes.ts`.
+- **What the generated file showed:** the hand-kept one listed a step's fields in the order its config class
+  declares them, and the API serves them in the registry's key order (shortest name first), which is the order the
+  editor draws. Two assertions in `schemaForm.test.ts` changed to that order (Loop's options: collect, item_cap,
+  concurrency, on_item_error; Run workflow: input, then workflow_id). The fixture also gained what the hand-kept
+  one left out (icons, output schemas, four node types).
 
 ## Phase 4: new work (not planned here)
 

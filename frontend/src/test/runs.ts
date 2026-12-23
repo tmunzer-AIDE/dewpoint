@@ -3,7 +3,8 @@
 // steps. Made up, never a real tenant's (D24).
 import type { Run, RunItem, RunStep, RunStepSummary, RunSteps } from "../lib/runs";
 import type { GraphDoc, NodeType } from "../lib/workflows";
-import { IF, LOOP, TRANSFORM, typeWith } from "./nodeTypes";
+import { typeWith } from "./madeUpTypes";
+import { IF, LOOP, TRANSFORM } from "./nodeTypes";
 
 /** An instant on the person's own clock, today (16 October 2026) unless `day` says: what a page says of it doesn't
  * depend on the zone the tests run in. */

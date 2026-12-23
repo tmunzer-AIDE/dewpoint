@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WORDS } from "../../../lib/changes";
 import { formula, literal } from "../../../lib/config";
 import { branchesOf } from "../../../lib/schemaForm";
-import { CREATE, DEVICE_CREATE, DEVICE_UPDATE, UPDATE } from "../../../test/nodeTypes";
+import { CREATE, DEVICE_CREATE, DEVICE_UPDATE, UPDATE } from "../../../test/madeUpTypes";
 import { fakeApi, json, problem, showDrawer } from "./harness";
 
 // Every reading of a union's kinds the changes make (F5): their work, counted.

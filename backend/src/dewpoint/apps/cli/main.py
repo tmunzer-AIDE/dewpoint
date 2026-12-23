@@ -665,6 +665,15 @@ def plugins_message_cases() -> None:
     typer.echo(json.dumps(document(), indent=2, sort_keys=True, ensure_ascii=False))
 
 
+@plugins_cli.command("node-types-fixture")
+def plugins_node_types_fixture() -> None:
+    """Print the flow plugin's node types as the API serves them, as the TypeScript fixture the web client's tests
+    use: write it to frontend/src/test/nodeTypes.ts. No server or settings."""
+    from dewpoint.apps.api.node_types_fixture import typescript
+
+    typer.echo(typescript(), nl=False)
+
+
 @app.command("dispatcher")
 def dispatcher() -> None:
     """Run the dispatcher: it starts every admitted run within its tenant's slots (engine 2b spec §7.3). SIGTERM or

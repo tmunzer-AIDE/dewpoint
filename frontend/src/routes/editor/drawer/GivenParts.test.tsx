@@ -3,7 +3,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WORDS } from "../../../lib/changes";
-import { UPDATE } from "../../../test/nodeTypes";
+import { UPDATE } from "../../../test/madeUpTypes";
 import { fakeApi, json, problem, showDrawer } from "./harness";
 
 beforeEach(() => {

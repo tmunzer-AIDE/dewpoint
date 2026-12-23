@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { DEVICE_UPDATE, UPDATE } from "../test/nodeTypes";
+import { DEVICE_UPDATE, UPDATE } from "../test/madeUpTypes";
 import {
   NO_MEMORY, WORDS, bodyObject, brief, changedCount, clearIn, clearNames, keepIn, kindIn, kindIndex, reindexed, rowsOf, setIn, summaryOf,
 } from "./changes";  // prettier-ignore

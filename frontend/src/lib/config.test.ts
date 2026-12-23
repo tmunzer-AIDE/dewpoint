@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { IF, REMOTE, SWITCH, UPDATE } from "../test/nodeTypes";
+import { REMOTE, UPDATE } from "../test/madeUpTypes";
+import { IF, SWITCH } from "../test/nodeTypes";
 import {
   CEL_WORDS, admission, fixedOf, formula, formulaOf, freePort, isPlainRef, keyProblem, kindOf, parseJson, referenceText,
   pruned, renameEntry, renameKey, renamePort, rootOf, setAt, setConfig, setOptions, valueAt,

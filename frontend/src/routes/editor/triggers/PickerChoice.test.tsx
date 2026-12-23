@@ -3,7 +3,7 @@ import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Diagnostic, GraphDoc, Validation } from "../../../lib/workflows";
-import { LISTING } from "../../../test/nodeTypes";
+import { LISTING } from "../../../test/madeUpTypes";
 import { MIST } from "../../../test/triggers";
 import { fakeApi, json } from "../drawer/harness";
 import { showPanel } from "./harness";

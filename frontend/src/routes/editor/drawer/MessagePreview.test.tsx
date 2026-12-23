@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { messageStep } from "../../../test/nodeTypes";
+import { messageStep } from "../../../test/madeUpTypes";
 import { fakeApi, json, showDrawer } from "./harness";
 
 const template = (...parts: unknown[]) => ({ $value: { kind: "template", parts } });

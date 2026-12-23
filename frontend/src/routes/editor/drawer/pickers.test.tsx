@@ -2,7 +2,8 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { REMOTE, RUN_WORKFLOW, typeWith } from "../../../test/nodeTypes";
+import { REMOTE, typeWith } from "../../../test/madeUpTypes";
+import { RUN_WORKFLOW } from "../../../test/nodeTypes";
 import { fakeApi, json, showFields } from "./harness";
 
 afterEach(() => {
