@@ -95,6 +95,9 @@ class RunRequest(Base):
     # or webhook endpoint it came from. Null on every request before migration 0073.
     rerun_of: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     trigger_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # The OAuth grant an agent asked through for `actor_id`, and the agent's name: the grant's row may go first.
+    oauth_grant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    oauth_client: Mapped[str | None] = mapped_column(Text)
 
 
 class TenantRunLimits(Base):

@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 import uuid
+from datetime import timedelta
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from dewpoint.core.audit.anchor import FileAnchorSink, anchor_all, verify_anchors
 from dewpoint.core.audit.service import record, verify_chain
-from dewpoint.core.db import tenant_scope
+from dewpoint.core.db import agent_scope, tenant_scope
 
 
 async def test_append_and_verify(api_sessionmaker, owner_sessionmaker) -> None:
@@ -66,3 +69,35 @@ def test_secret_keys_rejected() -> None:
 
     with pytest.raises(ValueError):
         asyncio.run(record(None, tenant_id=None, actor_id=None, action="x", details={"api_token": "t"}))  # type: ignore[arg-type]
+
+
+async def test_an_entry_written_through_a_grant_names_it_and_the_chain_still_verifies(
+    tmp_path, api_sessionmaker, auditor_sessionmaker
+) -> None:
+    t, grant = uuid.uuid4(), uuid.uuid4()
+    key = Ed25519PrivateKey.generate()
+    sink = FileAnchorSink(tmp_path / "anchors.jsonl", key)
+    async with api_sessionmaker() as s:  # one connection throughout: a setting made once reads '' afterwards, not null
+        await tenant_scope(s, t)
+        await record(s, tenant_id=t, actor_id=None, action="before", details={"role": "viewer"})
+        await s.commit()
+        await tenant_scope(s, t)
+        await agent_scope(s, grant, 'An "agent"')
+        await record(s, tenant_id=t, actor_id=None, action="through", details={"role": "viewer"})
+        await record(s, tenant_id=None, actor_id=None, action="through")
+        await s.commit()
+        await tenant_scope(s, t)
+        await record(s, tenant_id=t, actor_id=None, action="after")
+        await s.commit()
+    via = {"via": {"kind": "oauth", "grant_id": str(grant), "client": 'An "agent"'}}
+    async with auditor_sessionmaker() as s, s.begin():
+        found = await s.execute(text("select scope, action, details from audit_log order by seq"))
+        assert [tuple(r) for r in found] == [
+            (str(t), "before", {"role": "viewer"}),
+            (str(t), "through", {"role": "viewer"} | via),
+            ("platform", "through", via),
+            (str(t), "after", {}),
+        ]
+        await anchor_all(s, sink)
+    async with auditor_sessionmaker() as s:  # what `dewpoint audit verify` runs
+        assert await verify_anchors(s, sink.entries(), key.public_key(), max_lag=timedelta(0)) == []

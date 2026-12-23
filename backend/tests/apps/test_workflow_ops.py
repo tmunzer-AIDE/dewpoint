@@ -9,8 +9,9 @@ from sqlalchemy import text
 import dewpoint
 from dewpoint.apps import workflow_ops
 from dewpoint.core.auth.users import create_user
+from dewpoint.core.authz.permissions import ROLE_PERMISSIONS
 from dewpoint.core.db import tenant_scope
-from dewpoint.core.http import TenantContext
+from dewpoint.core.http import Principal, TenantContext
 from dewpoint.core.workflows import service
 from dewpoint.engine import ENGINE_ABI
 from dewpoint.engine.cel.profile import CURRENT_CEL_PROFILE
@@ -36,7 +37,8 @@ async def actor(owner_sessionmaker: Any) -> TenantContext:
         await s.execute(
             text("insert into tenants(id,name,slug) values (:t,'T',:slug)"), {"t": tenant, "slug": tenant.hex[:12]}
         )
-    return TenantContext(tenant_id=tenant, user=user, role="editor", session=None)  # type: ignore[arg-type]
+    return TenantContext(tenant_id=tenant, user=user, role="editor", principal=Principal(user, "session"),
+                         permissions=ROLE_PERMISSIONS["editor"])  # fmt: skip
 
 
 async def create(api_sessionmaker: Any, ctx: TenantContext, draft: dict[str, Any], name: str = "W") -> uuid.UUID:

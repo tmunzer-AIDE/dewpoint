@@ -14,11 +14,12 @@ from typing import Any
 
 from dewpoint.apps import workflow_ops
 from dewpoint.core.auth.users import create_user
+from dewpoint.core.authz.permissions import ROLE_PERMISSIONS
 from dewpoint.core.config import Settings, get_settings
 from dewpoint.core.crypto.kek import KekSet
 from dewpoint.core.crypto.keyring import Keyring
 from dewpoint.core.db import make_engine, make_sessionmaker, tenant_scope
-from dewpoint.core.http import TenantContext
+from dewpoint.core.http import Principal, TenantContext
 from dewpoint.core.tenancy.service import create_tenant
 from dewpoint.core.workflows import service as workflows
 
@@ -52,7 +53,8 @@ async def seed(settings: Settings) -> tuple[uuid.UUID, uuid.UUID]:
             user = await create_user(s, email=f"ci-{mark}@example.com", password=secrets.token_urlsafe(24))
             tenant = await create_tenant(s, Keyring(KekSet.from_settings(settings)), name="CI proof", slug=f"ci-{mark}",
                                          owner_id=user.id)  # fmt: skip
-        ctx = TenantContext(tenant_id=tenant.id, user=user, role="owner", session=None)  # type: ignore[arg-type]
+        ctx = TenantContext(tenant_id=tenant.id, user=user, role="owner", principal=Principal(user, "session"),
+                            permissions=ROLE_PERMISSIONS["owner"])  # fmt: skip
         async with sessionmaker() as s, s.begin():
             await tenant_scope(s, tenant.id)
             workflow_id = (await workflows.create_workflow(s, ctx, name="CI proof", draft=GRAPH)).id

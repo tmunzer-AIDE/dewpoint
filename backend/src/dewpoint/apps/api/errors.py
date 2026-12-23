@@ -38,4 +38,5 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
         log.error("unhandled_error", path=request.url.path, exc_info=exc)
-        return JSONResponse(status_code=500, content={"error": "internal_error"})
+        # Answered outside every middleware, so without the headers one adds to the other answers.
+        return JSONResponse(status_code=500, content={"error": "internal_error"}, headers={"Cache-Control": "no-store"})

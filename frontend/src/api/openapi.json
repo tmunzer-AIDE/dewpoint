@@ -127,6 +127,156 @@
         "title": "AuditEntryOut",
         "type": "object"
       },
+      "AuthorizeCheckOut": {
+        "additionalProperties": false,
+        "description": "What the consent screen shows.",
+        "properties": {
+          "client": {
+            "$ref": "#/components/schemas/OAuthClientOut"
+          },
+          "loopback": {
+            "title": "Loopback",
+            "type": "boolean"
+          },
+          "redirect_host": {
+            "title": "Redirect Host",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "enum": [
+                "read",
+                "draft",
+                "run"
+              ],
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "second_factor": {
+            "title": "Second Factor",
+            "type": "boolean"
+          },
+          "tenants": {
+            "items": {
+              "$ref": "#/components/schemas/OAuthTenantOut"
+            },
+            "title": "Tenants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "client",
+          "redirect_host",
+          "loopback",
+          "scopes",
+          "tenants",
+          "second_factor"
+        ],
+        "title": "AuthorizeCheckOut",
+        "type": "object"
+      },
+      "AuthorizeIn": {
+        "description": "An authorization request, as the agent put it in the page's address. Only what an answer can't be sent without\nis required here: anything else missing is answered to the client.",
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "code_challenge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Challenge"
+          },
+          "code_challenge_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Challenge Method"
+          },
+          "redirect_uri": {
+            "title": "Redirect Uri",
+            "type": "string"
+          },
+          "resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource"
+          },
+          "response_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Type"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "required": [
+          "client_id",
+          "redirect_uri"
+        ],
+        "title": "AuthorizeIn",
+        "type": "object"
+      },
+      "AuthorizeRedirectOut": {
+        "additionalProperties": false,
+        "description": "The client's redirect URI, carrying the answer: a code, or an OAuth error.",
+        "properties": {
+          "redirect": {
+            "title": "Redirect",
+            "type": "string"
+          }
+        },
+        "required": [
+          "redirect"
+        ],
+        "title": "AuthorizeRedirectOut",
+        "type": "object"
+      },
       "Binding": {
         "additionalProperties": false,
         "description": "One id of the exporting tenant's (a connection, a workflow), as a placeholder an import binds or leaves.",
@@ -1327,6 +1477,119 @@
           "default_mapping"
         ],
         "title": "CsvUploadOut",
+        "type": "object"
+      },
+      "DecisionIn": {
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "code_challenge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Challenge"
+          },
+          "code_challenge_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Challenge Method"
+          },
+          "decision": {
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "redirect_uri": {
+            "title": "Redirect Uri",
+            "type": "string"
+          },
+          "resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource"
+          },
+          "response_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Type"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "scopes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "tenant_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Id"
+          }
+        },
+        "required": [
+          "client_id",
+          "redirect_uri",
+          "decision"
+        ],
+        "title": "DecisionIn",
         "type": "object"
       },
       "DiagnosticOut": {
@@ -2976,6 +3239,145 @@
         "title": "NodeTypeOut",
         "type": "object"
       },
+      "OAuthClientOut": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "title": "Host",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "host"
+        ],
+        "title": "OAuthClientOut",
+        "type": "object"
+      },
+      "OAuthGrantOut": {
+        "additionalProperties": false,
+        "description": "An agent a person connected to the tenant.",
+        "properties": {
+          "client": {
+            "title": "Client",
+            "type": "string"
+          },
+          "client_host": {
+            "title": "Client Host",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "scopes": {
+            "items": {
+              "enum": [
+                "read",
+                "draft",
+                "run"
+              ],
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "user_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Email"
+          }
+        },
+        "required": [
+          "id",
+          "client",
+          "client_host",
+          "scopes",
+          "created_at",
+          "last_used_at",
+          "expires_at",
+          "mine"
+        ],
+        "title": "OAuthGrantOut",
+        "type": "object"
+      },
+      "OAuthTenantOut": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "admin",
+              "editor",
+              "operator",
+              "viewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "enum": [
+                "read",
+                "draft",
+                "run"
+              ],
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "role",
+          "scopes"
+        ],
+        "title": "OAuthTenantOut",
+        "type": "object"
+      },
       "OptionOut": {
         "additionalProperties": false,
         "properties": {
@@ -3919,6 +4321,17 @@
             ],
             "title": "Started By"
           },
+          "started_with": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started With"
+          },
           "status": {
             "enum": [
               "queued",
@@ -4000,6 +4413,7 @@
           "parent_run_id",
           "request",
           "started_by",
+          "started_with",
           "cancel_requested_at",
           "trigger"
         ],
@@ -4162,6 +4576,17 @@
             ],
             "title": "Started By"
           },
+          "started_with": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started With"
+          },
           "status": {
             "enum": [
               "queued",
@@ -4243,6 +4668,7 @@
           "parent_run_id",
           "request",
           "started_by",
+          "started_with",
           "cancel_requested_at",
           "trigger",
           "draft_revision",
@@ -7601,7 +8027,7 @@
     },
     "/api/v1/admin/users/{user_id}/password": {
       "post": {
-        "description": "A new password for a user who lost theirs, by an admin who proved a second factor just now. Every session of\nthat user ends. Their second factor is untouched, so the new password alone signs in no one who has enrolled\none; a user who never enrolled is asked to at their next sign-in, as after their account was created. An admin's\nown password changes only where the current one is asked for (`POST /auth/password`).",
+        "description": "A new password for a user who lost theirs, by an admin who proved a second factor just now. Every session of\nthat user ends, and every agent they connected is disconnected. Their second factor is untouched, so the new\npassword alone signs in no one who has enrolled one; a user who never enrolled is asked to at their next sign-in,\nas after their account was created. An admin's own password changes only where the current one is asked for\n(`POST /auth/password`).",
         "operationId": "set_user_password_api_v1_admin_users__user_id__password_post",
         "parameters": [
           {
@@ -8275,6 +8701,98 @@
         "summary": "Node Types",
         "tags": [
           "node-types"
+        ]
+      }
+    },
+    "/api/v1/oauth/authorize": {
+      "post": {
+        "description": "Records the person's decision and returns the address that takes it to the client. Nothing the page was told by\n`check` is trusted: every check runs again.",
+        "operationId": "authorize_api_v1_oauth_authorize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeRedirectOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Authorize",
+        "tags": [
+          "oauth"
+        ]
+      }
+    },
+    "/api/v1/oauth/authorize/check": {
+      "post": {
+        "description": "What the consent screen shows, or the address that takes the request's error back to the client.",
+        "operationId": "check_api_v1_oauth_authorize_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AuthorizeRedirectOut"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AuthorizeCheckOut"
+                    }
+                  ],
+                  "title": "Response Check Api V1 Oauth Authorize Check Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check",
+        "tags": [
+          "oauth"
         ]
       }
     },
@@ -9180,6 +9698,111 @@
         "summary": "Node Options",
         "tags": [
           "node-types"
+        ]
+      }
+    },
+    "/api/v1/t/{tenant_id}/oauth-grants": {
+      "get": {
+        "description": "The caller's connected apps in the tenant; with `all`, everyone's, each with its person.",
+        "operationId": "list_grants_api_v1_t__tenant_id__oauth_grants_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "All",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OAuthGrantOut"
+                  },
+                  "title": "Response List Grants Api V1 T  Tenant Id  Oauth Grants Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Grants",
+        "tags": [
+          "oauth"
+        ]
+      }
+    },
+    "/api/v1/t/{tenant_id}/oauth-grants/{grant_id}": {
+      "delete": {
+        "description": "Ends one of the caller's grants, or anyone's with `member.manage`.",
+        "operationId": "disconnect_api_v1_t__tenant_id__oauth_grants__grant_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Grant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Disconnect",
+        "tags": [
+          "oauth"
         ]
       }
     },

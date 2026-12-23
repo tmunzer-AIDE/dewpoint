@@ -45,6 +45,7 @@ class RetentionSweepTenant(Base):
     events: Mapped[int] = mapped_column(BigInteger, server_default="0")
     csv_uploads: Mapped[int] = mapped_column(BigInteger, server_default="0")
     schedules: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    oauth_grants: Mapped[int] = mapped_column(BigInteger, server_default="0")
     lag_s: Mapped[float | None] = mapped_column(Float)
     failed: Mapped[bool] = mapped_column(Boolean, server_default=false())  # kept: a resumed sweep stays unsuccessful
     audited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

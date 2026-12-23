@@ -96,12 +96,11 @@ async def _reset_meanwhile(owner_sessionmaker, request, new: str) -> object:
     the request then answered."""
     import asyncio
 
-    from dewpoint.core.auth.users import get_user_by_email, locked_user, set_password
+    from dewpoint.core.auth.users import get_user_by_email, set_password
 
     async with owner_sessionmaker() as s:
         async with s.begin():
-            user = await locked_user(s, (await get_user_by_email(s, "dana@corp.test")).id)
-            await set_password(s, user, new)
+            await set_password(s, (await get_user_by_email(s, "dana@corp.test")).id, new, by=None)
             waiting = asyncio.create_task(request())
             await asyncio.sleep(0.5)
             assert not waiting.done()  # held by the account's lock, not answered from what it read before

@@ -3,6 +3,7 @@
 // "today" and "yesterday" by their calendar, else the date; the full date and zone on hover.
 const TIME = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+const DAY_OF_YEAR = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
 const FULL = new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeStyle: "long" });
 
 const dayOf = (t: Date) => new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime();
@@ -17,6 +18,9 @@ export function when(iso: string, now: number = Date.now()): string {
 
 /** The time of day an instant (in ms) was, to the second: "10:02:07". */
 export const timeOf = (ms: number) => TIME.format(new Date(ms));
+
+/** "23 Dec 2027": a day said with its year, for what may be a year away. */
+export const dateOf = (iso: string) => DAY_OF_YEAR.format(new Date(iso));
 
 /** "Friday 16 October 2026 at 10:02:09 CEST": the full date, the time and the zone. */
 export const whenFull = (iso: string) => FULL.format(new Date(iso));

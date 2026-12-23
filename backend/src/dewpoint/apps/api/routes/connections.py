@@ -14,7 +14,7 @@ from dewpoint.core.authz.permissions import P
 from dewpoint.core.connections import service
 from dewpoint.core.connections.declared import InvalidValueError, declared_types
 from dewpoint.core.crypto.keyring import Keyring
-from dewpoint.core.http import TenantContext, active_session, get_db, require
+from dewpoint.core.http import TenantContext, get_db, require, signed_in
 from dewpoint.core.models.connections import Connection
 from dewpoint.core.plugins import asking
 
@@ -55,7 +55,7 @@ async def _get(db: AsyncSession, ctx: TenantContext, connection_id: uuid.UUID) -
 
 @router.get(
     "/connection-types",
-    dependencies=[Depends(active_session)],
+    dependencies=[Depends(signed_in)],
     response_model=list[ConnectionTypeOut],
     response_model_exclude_unset=True,
 )

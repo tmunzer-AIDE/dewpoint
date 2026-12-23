@@ -13,7 +13,8 @@ const MESSAGES: Record<string, string> = {
   passkey_failed: "That passkey could not be verified.",
 };
 
-export function LoginForm({ onDone }: { onDone: (state: string) => void }) {
+/** `onDone` may take its time (the session is read again): nothing more can be sent until it is through. */
+export function LoginForm({ onDone }: { onDone: (state: string) => void | Promise<void> }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -23,7 +24,7 @@ export function LoginForm({ onDone }: { onDone: (state: string) => void }) {
     setBusy(true);
     setError(null);
     try {
-      onDone((await fn()).state);
+      await onDone((await fn()).state);
     } catch (e) {
       setError(MESSAGES[e instanceof ApiError ? e.code : ""] ?? "Sign-in failed. Try again.");
     } finally {
@@ -50,7 +51,7 @@ export function LoginForm({ onDone }: { onDone: (state: string) => void }) {
   );
 }
 
-export function LoginPage({ navigateByState }: { navigateByState: (s: string) => void }) {
+export function LoginPage({ navigateByState }: { navigateByState: (s: string) => void | Promise<void> }) {
   useDocumentTitle("Sign in");
   return (
     <main className="grid min-h-screen place-items-center px-4">

@@ -33,6 +33,10 @@ let sessionGone: boolean;
 /** A tenant's role when it isn't owner, by tenant id. */
 let roles: Record<string, string>;
 let client: QueryClient;
+/** The session's state while someone signs in; null: these tests' usual session. */
+let signingIn: "none" | "mfa_pending" | "enroll_required" | "active" | null;
+/** Where a password leaves the session: at its second factor, or at setting one up. */
+let afterPassword: "mfa_pending" | "enroll_required";
 
 beforeEach(() => {
   sent = [];
@@ -40,6 +44,8 @@ beforeEach(() => {
   holding = new Set();
   sessionGone = false;
   roles = {};
+  signingIn = null;
+  afterPassword = "mfa_pending";
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const request = input as Request;
     const path = new URL(request.url).pathname;
@@ -48,6 +54,24 @@ beforeEach(() => {
     sent.push({ method: request.method, path, body: text ? JSON.parse(text) : null });
     if (holding.has(key)) return new Promise<Response>((resolve) => held.set(key, resolve));
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    if (signingIn !== null) {
+      if (key === "GET /api/v1/auth/session") return signingIn === "none" ? json({ error: "unauthorized" }, 401) : json({ ...SESSION, state: signingIn });
+      if (key === "POST /api/v1/auth/login") signingIn = afterPassword;
+      else if (key === "POST /api/v1/auth/mfa/totp" || key === "POST /api/v1/auth/mfa/recovery") signingIn = "active";
+      else if (key === "POST /api/v1/auth/mfa/totp/confirm") {
+        signingIn = "active";
+        return json({ state: signingIn, recovery_codes: ["first-code", "second-code"] });
+      }
+      if (/^POST \/api\/v1\/auth\/(?:login|mfa\/totp|mfa\/recovery)$/.test(key)) return json({ ...SESSION, state: signingIn });
+      if (key === "POST /api/v1/auth/mfa/totp/enroll") return json({ otpauth_uri: "otpauth://totp/Dewpoint:ops?secret=MADEUP" });
+    }
+    if (signingIn === "none" && path.startsWith("/api/v1/oauth/")) return json({ error: "unauthorized" }, 401);
+    if (key === "POST /api/v1/oauth/authorize/check") {
+      return json({
+        client: { name: "Claude Code", host: "claude.ai" }, redirect_host: "localhost", loopback: true, scopes: ["read"],
+        tenants: [{ id: "t1", name: "Acme Retail", role: "owner", scopes: ["read", "draft", "run"] }], second_factor: true,
+      });
+    }
     if (key === "GET /api/v1/auth/session") return sessionGone ? json({ error: "unauthorized" }, 401) : json(SESSION);
     if (key === "GET /api/v1/tenants") return json(TENANTS);
     if (key === "GET /api/v1/connection-types") return json(TYPES);
@@ -201,7 +225,7 @@ it("offers Settings' tabs in order, and opens the audit log and the retention fr
   const router = showApp("/t/t1/settings/members");
   const tabs = within(await screen.findByRole("navigation", { name: "Settings" }));
   await tabs.findByRole("link", { name: "Audit log" }); // once the role is known
-  expect(tabs.getAllByRole("link").map((l) => l.textContent)).toEqual(["Members & roles", "Webhook endpoints", "Users", "Audit log", "Data retention"]);
+  expect(tabs.getAllByRole("link").map((l) => l.textContent)).toEqual(["Members & roles", "Webhook endpoints", "Users", "Audit log", "Data retention", "Connected apps"]);
   await userEvent.click(tabs.getByRole("link", { name: "Audit log" }));
   expect(await screen.findByRole("heading", { name: "Audit log" })).toBeTruthy();
   expect(router.state.location.pathname).toBe("/t/t1/settings/audit");
@@ -209,6 +233,9 @@ it("offers Settings' tabs in order, and opens the audit log and the retention fr
   await userEvent.click(tabs.getByRole("link", { name: "Data retention" }));
   expect(await screen.findByRole("heading", { name: "Data retention" })).toBeTruthy();
   expect(router.state.location.pathname).toBe("/t/t1/settings/retention");
+  await userEvent.click(tabs.getByRole("link", { name: "Connected apps" }));
+  expect(await screen.findByRole("heading", { name: "Connected apps" })).toBeTruthy();
+  expect(router.state.location.pathname).toBe("/t/t1/settings/apps");
 });
 
 it.each(["editor", "operator", "viewer"])("hides the Audit log tab from a %s, who still has Data retention; a direct visit says they have no access", async (role) => {
@@ -253,4 +280,157 @@ it("opens a run's page beside the compact rail, as the editor's (§5.1; the owne
   const router = showApp("/t/t1/runs/r1");
   expect(await screen.findByRole("heading", { level: 1, name: "AP offline triage" }, LAZY)).toBeTruthy();
   expect(router.state.matches.some((m) => m.staticData.compactRail === true)).toBe(true);
+});
+
+// A state of digits only: read as a number, it would come back changed.
+const CONSENT =
+  "/oauth/authorize?client_id=https%3A%2F%2Fclaude.ai%2Fclient.json&redirect_uri=http%3A%2F%2Flocalhost%3A4123%2Fcb" +
+  "&response_type=code&scope=read+run&state=12345678901234567890";
+
+async function password() {
+  await userEvent.type(await screen.findByTestId("login-email"), "ops@example.com");
+  await userEvent.type(screen.getByTestId("login-password"), "made-up-for-this-test");
+  await userEvent.click(screen.getByTestId("login-submit"));
+}
+
+async function expectConsent(router: ReturnType<typeof showApp>) {
+  expect(await screen.findByRole("heading", { level: 1, name: "Claude Code wants to use Dewpoint as you" })).toBeTruthy();
+  const { pathname, search } = router.history.location;
+  expect(pathname + search).toBe(CONSENT);
+  expect(sent.findLast((r) => r.path === "/api/v1/oauth/authorize/check")!.body).toEqual({
+    client_id: "https://claude.ai/client.json", redirect_uri: "http://localhost:4123/cb", response_type: "code",
+    scope: "read run", state: "12345678901234567890",
+  });
+}
+
+const returnOf = (router: ReturnType<typeof showApp>) => new URLSearchParams(router.history.location.search).get("return");
+
+it.each(["an authenticator code", "a recovery code"])("comes back to the consent page after a password and %s", async (factor) => {
+  signingIn = "none";
+  const router = showApp(CONSENT);
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+  expect(returnOf(router)).toBe(CONSENT);
+  await password();
+  const code = await screen.findByTestId("totp-code");
+  expect(returnOf(router)).toBe(CONSENT);
+  if (factor === "a recovery code") await userEvent.click(screen.getByRole("button", { name: "Use a recovery code" }));
+  await userEvent.type(code, "123456");
+  await userEvent.click(screen.getByTestId("totp-submit"));
+  await expectConsent(router);
+});
+
+it("comes back to the consent page after a first second factor and its recovery codes", async () => {
+  signingIn = "none";
+  afterPassword = "enroll_required";
+  const router = showApp(CONSENT);
+  await password();
+  await userEvent.click(await screen.findByTestId("totp-start"));
+  expect(router.state.location.pathname).toBe("/enroll");
+  await userEvent.type(await screen.findByTestId("totp-code"), "123456");
+  await userEvent.click(screen.getByTestId("totp-submit"));
+  await userEvent.click(await screen.findByTestId("recovery-ack"));
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await expectConsent(router);
+});
+
+it.each(["mfa_pending", "enroll_required"] as const)("carries the consent page's address when the session is %s", async (state) => {
+  signingIn = state;
+  const router = showApp(CONSENT);
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe(state === "mfa_pending" ? "/mfa" : "/enroll"));
+  expect(returnOf(router)).toBe(CONSENT);
+});
+
+it.each(["https://evil.example", "//evil.example/oauth/authorize?a=1", "/t/t1/connections"])("goes to the tenants, not to a return of %s", async (address) => {
+  signingIn = "none";
+  const router = showApp(`/login?return=${encodeURIComponent(address)}`);
+  await password();
+  await userEvent.type(await screen.findByTestId("totp-code"), "123456");
+  await userEvent.click(screen.getByTestId("totp-submit"));
+  expect(await screen.findByRole("heading", { level: 1, name: "Tenants" })).toBeTruthy();
+  expect(router.state.location.pathname).toBe("/tenants");
+});
+
+it("keeps no other page's address at sign-in", async () => {
+  signingIn = "none";
+  const router = showApp("/t/t1/connections");
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+  expect(router.history.location.search).toBe("");
+});
+
+/** Signs in from the page it was sent to, back to the consent page. */
+async function signInAgain(router: ReturnType<typeof showApp>) {
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+  expect(returnOf(router)).toBe(CONSENT);
+  sent = [];
+  await password();
+  await userEvent.type(await screen.findByTestId("totp-code"), "123456");
+  await userEvent.click(screen.getByTestId("totp-submit"));
+  await expectConsent(router);
+}
+
+it.each(["Allow", "Cancel"])("goes to sign-in and back when the session has ended by the time of %s", async (name) => {
+  signingIn = "active";
+  const router = showApp(CONSENT);
+  await screen.findByRole("heading", { level: 1, name: /Claude Code/ });
+  signingIn = "none";
+  await userEvent.click(screen.getByRole("button", { name }));
+  await signInAgain(router);
+});
+
+it("goes to sign-in and back when the session has ended by the time the request is checked", async () => {
+  signingIn = "active";
+  holding.add("POST /api/v1/oauth/authorize/check");
+  const router = showApp(CONSENT);
+  await vi.waitFor(() => expect(held.has("POST /api/v1/oauth/authorize/check")).toBe(true));
+  signingIn = "none";
+  holding.clear();
+  held.get("POST /api/v1/oauth/authorize/check")!(new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }));
+  await signInAgain(router);
+});
+
+const SESSION_KEY = "GET /api/v1/auth/session";
+const sessionReads = () => sent.filter((r) => r.path === "/api/v1/auth/session").length;
+
+it("sends one sign-in, one code and one Continue, whatever is clicked while the session is read again", async () => {
+  signingIn = "none";
+  afterPassword = "enroll_required";
+  const router = showApp(CONSENT);
+  await screen.findByTestId("login-email");
+  const answerSession = async (state: string) => {
+    holding.clear();
+    await act(() => Promise.resolve(held.get(SESSION_KEY)!(new Response(JSON.stringify({ ...SESSION, state })))));
+    held.clear();
+  };
+  holding.add(SESSION_KEY);
+  await password();
+  await vi.waitFor(() => expect(held.has(SESSION_KEY)).toBe(true));
+  expect(screen.getByTestId("login-passkey")).toHaveProperty("disabled", true);
+  await userEvent.click(screen.getByTestId("login-submit"));
+  expect(posts().filter((r) => r.path === "/api/v1/auth/login")).toHaveLength(1);
+  await answerSession("enroll_required");
+
+  await userEvent.click(await screen.findByTestId("totp-start"));
+  await userEvent.type(await screen.findByTestId("totp-code"), "123456");
+  await userEvent.click(screen.getByTestId("totp-submit"));
+  await userEvent.click(await screen.findByTestId("recovery-ack"));
+  holding.add(SESSION_KEY);
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await vi.waitFor(() => expect(held.has(SESSION_KEY)).toBe(true));
+  const reads = sessionReads();
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(sessionReads()).toBe(reads);
+  expect(screen.getByRole("button", { name: "Continue" })).toHaveProperty("disabled", true);
+  await answerSession("active");
+  await expectConsent(router);
+});
+
+it("sends one second factor, whatever is clicked while the session is read again", async () => {
+  signingIn = "mfa_pending";
+  showApp(CONSENT);
+  await userEvent.type(await screen.findByTestId("totp-code"), "123456");
+  holding.add(SESSION_KEY);
+  await userEvent.click(screen.getByTestId("totp-submit"));
+  await vi.waitFor(() => expect(held.has(SESSION_KEY)).toBe(true));
+  await userEvent.click(screen.getByTestId("totp-submit"));
+  expect(posts().filter((r) => r.path === "/api/v1/auth/mfa/totp")).toHaveLength(1);
 });

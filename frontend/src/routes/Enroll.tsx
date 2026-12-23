@@ -73,7 +73,7 @@ export function TotpSetup({
   );
 }
 
-export function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void }) {
+export function RecoveryCodes({ codes, busy = false, onDone }: { codes: string[]; busy?: boolean; onDone: () => void }) {
   const [ack, setAck] = useState(false);
   function download() {
     const url = URL.createObjectURL(new Blob([codes.join("\n") + "\n"], { type: "text/plain" }));
@@ -93,7 +93,7 @@ export function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () =
         <input type="checkbox" className="h-4 w-4 accent-accent" checked={ack} onChange={(e) => setAck(e.target.checked)} data-testid="recovery-ack" />
         I saved these codes
       </label>
-      <Button variant="primary" disabled={!ack} onClick={onDone}>Continue</Button>
+      <Button variant="primary" disabled={!ack || busy} onClick={onDone}>Continue</Button>
     </div>
   );
 }
@@ -103,13 +103,26 @@ export function EnrollPage() {
   const afterAuth = useAfterAuth();
   const [codes, setCodes] = useState<{ list: string[]; state: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   async function passkey() {
+    setBusy(true);
     setError(null);
     try {
       await afterAuth((await registerPasskey("This device")).state);
     } catch {
       setError("Passkey setup was cancelled or failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function finish(state: string) {
+    setBusy(true);
+    try {
+      await afterAuth(state);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -117,14 +130,14 @@ export function EnrollPage() {
     <main className="grid min-h-screen place-items-center px-4">
       <div className="flex w-full max-w-md flex-col gap-6">
         {codes ? (
-          <RecoveryCodes codes={codes.list} onDone={() => void afterAuth(codes.state)} />
+          <RecoveryCodes codes={codes.list} busy={busy} onDone={() => void finish(codes.state)} />
         ) : (
           <>
             <div>
               <h1 className="text-h1 font-semibold">Set up a second factor</h1>
               <p className="mt-1 text-small text-muted">Required for every account.</p>
             </div>
-            <Button variant="primary" onClick={() => void passkey()}>Passkey (recommended)</Button>
+            <Button variant="primary" disabled={busy} onClick={() => void passkey()}>Passkey (recommended)</Button>
             <TotpSetup onConfirmed={(list, state) => setCodes({ list, state })} />
             {error && <p role="alert" className="text-body text-danger">{error}</p>}
           </>

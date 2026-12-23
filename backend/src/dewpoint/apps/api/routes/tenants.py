@@ -87,10 +87,10 @@ async def patch_tenant(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> dict[str, object]:
     t = await _tenant(db, ctx)
+    if body.require_passkey is not None:
+        await service.set_require_passkey(db, ctx.tenant_id, body.require_passkey, ctx.user.id)
     if body.name is not None:
         t.name = body.name
-    if body.require_passkey is not None:
-        t.require_passkey = body.require_passkey
     await db.flush()
     await record(
         db,

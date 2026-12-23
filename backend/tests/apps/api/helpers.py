@@ -2,6 +2,8 @@
 """Shared API test helpers."""
 
 import uuid
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
@@ -9,6 +11,8 @@ from sqlalchemy import text
 
 from dewpoint.core.auth.sessions import SESSION_COOKIE, create_session
 from dewpoint.core.auth.users import create_user
+from dewpoint.core.http import Principal, agent_principal
+from dewpoint.core.models.identity import User
 
 PW = "violet-otter-canyon-42"
 
@@ -87,3 +91,15 @@ async def audited(owner: Any, action: str) -> list[tuple[Any, ...]]:
         found = await s.execute(text("select actor_id, target_id, details from audit_log where action = :a "
                                      "order by seq"), {"a": action})  # fmt: skip
         return [tuple(r) for r in found]
+
+
+@contextmanager
+def as_agent(user: User, tenant_id: uuid.UUID, scopes: Iterable[str]) -> Iterator[Principal]:
+    """Requests made inside act through a grant `user` approved for `tenant_id`, limited to `scopes`."""
+    principal = Principal(user=user, kind="oauth", grant_id=uuid.uuid4(), tenant_id=tenant_id, scopes=tuple(scopes),
+                          client="Test agent")  # fmt: skip
+    mark = agent_principal.set(principal)
+    try:
+        yield principal
+    finally:
+        agent_principal.reset(mark)

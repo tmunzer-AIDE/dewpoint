@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Settings, as in screen 1i: the tenant's name, then its tabs as links (each tab is its own page): Members & roles (4a)
 // and Webhook endpoints (4c-3b), for a platform admin Users (every account, whichever tenant is open), for the
-// tenant's admins and owners its Audit log, and Data retention.
+// tenant's admins and owners its Audit log, Data retention, and Connected apps.
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet } from "@tanstack/react-router";
 import { client, ok } from "../lib/client";
@@ -68,6 +68,15 @@ export function SettingsLayout({ tenantId }: { tenantId: string }) {
           inactiveProps={{ className: "border-transparent text-muted hover:text-ink" }}
         >
           Data retention
+        </Link>
+        <Link
+          to="/t/$tenantId/settings/apps"
+          params={{ tenantId }}
+          className={TAB}
+          activeProps={{ className: "border-accent font-semibold text-ink" }}
+          inactiveProps={{ className: "border-transparent text-muted hover:text-ink" }}
+        >
+          Connected apps
         </Link>
       </nav>
       <Outlet />

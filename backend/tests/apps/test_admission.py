@@ -19,6 +19,7 @@ from dewpoint.core.claims import service as claims
 from dewpoint.core.claims.cipher import ClaimCipher
 from dewpoint.core.db import IsolationError, tenant_scope
 from dewpoint.engine import ENGINE_ABI
+from tests.apps.api.helpers import as_agent
 from tests.apps.test_workflow_ops import ECHO_GRAPH, actor, create, publish, save, update
 from tests.support.graphs import G
 from tests.support.keys import FixtureKeys
@@ -438,3 +439,14 @@ async def test_a_reruns_retry_is_found_under_its_key_only_with_the_version_it_co
         assert found is not None and found.id == made.id
         with pytest.raises(admission.IdempotencyConflictError):
             await admission.admitted_under(s, KEYS, **under, rerun=rerun)
+
+
+async def test_a_request_made_through_a_grant_names_it(ready, owner_sessionmaker, api_sessionmaker) -> None:
+    ctx, wf = ready
+    with as_agent(ctx.user, ctx.tenant_id, ("read", "run")) as agent:
+        through = (await admit(api_sessionmaker, ctx, wf, key="agent")).request
+    by_hand = (await admit(api_sessionmaker, ctx, wf, key="hand")).request
+    async with owner_sessionmaker() as s:
+        found = await s.execute(text("select id, actor_id, oauth_grant_id, oauth_client from run_requests"))
+        rows = {r.id: tuple(r)[1:] for r in found}
+    assert rows == {through.id: (ctx.user.id, agent.grant_id, "Test agent"), by_hand.id: (ctx.user.id, None, None)}

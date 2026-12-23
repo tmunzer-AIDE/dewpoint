@@ -221,7 +221,8 @@ async def test_a_sweep_is_recorded_with_its_lag_and_audited_per_tenant_with_coun
                                         "'retention.sweep' and tenant_id = :t"), {"t": ctx["t"]})).all()  # fmt: skip
     assert tuple(row) == (True, True, 0)
     assert [(e.tenant_id, e.actor_id, e.details) for e in entries] == [
-        (ctx["t"], None, {"runs": 1, "requests": 1, "events": 0, "csv_uploads": 0, "schedules": 0}),
+        (ctx["t"], None, {"runs": 1, "requests": 1, "events": 0, "csv_uploads": 0, "schedules": 0,
+                          "oauth_grants": 0}),
     ]  # fmt: skip
     held = await tree(owner_sessionmaker, ctx, OLD, sub_ago=None)  # its root ended 2 days ago: 1 day past the cutoff
     later = await sweep.sweep(retention_sessionmaker)
@@ -266,3 +267,32 @@ async def test_every_endpoints_events_go_in_one_sweep(owner_sessionmaker, ingres
               "cast(:ago as interval) where tenant_id = :t", ago=OLD, t=t)  # fmt: skip
     assert (await sweep.sweep_tenant(retention_sessionmaker, ctx["t"])).events == 2
     assert await count(owner_sessionmaker, "select count(*) from inbound_events where tenant_id = :t", t=t) == 0
+
+
+async def test_a_grant_goes_ninety_days_after_its_end_with_its_values(
+    owner_sessionmaker, retention_sessionmaker
+) -> None:
+    """Whatever the tenant's own retention. One nobody ended ends with its year; a live one stays."""
+    ctx = await tenant(owner_sessionmaker)
+
+    async def grant(name: str, ended: str | None, expires: str) -> None:
+        await sql(owner_sessionmaker, "with g as (insert into oauth_grants (tenant_id, user_id, client_id, "
+                  "client_name, client_host, redirect_host, scopes, expires_at, ended_at, end_reason) values (:t, :u, "
+                  "'https://a.example/c', :n, 'a.example', 'localhost', '{read}', now() + cast(cast(:x as text) as "
+                  "interval), now() + cast(cast(:e as text) as interval), case when cast(:e as text) is not null then "
+                  "'expired' end) returning *) insert into oauth_tokens (kind, digest, grant_id, tenant_id, user_id, "
+                  "expires_at) select 'refresh', sha256(cast(client_name as bytea)), id, tenant_id, user_id, now() "
+                  "from g", t=ctx["t"], u=ctx["u"], n=name, e=ended, x=expires)  # fmt: skip
+
+    await grant("old", "-91 days", "100 days")
+    await grant("older", "-300 days", "100 days")
+    await grant("forgotten", None, "-91 days")
+    await grant("recent", "-89 days", "100 days")
+    await grant("lapsed", None, "-89 days")
+    await grant("live", None, "100 days")
+    swept = await sweep.sweep_tenant(retention_sessionmaker, ctx["t"], batch=2)
+    assert swept.oauth_grants == 3
+    async with owner_sessionmaker() as s:
+        left = await s.execute(text("select client_name, (select count(*) from oauth_tokens t where t.grant_id = g.id) "
+                                    "from oauth_grants g order by client_name"))  # fmt: skip
+        assert [tuple(r) for r in left] == [("lapsed", 1), ("live", 1), ("recent", 1)]

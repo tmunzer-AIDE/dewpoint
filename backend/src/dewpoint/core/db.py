@@ -53,6 +53,14 @@ async def user_scope(session: AsyncSession, user_id: uuid.UUID) -> None:
     await _set_scope(session, "", str(user_id))
 
 
+async def agent_scope(session: AsyncSession, grant_id: uuid.UUID, client: str) -> None:
+    """Names the OAuth grant, and its client, that this transaction acts through."""
+    await session.execute(
+        text("select set_config('app.oauth_grant_id', :g, true), set_config('app.oauth_client', :c, true)"),
+        {"g": str(grant_id), "c": client},
+    )
+
+
 class IsolationError(RuntimeError):
     pass
 

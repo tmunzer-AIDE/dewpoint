@@ -15,11 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dewpoint.apps.api.deps import get_keyring
 from dewpoint.apps.api.responses import NodeTypeOut, OptionsOut, TriggerTypeOut
-from dewpoint.core.authz.permissions import ROLE_PERMISSIONS, P
+from dewpoint.core.authz.permissions import P
 from dewpoint.core.connections.declared import declared_types
 from dewpoint.core.crypto.keyring import Keyring
 from dewpoint.core.db import tenant_scope
-from dewpoint.core.http import TenantContext, active_session, get_db, require
+from dewpoint.core.http import TenantContext, get_db, require, signed_in
 from dewpoint.core.models.connections import Connection
 from dewpoint.core.plugins import asking, calls, registry
 
@@ -110,7 +110,7 @@ def palette(rows: Iterable[Any]) -> list[dict[str, Any]]:
     return NODE_TYPES.dump_python(NODE_TYPES.validate_python(shown), mode="json")  # type: ignore[no-any-return]
 
 
-@router.get("/node-types", dependencies=[Depends(active_session)], response_model=list[NodeTypeOut])
+@router.get("/node-types", dependencies=[Depends(signed_in)], response_model=list[NodeTypeOut])
 async def node_types(request: Request, db: AsyncSession = Depends(get_db, scope="function")) -> Response:
     """The editor's palette: the registered node types. A raw Response skips FastAPI's response model, so each row is
     checked against NodeTypeOut here, as /trigger-types does, off the event loop as the compression is: the catalog
@@ -122,7 +122,7 @@ async def node_types(request: Request, db: AsyncSession = Depends(get_db, scope=
 TRIGGER_TYPES = TypeAdapter(list[TriggerTypeOut])
 
 
-@router.get("/trigger-types", dependencies=[Depends(active_session)], response_model=list[TriggerTypeOut])
+@router.get("/trigger-types", dependencies=[Depends(signed_in)], response_model=list[TriggerTypeOut])
 async def trigger_types(request: Request, db: AsyncSession = Depends(get_db, scope="function")) -> Response:
     """The triggers the synced plugins declare (plugins-3 D17): an endpoint for one is set up as it says, a binding
     filters on its topic pointer, and a topic's schema types a workflow's trigger."""
@@ -214,8 +214,8 @@ async def node_options(
     revision: int | None = None
     type_hash: str | None = None
     if body.connection_id is not None:
-        if P.CONNECTION_USE not in ROLE_PERMISSIONS[ctx.role]:
-            raise HTTPException(403, detail={"error": "forbidden"})
+        if P.CONNECTION_USE not in ctx.permissions:
+            raise ctx.refusal(P.CONNECTION_USE)
         conn = (
             await db.execute(
                 select(Connection).where(Connection.id == body.connection_id, Connection.tenant_id == ctx.tenant_id)

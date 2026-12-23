@@ -7,9 +7,12 @@ from pydantic import StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dewpoint.core.auth.oauth import end_grants_of, person_lock
 from dewpoint.core.auth.passwords import hash_password, policy_violations
 from dewpoint.core.auth.sessions import revoke_all
+from dewpoint.core.db import tenant_scope, user_scope
 from dewpoint.core.models.identity import User
+from dewpoint.core.models.tenancy import Membership
 
 # Deliberately lenient: self-hosted customers use internal/special-use domains (.local, .internal, .test)
 # that RFC-strict validators reject. Uniqueness is case-insensitive (see ix_users_email_lower).
@@ -57,11 +60,24 @@ async def create_user(s: AsyncSession, *, email: str, password: str, platform_ad
     return user
 
 
-async def set_password(s: AsyncSession, user: User, password: str) -> None:
-    """A new password set for the user by someone else (an administrator, the CLI): every session of theirs ends.
-    Their second factor stays as it is, so the password alone signs no one in. `user` is locked (`locked_user`)."""
+async def set_password(s: AsyncSession, user_id: uuid.UUID, password: str, *, by: uuid.UUID | None) -> User | None:
+    """A new password set for the user by someone else (`by`, an administrator; None, the CLI): every session of theirs
+    ends, and every OAuth grant, in every tenant. Their second factor stays as it is, so the password alone signs no
+    one in. The account, locked to the transaction's end, or None when there is none. Call it before auditing anything;
+    it leaves the transaction in no tenant's scope."""
+    await person_lock(s, user_id)  # before the account's row, which a consent holding this lock takes a share of
+    user = await locked_user(s, user_id)
+    if user is None:
+        return None
     if v := policy_violations(password, user.email):
         raise PasswordPolicyError(v)
     user.password_hash, user.password_changed_at = hash_password(password), datetime.now(UTC)
     await revoke_all(s, user.id)
     await s.flush()
+    await user_scope(s, user.id)
+    theirs = select(Membership.tenant_id).where(Membership.user_id == user.id)
+    for tenant_id in sorted((await s.execute(theirs)).scalars()):  # in id order, as the audit logs' locks are taken
+        await tenant_scope(s, tenant_id)
+        await end_grants_of(s, tenant_id=tenant_id, user_id=user.id, by=by, reason="password_set")
+    await tenant_scope(s, None)
+    return user

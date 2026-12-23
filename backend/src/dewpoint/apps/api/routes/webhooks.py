@@ -28,7 +28,7 @@ from dewpoint.apps.api.responses import (
     WorkflowBindingsOut,
 )
 from dewpoint.apps.api.routes.run_requests import key_unusable
-from dewpoint.core.authz.permissions import ROLE_PERMISSIONS, P
+from dewpoint.core.authz.permissions import P
 from dewpoint.core.crypto.ingress import IngressKey
 from dewpoint.core.crypto.keyring import Keyring
 from dewpoint.core.http import TenantContext, get_db, require
@@ -255,7 +255,7 @@ async def list_events(
     ctx: TenantContext = Depends(require(P.WORKFLOW_VIEW)),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> dict[str, object]:
-    admin = P.TENANT_MANAGE in ROLE_PERMISSIONS[ctx.role]  # dead events are listed to admins only
+    admin = P.TENANT_MANAGE in ctx.permissions  # dead events are listed to admins only
     found = await webhooks.events_of(db, endpoint_id, status, dead=admin,
                                      kept_after=await retention.cutoff(db, ctx.tenant_id))  # fmt: skip
     return {"events": [webhooks.event_body(e) for e in found]}

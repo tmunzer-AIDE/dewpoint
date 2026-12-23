@@ -15,7 +15,7 @@ from dewpoint.apps import admission
 from dewpoint.apps.dispatcher import dispatch as dispatch_module
 from dewpoint.core.db import tenant_scope
 from dewpoint.core.runs import service
-from tests.apps.api.helpers import member_client
+from tests.apps.api.helpers import as_agent, member_client
 from tests.apps.dispatcher.inbound import endpoint
 from tests.apps.dispatcher.support import begin, workers
 from tests.apps.test_admission import TOKEN, admit, current, published
@@ -180,6 +180,28 @@ async def test_an_item_names_its_workflow_who_asked_a_requested_cancel_and_where
     items = {i["id"]: i for i in await listed(app, owner_sessionmaker, api_settings, ctx)}
     assert items[str(ticked)]["trigger"] == {"source": "schedule", "schedule": None, "endpoint": None, "rerun_of": None}
     assert items[str(hooked)]["trigger"] == {"source": "webhook", "schedule": None, "endpoint": None, "rerun_of": None}
+
+
+async def test_an_agents_run_says_which_agent_started_it_in_the_list_and_on_its_page(
+    app, ready, owner_sessionmaker, api_sessionmaker, dispatch_sessionmaker, api_settings
+) -> None:
+    ctx, wf, _ = ready
+    await workers(owner_sessionmaker)
+    schedule_id = await schedule(api_sessionmaker, ctx, wf)
+    with as_agent(ctx.user, ctx.tenant_id, ("read", "run")):
+        started = await ran(api_sessionmaker, owner_sessionmaker, dispatch_sessionmaker, api_settings, ctx, wf, "s",
+                            "succeeded")  # fmt: skip
+        waiting = await requested(api_sessionmaker, ctx, wf, "w")
+    by_hand = await requested(api_sessionmaker, ctx, wf, "h")
+    ticked = await requested(api_sessionmaker, ctx, wf, "t", source="schedule", trigger_id=schedule_id)
+    expected = {str(started): "Test agent", str(waiting): "Test agent", str(by_hand): None, str(ticked): None}
+    items = await listed(app, owner_sessionmaker, api_settings, ctx)
+    assert {i["id"]: i["started_with"] for i in items} == expected
+    viewer, _ = await member_client(app, owner_sessionmaker, api_settings, ctx.tenant_id, "viewer")
+    for run_id, client in expected.items():
+        run = (await viewer.get(f"/api/v1/t/{ctx.tenant_id}/runs/{run_id}")).json()
+        assert run["started_with"] == client
+        assert run["started_by"] == (None if run_id == str(ticked) else ctx.user.email)
 
 
 @pytest.mark.parametrize("params", [{"status": "awaiting_approval"}, {"draft": "yes"}, {"source": "import"}])

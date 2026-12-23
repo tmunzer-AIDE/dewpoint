@@ -7,6 +7,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from dewpoint.core.http import SAFE_METHODS, agent_principal
+
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
@@ -25,13 +27,35 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+TENANT_PATHS = "/api/v1/t/"
+CATALOGUES = {"/api/v1/node-types", "/api/v1/trigger-types", "/api/v1/connection-types"}
+
+
+def _carries_agent_token(headers: Headers) -> bool:
+    for value in headers.getlist("Authorization"):
+        parts = value.split(maxsplit=1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].startswith("dwpoa_"):
+            return True
+    return False
+
+
 class ClientHeaderMiddleware(BaseHTTPMiddleware):
     """Unsafe /api requests must carry X-Dewpoint-Client: web. The custom header forces a CORS preflight,
-    blocking cross-site form posts even on unauthenticated endpoints such as login."""
+    blocking cross-site form posts even on unauthenticated endpoints such as login.
+
+    A request made in-process for an agent (`agent_principal`) comes from no browser and needs no such header; it
+    reaches a tenant's routes and the catalogues, and nothing else, sign-in included. An agent's token sent to /api
+    from the network is refused, whatever session comes with it: one request never has two identities."""
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        if request.url.path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}:
-            if request.headers.get("X-Dewpoint-Client") != "web":
+        path = request.url.path
+        if agent_principal.get() is not None:
+            if not path.startswith(TENANT_PATHS) and path not in CATALOGUES:
+                return JSONResponse({"error": "unauthenticated"}, status_code=401)
+        elif path.startswith("/api/"):
+            if _carries_agent_token(request.headers):
+                return JSONResponse({"error": "unauthenticated"}, status_code=401)
+            if request.method not in SAFE_METHODS and request.headers.get("X-Dewpoint-Client") != "web":
                 return JSONResponse({"error": "forbidden"}, status_code=403)
         return await call_next(request)
 

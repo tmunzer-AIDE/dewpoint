@@ -6,8 +6,8 @@ What goes, once past the tenant's cutoff: a terminal root's whole tree (its runs
 secret index, and its request with its envelope, together), never while any run of it is running or its request is
 queued or starting; a terminal request that never started, with its inputs; a terminal event, its endpoint's and its
 tenant's retained counters freed under their rows' locks (the lock order: tenant, endpoint, counter, event). Each
-item's failure counts go with it. Whatever the cutoff: an expired upload, and a schedule's tombstone once the sync
-recorded Temporal's schedule gone.
+item's failure counts go with it. Whatever the cutoff: an expired upload, a schedule's tombstone once the sync
+recorded Temporal's schedule gone, and an OAuth grant, with its codes and tokens, 90 days after it ended.
 
 One sweep runs at a time; were two ever to, a tenant's batches still delete its trees and requests in turn, never in a
 deadlock. Each batch counts what it deleted, in its own transaction, so a sweep that stops loses no count: resumed, it
@@ -32,6 +32,7 @@ from dewpoint.core.workflows import drafts
 log = structlog.get_logger("dewpoint.retention")
 BATCH = 100
 KEPT = timedelta(days=30)  # a sweep's record, then it goes
+GRANTS_KEPT = timedelta(days=90)  # an OAuth grant, once ended
 _LOCK = text("SELECT pg_try_advisory_lock(hashtextextended('dewpoint:retention', 0))")
 _UNLOCK = text("SELECT pg_advisory_unlock(hashtextextended('dewpoint:retention', 0))")
 _IN_TURN = text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
@@ -67,6 +68,12 @@ _TOMBSTONES = text(
     "AND synced_generation = generation ORDER BY id LIMIT :n) AND deleted_at IS NOT NULL "
     "AND synced_generation = generation"
 )
+# A grant nobody ended ends with its year.
+_GRANTS = text(
+    "DELETE FROM oauth_grants WHERE id IN (SELECT id FROM oauth_grants "
+    "WHERE coalesce(ended_at, expires_at) <= statement_timestamp() - cast(:kept as interval) "
+    "ORDER BY coalesce(ended_at, expires_at), id LIMIT :n)"
+)
 _LAG = text(
     "SELECT extract(epoch FROM greatest("
     "(SELECT :cutoff - min(r.ended_at) FROM runs r WHERE r.parent_run_id IS NULL AND r.status <> 'running' "
@@ -81,14 +88,15 @@ _LAG = text(
 
 @dataclass
 class Swept:
-    """What one tenant's sweep deleted: run trees, requests that never started, events, uploads, tombstones; and its
-    lag at its end, in seconds."""
+    """What one tenant's sweep deleted: run trees, requests that never started, events, uploads, tombstones, OAuth
+    grants; and its lag at its end, in seconds."""
 
     runs: int = 0
     requests: int = 0
     events: int = 0
     csv_uploads: int = 0
     schedules: int = 0
+    oauth_grants: int = 0
     lag_s: float = field(default=0.0, compare=False)
 
     def counts(self) -> dict[str, int]:
@@ -185,11 +193,16 @@ async def _tombstones(s: AsyncSession, tenant_id: uuid.UUID, cutoff: datetime, n
     return done, done
 
 
+async def _oauth_grants(s: AsyncSession, tenant_id: uuid.UUID, cutoff: datetime, n: int) -> tuple[int, int]:
+    done = int((await s.execute(_GRANTS, {"kept": GRANTS_KEPT, "n": n})).rowcount)  # type: ignore[attr-defined]
+    return done, done
+
+
 # A batch: (what it chose, what it deleted). Another batch may have deleted what it chose: it counts only its own.
 Batch = Callable[[AsyncSession, uuid.UUID, datetime, int], Awaitable[tuple[int, int]]]
 KINDS: tuple[tuple[str, Batch], ...] = (
     ("runs", _trees), ("requests", _unstarted), ("events", _events), ("csv_uploads", _uploads),
-    ("schedules", _tombstones),
+    ("schedules", _tombstones), ("oauth_grants", _oauth_grants),
 )  # fmt: skip
 COUNTED = tuple(kind for kind, _ in KINDS)
 

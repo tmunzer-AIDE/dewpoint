@@ -49,11 +49,12 @@ import asyncio, json, sys, uuid
 from dewpoint.apps import workflow_ops
 from dewpoint.core.auth.sessions import create_session
 from dewpoint.core.auth.users import create_user
+from dewpoint.core.authz.permissions import ROLE_PERMISSIONS
 from dewpoint.core.config import get_settings
 from dewpoint.core.crypto.kek import KekSet
 from dewpoint.core.crypto.keyring import Keyring
 from dewpoint.core.db import make_engine, make_sessionmaker, tenant_scope
-from dewpoint.core.http import TenantContext
+from dewpoint.core.http import Principal, TenantContext
 from dewpoint.core.tenancy.service import create_tenant
 from dewpoint.core.workflows import service as workflows
 from sqlalchemy import text
@@ -78,7 +79,8 @@ async def seed():
                                      slug=f"csv-{uuid.uuid4().hex[:8]}", owner_id=user.id)
         session, token = await create_session(s, user_id=user.id, state="active", methods=["password", "totp"],
                                               settings=settings, ip=None, user_agent=None)
-    ctx = TenantContext(tenant_id=tenant.id, user=user, role="owner", session=None)
+    ctx = TenantContext(tenant_id=tenant.id, user=user, role="owner", principal=Principal(user, "session", session),
+                        permissions=ROLE_PERMISSIONS["owner"])
     async with sm() as s, s.begin():
         await tenant_scope(s, tenant.id)
         wf = await workflows.create_workflow(s, ctx, name="CSV probe", draft=GRAPH)

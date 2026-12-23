@@ -7,6 +7,7 @@ version's input, masking what's sensitive."""
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -18,7 +19,7 @@ from dewpoint.core.auth.users import create_user
 from dewpoint.core.claims import service as claims
 from dewpoint.core.claims.cipher import ClaimCipher
 from dewpoint.core.db import tenant_scope
-from dewpoint.core.http import TenantContext
+from dewpoint.core.http import Principal
 from dewpoint.core.runs import service as runs
 from dewpoint.engine.handles import ClaimRef, StoredClaim, resolve_value
 from tests.apps.api.helpers import PW, member_client
@@ -642,7 +643,7 @@ async def test_the_start_form_names_its_version_and_who_published_it(
     assert datetime.fromisoformat(form["published_at"]).tzinfo is not None
     async with owner_sessionmaker() as s, s.begin():
         leaver = await create_user(s, email=f"{uuid.uuid4().hex[:8]}@corp.test", password=PW)
-    by = TenantContext(tenant_id=ctx.tenant_id, user=leaver, role="editor", session=None)  # type: ignore[arg-type]
+    by = replace(ctx, user=leaver, principal=Principal(leaver, "session"))
     await published_again(api_sessionmaker, by, wf, api_settings)
     async with owner_sessionmaker() as s, s.begin():
         await s.execute(text("delete from users where id = :u"), {"u": leaver.id})

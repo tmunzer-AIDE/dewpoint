@@ -31,6 +31,7 @@ async function renderAt(path: string) {
     createRoute({ getParentRoute: () => root, path: "/t/$tenantId/workflows/$workflowId", component: page("editor page") }),
     createRoute({ getParentRoute: () => root, path: "/t/$tenantId/settings/audit", component: page("audit page") }),
     createRoute({ getParentRoute: () => root, path: "/t/$tenantId/settings/retention", component: page("retention page") }),
+    createRoute({ getParentRoute: () => root, path: "/t/$tenantId/settings/apps", component: page("apps page") }),
   ];
   const router = createRouter({ routeTree: root.addChildren(routes), history: createMemoryHistory({ initialEntries: [path] }) });
   render(
@@ -168,4 +169,11 @@ it("offers the audit log only to an admin or owner of the tenant; the retention 
   fireEvent.keyDown(document, { key: "k", metaKey: true });
   expect(await screen.findByRole("option", { name: "Data retention" })).toBeTruthy();
   expect(screen.queryByRole("option", { name: "Audit log" })).toBeNull();
+});
+
+it("offers Connected apps to every member", async () => {
+  const router = await renderAt("/t/t2/connections"); // an editor there
+  fireEvent.keyDown(document, { key: "k", metaKey: true });
+  await userEvent.click(await screen.findByRole("option", { name: "Connected apps" }));
+  expect(router.state.location.pathname).toBe("/t/t2/settings/apps");
 });

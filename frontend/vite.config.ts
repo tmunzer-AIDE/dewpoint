@@ -6,7 +6,10 @@ import { thirdPartyNotices } from "./scripts/third-party-notices.mjs";
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), thirdPartyNotices()], // the notices ship in dist, so in the web image
-  server: { proxy: { "/api": "http://localhost:8000", "/health": "http://localhost:8000" } },
+  // The API's paths, as nginx.conf sends them; /oauth/authorize is a page of the app.
+  server: {
+    proxy: Object.fromEntries(["/api", "/health", "/mcp", "/oauth/token", "/.well-known/oauth-"].map((path) => [path, "http://localhost:8000"])),
+  },
   build: { sourcemap: false },
   test: {
     environment: "jsdom",

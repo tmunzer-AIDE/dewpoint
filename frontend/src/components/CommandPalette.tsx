@@ -159,6 +159,15 @@ export function CommandPalette() {
                     Data retention
                   </Command.Item>
                 )}
+                {params.tenantId && (
+                  <Command.Item
+                    value="Connected apps"
+                    className={PALETTE_ITEM}
+                    onSelect={() => go(() => navigate({ to: "/t/$tenantId/settings/apps", params: { tenantId: params.tenantId! } }))}
+                  >
+                    Connected apps
+                  </Command.Item>
+                )}
                 <Command.Item value="Security" className={PALETTE_ITEM} onSelect={() => go(() => navigate({ to: "/account/security" }))}>
                   Security
                 </Command.Item>

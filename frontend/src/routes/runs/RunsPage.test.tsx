@@ -440,3 +440,17 @@ describe("starting a run from the Runs page (the run form design §5.1; the Entr
     expect(screen.queryByRole("dialog", { name: "Choose a workflow" })).toBeNull();
   });
 });
+
+it("says which connected app started a run, after who asked or the run it repeats", async () => {
+  const manual = { source: "manual" as const, schedule: null, endpoint: null, rerun_of: null };
+  answers.push(() => new Response(JSON.stringify([
+    item("aaaa1111-0001", local(10, 0, 0), { started_by: "ada@example.com", started_with: "Claude Code", trigger: manual }),
+    item("bbbb2222-0002", local(9, 0, 0), { started_with: "Claude Code", trigger: { ...manual, source: "rerun", rerun_of: "2c4f8e91-0000" } }),
+    item("cccc3333-0003", local(8, 0, 0), { started_with: "Claude Code", trigger: manual }),
+  ])));
+  show();
+  await screen.findByRole("link", { name: "aaaa1111" });
+  expect(cells("aaaa1111")[3]).toBe("By handada@example.com, with Claude Code");
+  expect(cells("bbbb2222")[3]).toBe("Re-runof 2c4f8e91, with Claude Code");
+  expect(cells("cccc3333")[3]).toBe("By handwith Claude Code");
+});

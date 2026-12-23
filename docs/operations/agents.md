@@ -1,0 +1,132 @@
+# Connecting an AI agent
+
+Dewpoint serves an MCP endpoint at `<public origin>/mcp`, so an AI agent such as Claude Code can work in a tenant. A
+person connects the agent through an OAuth sign-in; from then on it acts as that person, within what they allowed.
+
+In this release the endpoint has one tool, `whoami`: the person, the tenant, their role and the scopes they granted.
+The tools that read, write, simulate and run workflows are still to come.
+
+## Connect one
+
+Give the agent the address shown under **Settings → Connected apps**. With Claude Code:
+
+```bash
+claude mcp add --transport http dewpoint https://<host>/mcp
+claude mcp login dewpoint
+```
+
+The agent opens Dewpoint in the browser. The person signs in and sees who is asking: the app's name, the host that
+published its description and the host that receives the answer. They pick the tenant, untick the scopes they don't
+want to give, and choose **Allow**. A connection is for one tenant, and consent is asked every time an app connects.
+
+The app's name is its own claim, and anyone can publish a description. Check the two hosts, not the name. An answer
+that goes to "this computer" could be received by any program on it.
+
+## What an agent can do
+
+An agent has the permissions of its scopes that the person's role also has. A change of role applies to its next
+request.
+
+| Scope | Permissions | What it allows | Role needed |
+|---|---|---|---|
+| `read` | `tenant.view`, `workflow.view`, `run.view`, `connection.view`, `member.view` | read workflows, runs, connections (never their secrets) and members | any |
+| `draft` | `workflow.edit`, `connection.use` | create workflows, change and validate drafts, use a connection to fill a step's choices | editor |
+| `run` | `run.start`, `run.cancel` | start, re-run and cancel published workflows | operator |
+
+`read` is part of every connection. Simulating a draft, or running one of its reading steps live, needs both `draft`
+and `run`.
+
+No agent can do these, whatever its person's role:
+
+- publish a workflow, or run a writing step of a draft live;
+- change connections, schedules or webhook endpoints;
+- manage people or the tenant, or read the audit log.
+
+An agent's token works at `/mcp` only: sent to `/api/`, it is refused.
+
+### What an agent reads can try to steer it
+
+Run results, Mist data and webhook payloads can hold text written by someone else to give the agent orders. Dewpoint
+can't stop an agent from following it; the scopes limit what it can then do. With `run`, it can start any workflow
+that a person published, writing steps included. Leave `run` unticked for an agent that reads data you don't trust.
+
+## What it needs
+
+- **HTTPS**, except on `localhost`. Claude Code sends its credentials only to an HTTPS address or to `localhost`.
+  Dewpoint doesn't terminate TLS: put a proxy in front of `web` ([README](../../README.md#beyond-localhost)).
+- **The right public origin.** `DEWPOINT_PUBLIC_ORIGIN` must be the address agents use: tokens are issued for
+  `<public origin>/mcp` and nothing else.
+- **No other sign-in in front of `/mcp`.** The agent's token travels in the `Authorization` header, so a proxy that
+  asks for its own credentials there locks agents out.
+- **A second factor on the person's account**, proven in the last 5 minutes: the consent page asks for it again when
+  needed. In a tenant that requires a passkey, the person must have signed in with one. With
+  `DEWPOINT_MFA_REQUIRED=false`, a person who has no second factor can't add one, so they can't connect an agent.
+- **Outbound HTTPS from the `api` service** to the hosts that publish the agents' descriptions
+  ([outbound network access](egress.md#agents-descriptions)).
+- **A Dewpoint reachable from the internet, for a hosted agent.** One that runs in its vendor's cloud calls `/mcp`
+  from there.
+
+### Which agents can connect
+
+Those that identify themselves with a Client ID Metadata Document: their `client_id` is the HTTPS address of a JSON
+document with their name and redirect addresses. Claude Code does. Dewpoint has no dynamic client registration and no
+client secrets, and it requires PKCE (S256). A redirect address must be HTTPS, or HTTP to `localhost`, `127.0.0.1` or
+`[::1]`: a custom scheme (`someapp://`) is refused.
+
+## How long a connection lasts
+
+| | Good for |
+|---|---|
+| Authorization code | 60 seconds, once |
+| Access token | 1 hour |
+| Refresh token | 30 days, once: each use gives a new one |
+| Connection | 1 year from the consent, whatever its use |
+
+So an agent left unused for 30 days has to connect again. Codes and tokens are stored as digests only.
+
+## What ends a connection
+
+Each of these takes effect at once: the agent's next call to `/mcp` is answered 401, and its tokens can't be renewed.
+
+| What happens | Reason in the audit log |
+|---|---|
+| Someone chooses **Disconnect** under **Settings → Connected apps**: the person, or an admin or owner for anyone's (**Everyone's**) | `disconnected` |
+| The person is removed from the tenant. Adding them back doesn't restore it | `member_removed` |
+| An administrator sets the person's password, in the web app or with `dewpoint admin reset-password`: all their connections, in every tenant | `password_set` |
+| The tenant starts requiring a passkey (`require_passkey`): every connection in it | `passkey_required` |
+| A refresh token or an authorization code is used a second time, which can mean that it was stolen | `refresh_reuse`, `code_reuse` |
+| Its time runs out | `expired` |
+
+A person who changes their own password keeps their connections. An agent that loses the answer to a refresh and tries
+again with the same token is disconnected as `refresh_reuse`: connect it again.
+
+## What is recorded
+
+- **The audit log** has `oauth.grant.create` and `oauth.grant.revoke`, with the app's name, its `client_id` and the
+  scopes; a revocation has its reason too. `expired` is written when an agent presents an expired refresh token, or
+  when a consent's code was never used; a connection that nobody uses again lapses without an entry.
+- **Every entry an agent's request writes** names the person, and in its details the agent:
+  `"via": {"kind": "oauth", "grant_id": "…", "client": "…"}`.
+- **A run an agent started** shows "with" and the app's name beside the person who started it.
+- **Reads aren't audited.** "Last used" under **Connected apps** is their only trace.
+
+An ended connection leaves **Connected apps** at once; the [retention](retention.md) sweep deletes it 90 days later.
+The audit log keeps its entries.
+
+## Limits
+
+- There is no rate limit per agent. A tenant's [run slots](runs.md#slots) and each connection's
+  [rate limits](egress.md#rate-limits) apply to an agent's runs as to any other.
+- A person's consent requests are limited to 30 in 15 minutes. Opening the page counts as one, and so does each
+  **Allow** or **Cancel**.
+
+## When an agent can't connect
+
+| What the person or the agent sees | Cause |
+|---|---|
+| "Dewpoint couldn't fetch the app's description from its publisher" | The `api` service can't reach the publisher's host, or it isn't a public address ([outbound network access](egress.md#agents-descriptions)). |
+| "The app's published description isn't valid" | The description breaks a rule above; the word in brackets says which. |
+| "This request asks for its answer at an address the app didn't list" | The redirect address isn't in the app's description. |
+| "Too many attempts" | The limit above. Wait 15 minutes. |
+| 403 `forbidden` from `/mcp` | The request's `Origin` header isn't `DEWPOINT_PUBLIC_ORIGIN`. |
+| 401 `unauthenticated` from `/mcp` | No token, or its connection expired or was ended: connect again. |

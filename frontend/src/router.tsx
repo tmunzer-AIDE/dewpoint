@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-import { Navigate, Outlet, createRootRoute, createRoute, createRouter, useParams } from "@tanstack/react-router";
+import { Navigate, Outlet, createRootRoute, createRoute, createRouter, useParams, useRouter } from "@tanstack/react-router";
+import { useState } from "react";
 import { Shell } from "./components/Shell";
 import { unsavedWork } from "./lib/leaving";
+import * as returnTo from "./lib/returnTo";
 import { useSession } from "./lib/session";
 import { useAfterAuth } from "./lib/useAfterAuth";
 import { AuditLogPage } from "./routes/AuditLog";
+import { ConnectedApps } from "./routes/ConnectedApps";
 import { ConnectionsPage } from "./routes/Connections";
 import { validateRunsSearch } from "./lib/runs";
 import { LazyEditor } from "./routes/editor/LazyEditor";
 import { EnrollPage } from "./routes/Enroll";
 import { LoginPage } from "./routes/Login";
 import { MembersPage } from "./routes/Members";
+import { OAuthAuthorizePage } from "./routes/OAuthAuthorize";
 import { NotFound, ScreenError } from "./routes/Problems";
 import { UsersPage } from "./routes/Users";
 import { MfaPage } from "./routes/Mfa";
@@ -30,21 +34,39 @@ declare module "@tanstack/react-router" {
   }
 }
 
+/** The address the browser is at, its query untouched: the router's own reads each value as JSON, and a `state` of digits
+ * or of JSON would come back changed. */
+function useAddress(): { pathname: string; search: string } {
+  const { history } = useRouter();
+  // Once: a navigation under way has already moved the history on while this screen is still shown.
+  return useState(() => ({ pathname: history.location.pathname, search: history.location.search }))[0];
+}
+
+/** To a sign-in step, which keeps the consent page's address to come back to. */
+function ToSignIn({ step }: { step: "/login" | "/mfa" | "/enroll" }) {
+  const { pathname, search } = useAddress();
+  return <Navigate to={step} search={returnTo.searchFor(pathname + search)} />;
+}
+
 /** Sends each session state to its screen; renders children only for fully signed-in sessions. */
 function RequireActive() {
   const session = useSession();
   if (session.isPending) return <p className="p-6 text-body text-muted">Loading…</p>;
   // Work an editor couldn't save stays on screen when the session ends (4b ruling 22): never swapped for the sign-in
   // page under it. "Sign in again" is a router navigation, so the editor has its say first.
-  if (!session.data) return unsavedWork() ? <Shell sessionEnded /> : <Navigate to="/login" />;
-  if (session.data.state === "mfa_pending") return <Navigate to="/mfa" />;
-  if (session.data.state === "enroll_required") return <Navigate to="/enroll" />;
+  if (!session.data) return unsavedWork() ? <Shell sessionEnded /> : <ToSignIn step="/login" />;
+  if (session.data.state === "mfa_pending") return <ToSignIn step="/mfa" />;
+  if (session.data.state === "enroll_required") return <ToSignIn step="/enroll" />;
   return <Shell />;
 }
 
 function Login() {
   const afterAuth = useAfterAuth();
-  return <LoginPage navigateByState={(state) => void afterAuth(state)} />;
+  return <LoginPage navigateByState={afterAuth} />;
+}
+
+function OAuthAuthorize() {
+  return <OAuthAuthorizePage query={useAddress().search} />;
 }
 
 // A tenant's screens are keyed by the tenant: switching tenants mounts them afresh, so nothing typed for one tenant (a
@@ -125,16 +147,22 @@ function Retention() {
   return <RetentionPage key={tenantId} tenantId={tenantId} />;
 }
 
+function Apps() {
+  const { tenantId } = useParams({ from: "/app/t/$tenantId/settings/apps" });
+  return <ConnectedApps key={tenantId} tenantId={tenantId} />;
+}
+
 // A screen that throws while it's drawn, and an address that names none, are said in the page's place: never a blank
 // page. On the root, so every router made from these routes (the app's, a test's) has both.
 const rootRoute = createRootRoute({ component: Outlet, errorComponent: ScreenError, notFoundComponent: NotFound });
-const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: "/login", component: Login });
-const mfaRoute = createRoute({ getParentRoute: () => rootRoute, path: "/mfa", component: MfaPage });
-const enrollRoute = createRoute({ getParentRoute: () => rootRoute, path: "/enroll", component: EnrollPage });
+const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: "/login", component: Login, validateSearch: returnTo.validateSearch });
+const mfaRoute = createRoute({ getParentRoute: () => rootRoute, path: "/mfa", component: MfaPage, validateSearch: returnTo.validateSearch });
+const enrollRoute = createRoute({ getParentRoute: () => rootRoute, path: "/enroll", component: EnrollPage, validateSearch: returnTo.validateSearch });
 const appRoute = createRoute({ getParentRoute: () => rootRoute, id: "app", component: RequireActive });
 const indexRoute = createRoute({ getParentRoute: () => appRoute, path: "/", component: () => <Navigate to="/tenants" /> });
 const tenantsRoute = createRoute({ getParentRoute: () => appRoute, path: "/tenants", component: TenantsPage });
 const securityRoute = createRoute({ getParentRoute: () => appRoute, path: "/account/security", component: SecurityPage });
+const oauthRoute = createRoute({ getParentRoute: () => appRoute, path: "/oauth/authorize", component: OAuthAuthorize });
 const tenantHomeRoute = createRoute({ getParentRoute: () => appRoute, path: "/t/$tenantId", component: TenantHome });
 const workflowsRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -175,6 +203,7 @@ const webhookEventsRoute = createRoute({ getParentRoute: () => settingsRoute, pa
 const usersRoute = createRoute({ getParentRoute: () => settingsRoute, path: "users", component: Users });
 const auditRoute = createRoute({ getParentRoute: () => settingsRoute, path: "audit", component: AuditLog });
 const retentionRoute = createRoute({ getParentRoute: () => settingsRoute, path: "retention", component: Retention });
+const appsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "apps", component: Apps });
 
 /** The app's routes; the router below serves them from the browser's history (tests serve them from memory). */
 export const routeTree = rootRoute.addChildren([
@@ -185,13 +214,14 @@ export const routeTree = rootRoute.addChildren([
     indexRoute,
     tenantsRoute,
     securityRoute,
+    oauthRoute,
     tenantHomeRoute,
     workflowsRoute,
     editorRoute,
     runsRoute,
     runRoute,
     connectionsRoute,
-    settingsRoute.addChildren([settingsIndexRoute, membersRoute, webhooksRoute, webhookEventsRoute, usersRoute, auditRoute, retentionRoute]),
+    settingsRoute.addChildren([settingsIndexRoute, membersRoute, webhooksRoute, webhookEventsRoute, usersRoute, auditRoute, retentionRoute, appsRoute]),
   ]),
 ]);
 
