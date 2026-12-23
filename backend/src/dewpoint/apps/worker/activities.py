@@ -254,6 +254,8 @@ def _after_send(failure: _StepFailed, node: type[Node], network: AttemptNetwork 
     sent = network is not None and network.uncertain
     if sent and node.side_effect == SideEffect.AMBIGUOUS and failure.outcome != OUTCOME_UNKNOWN:
         return _StepFailed(failure.code, failure.message, retryable=False, outcome=OUTCOME_UNKNOWN)
+    if network is not None and network.answered and failure.outcome is None:
+        failure.outcome = APPLIED  # a request got its answer before the step failed: the step's row says it was sent
     return failure
 
 

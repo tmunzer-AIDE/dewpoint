@@ -34,11 +34,12 @@ def origin(
     ended: bool, error_code: str | None, recorded: bool = True,
 ) -> str | None:  # fmt: skip
     """Where a step's data came from (§7.4), from its instances' final attempts. In a live run (the runs design §4.4):
-    a plugin's request that may have been sent, whatever became of it, or one that was sent; nothing to say of a
-    control step's, or of one that sent nothing. Else, one that began and wasn't stopped says what made it (a timer
-    that wasn't waited, an evaluation, or a plugin's fixture: nothing was sent); else the instances say why none did.
-    With none, where the run is: not reached yet while it runs; after its end, not recorded in D-a5's cases or when its
-    graph's engine predates B4b (`recorded` False), else it didn't run."""
+    a plugin's request that may have been sent, whatever became of it, or one that was sent, whether the step then
+    succeeded or failed on the answer; nothing to say of a control step's, or of one that sent nothing. Else, one
+    that began and wasn't stopped says what made it (a timer that wasn't waited, an evaluation, or a plugin's fixture:
+    nothing was sent); else the instances say why none did. With none, where the run is: not reached yet while it
+    runs; after its end, not recorded in D-a5's cases or when its graph's engine predates B4b (`recorded` False), else
+    it didn't run."""
     outcomes = outcomes or {}
     if live and outcomes.get("outcome_unknown"):
         return "may_have_been_sent"

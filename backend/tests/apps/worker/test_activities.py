@@ -678,3 +678,30 @@ async def test_a_simulated_ambiguous_attempt_is_never_an_unknown_outcome(
     )
     details = e.details[0] if e.details else {}
     assert (e.type, not e.non_retryable, details.get("outcome")) == (code, retryable, outcome)
+
+
+@pytest.mark.parametrize(
+    ("side_effect", "left", "answered", "expected"),
+    [
+        (SideEffect.NONE, True, True, "applied"),  # a read that failed on its answer (a 404): it was sent
+        (SideEffect.IDEMPOTENT, True, True, "applied"),
+        (SideEffect.NONE, True, False, None),  # it may have left, and no answer came: nothing is known
+        (SideEffect.NONE, False, False, None),  # nothing left: nothing to say
+        (SideEffect.AMBIGUOUS, True, True, "outcome_unknown"),
+        (SideEffect.AMBIGUOUS, True, False, "outcome_unknown"),
+        (SideEffect.AMBIGUOUS, False, False, None),
+    ],
+)
+def test_a_failure_after_an_answer_says_the_request_was_sent(
+    side_effect: SideEffect, left: bool, answered: bool, expected: str | None
+) -> None:
+    from types import SimpleNamespace
+
+    from dewpoint.apps.worker.activities import _after_send, _StepFailed
+
+    node: Any = type("N", (), {"side_effect": side_effect})
+    network: Any = SimpleNamespace(uncertain=left, answered=answered)
+    failed = _after_send(_StepFailed("x.failed", "It failed.", retryable=False), node, network)
+    assert failed.outcome == expected
+    kept = _after_send(_StepFailed("x.failed", "It failed.", retryable=False, outcome="simulated"), node, None)
+    assert kept.outcome == "simulated"

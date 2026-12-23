@@ -23,6 +23,7 @@ class Network:
 
     def __init__(self, script: Any) -> None:
         self.uncertain = False
+        self.answered = False
         outer = self
 
         class Http(FakeHttp):
