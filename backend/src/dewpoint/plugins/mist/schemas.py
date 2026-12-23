@@ -5,7 +5,8 @@ its output (the 2xx answer), each one JSON Schema with its own `$defs`, as the e
 - References to `#/components/schemas/X` become `#/$defs/X`, with every schema they reach copied in; examples, the
   OAS's own keywords (`discriminator`, `xml`, `externalDocs`) and its `x-` extensions are left out.
 - A field named like a secret (`passphrase`, `api_token`, `shared_secret`, …) is `x-sensitive`, in config and output:
-  the run's secret index takes it, and a version can't write it as a literal.
+  the run's secret index takes it, and a version can't write it as a literal. So is each item of a list of secrets
+  that no name tells (`SECRET_LISTS`: claim codes).
 - An output keeps its shape (types, properties, required fields, items) and drops what a provider outgrows: value
   constraints (formats, enums, patterns, bounds) and closed objects; `oneOf` becomes `anyOf`, since without their
   constraints more than one branch may match. What the answer holds beyond the schema is kept, never refused.
@@ -42,6 +43,11 @@ SECRET_WORDS = frozenset(
      "mack"}
 )  # fmt: skip
 SECRET_NAMES = frozenset({"community_name", "magic"})  # an SNMP community, a device's claim code
+# The component schemas that are a list of secrets, which no property name tells: the claim codes a claim sends, and
+# those its answer repeats. Each one's items are `x-sensitive` wherever a schema reaches it.
+SECRET_LISTS = frozenset(
+    {"claim_codes", "response_inventory_added", "response_inventory_duplicated", "response_inventory_error"}
+)
 _WORDS = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
 
 
@@ -126,6 +132,8 @@ def with_defs(
     if names:
         components = doc["components"]["schemas"]
         schema["$defs"] = {n: _converted(components[n], output=output, partial=partial) for n in names}
+        for n in SECRET_LISTS.intersection(names):
+            schema["$defs"][n]["items"] = {**schema["$defs"][n].get("items", {}), SENSITIVE: True}
     return schema
 
 

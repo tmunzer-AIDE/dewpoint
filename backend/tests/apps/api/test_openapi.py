@@ -231,3 +231,24 @@ def test_a_schedules_uncounted_span_keeps_its_wire_names() -> None:
     """`from` and `class` are Python keywords: the model aliases them, and the schema says the names on the wire."""
     span = schema()["components"]["schemas"]["UncountedOut"]
     assert sorted(span["properties"]) == ["class", "from", "reason", "to"]
+
+
+# The audit log, retention and webhook event routes the Settings pages call: each answers a named model.
+SETTINGS_PAGES = [
+    ("get", "/api/v1/t/{tenant_id}/audit"),
+    ("get", "/api/v1/t/{tenant_id}/retention"),
+    ("put", "/api/v1/t/{tenant_id}/retention"),
+    ("get", "/api/v1/t/{tenant_id}/webhook-endpoints/{endpoint_id}/events"),
+    ("get", "/api/v1/t/{tenant_id}/inbound-events/dead"),
+    ("post", "/api/v1/t/{tenant_id}/inbound-events/{event_id}/cancel"),
+    ("post", "/api/v1/t/{tenant_id}/webhook-endpoints/{endpoint_id}/cancel-pending"),
+    ("get", "/api/v1/t/{tenant_id}/inbound-usage"),
+]
+
+
+@pytest.mark.parametrize("method,path", SETTINGS_PAGES)
+def test_the_settings_pages_routes_name_their_answer(method: str, path: str) -> None:
+    responses = schema()["paths"][path][method]["responses"]
+    ok = next(code for code in responses if code.startswith("2"))
+    body = responses[ok]["content"]["application/json"]["schema"]
+    assert "$ref" in body or "$ref" in body.get("items", {}), body

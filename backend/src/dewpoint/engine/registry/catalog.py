@@ -18,6 +18,7 @@ from dewpoint.sdk.connections import (
     SCOPE_KIND_RE,
     TYPE_KEY_RE,
     body_field_problems,
+    config_header_problems,
     secret_pattern_problem,
     smtp_problems,
     template_parts,
@@ -259,12 +260,14 @@ def _props(schema: Any) -> Mapping[str, Any]:
 
 def _auth_problems(
     name: str, auth: Any, secret_fields: Mapping[str, Any], secret_schema: Any = None, *, stream: bool = False,
-    verify: bool = False,
+    verify: bool = False, config_schema: Any = None,
 ) -> list[str]:  # fmt: skip
     if auth is None:
         return []
     if isinstance(auth, Mapping) and auth.get("kind") == "body_field":
         return body_field_problems(name, auth, secret_schema, stream=stream, verify=verify)
+    if isinstance(auth, Mapping) and auth.get("kind") == "config_header":
+        return config_header_problems(name, auth, config_schema, secret_schema)
     template = auth.get("template") if isinstance(auth, Mapping) else None
     if (
         not isinstance(auth, Mapping)
@@ -276,8 +279,8 @@ def _auth_problems(
         or any(c in template for c in "\r\n\0")
     ):
         return [
-            f"{name}: auth must be {{kind: header, header: a header name, template: one line}} or "
-            f"{{kind: body_field, field, secret}}"
+            f"{name}: auth must be {{kind: header, header: a header name, template: one line}}, "
+            f"{{kind: body_field, field, secret}} or {{kind: config_header, header, secret}}"
         ]
     try:
         named = [n for _, n in template_parts(template) if n is not None]
@@ -455,7 +458,7 @@ def _connection_type_problems(plugin: str, t: Any, seen: set[str]) -> list[str]:
         if not isinstance(sub, Mapping) or sub.get(SENSITIVE) is not True or sub.get("type") != "string":
             out.append(f"{name}: secret field {prop!r} must be an x-sensitive string")
     out += _auth_problems(name, t.get("auth"), secret_fields, t.get("secret_schema"), stream="stream" in t,
-                          verify=t.get("verify") is True)  # fmt: skip
+                          verify=t.get("verify") is True, config_schema=t.get("config_schema"))  # fmt: skip
     out += _host_problems(name, t.get("host"), config_fields, secret_fields=secret_fields)
     scopes = t.get("rate_scopes")
     if not isinstance(scopes, list):

@@ -5,11 +5,12 @@ leaves every read of the API at once, and the retention sweep deletes it within 
 
 ## A tenant's retention
 
-`runs_days` is 30 unless the tenant's admins set it, from 1 to 365 days. It is set through the API:
+`runs_days` is 30 unless the tenant's admins set it, from 1 to 365 days. It is set in the web app under Settings →
+Data retention, or through the API:
 
 | | |
 |---|---|
-| `GET /api/v1/t/{tenant}/retention` | `{"runs_days": n}`, with the `tenant.view` permission |
+| `GET /api/v1/t/{tenant}/retention` | `{"runs_days": n, "min_days": 1, "max_days": 365, "default_days": 30}`, with the `tenant.view` permission |
 | `PUT /api/v1/t/{tenant}/retention` | `{"runs_days": n}`, with `tenant.manage`; audited as `tenant.retention.update`; 422 outside 1 to 365 |
 
 The cutoff is reckoned on the database's clock:

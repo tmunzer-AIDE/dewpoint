@@ -4,7 +4,9 @@
 from dewpoint.sdk.calls import CallContext, Option, OptionsQuery, ReadOnly
 from dewpoint.sdk.connections import (
     MAIL_ADDRESS,
+    REFUSED_HEADERS,
     BodyField,
+    ConfigHeaderAuth,
     ConnectionType,
     HeaderAuth,
     HostMap,
@@ -54,10 +56,12 @@ from dewpoint.sdk.version import SDK_VERSION
 
 __all__ = [
     "MAIL_ADDRESS",
+    "REFUSED_HEADERS",
     "SDK_VERSION",
     "AuthUnavailable",
     "BodyField",
     "CallContext",
+    "ConfigHeaderAuth",
     "Connection",
     "ConnectionSmtp",
     "ConnectionType",

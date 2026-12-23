@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-// A simulated step that failed (4d-1c; the simulation design §7.7; the Refusals and TestResult boards): its code and
-// message as the server wrote them, its attempts (its retries said when it used them all), and that nothing was sent.
+// A step of a draft run that failed: its code and message as the server wrote them, its attempts (its retries said
+// when it used them all), and, simulated, that nothing was sent. A live step never claims that: its request may have
+// left.
 import { field } from "./results";
 
 const attempts = (n: number, max: number | null) => (n === 1 ? "1 attempt." : n === max ? `${n} attempts, the configured retries.` : `${n} attempts.`);
 
-/** `final`: a step's final attempt (the run API's step); `max`: its attempts, its own or its type's. */
-export function Failure({ final, max }: { final: unknown; max: number | null }) {
+/** `final`: a step's final attempt (the run API's step); `max`: its attempts, its own or its type's; `live`: it ran
+ * for real. */
+export function Failure({ final, max, live = false }: { final: unknown; max: number | null; live?: boolean }) {
   const error = field(final, "error");
   const code = field(error, "code");
   if (field(final, "status") !== "failed" || typeof code !== "string") return null;
@@ -15,7 +17,7 @@ export function Failure({ final, max }: { final: unknown; max: number | null }) 
   return (
     <p className="basis-full text-small text-muted">
       <span className="font-mono text-ink">{code}</span>
-      {` ${typeof message === "string" ? message : ""} ${attempts(typeof attempt === "number" ? attempt : 1, max)} Nothing was sent.`}
+      {` ${typeof message === "string" ? message : ""} ${attempts(typeof attempt === "number" ? attempt : 1, max)}${live ? "" : " Nothing was sent."}`}
     </p>
   );
 }

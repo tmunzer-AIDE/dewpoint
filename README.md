@@ -2,7 +2,8 @@
 
 Self-hosted, no-code automation for Juniper Mist. You draw a workflow in the browser; it starts by hand, on a
 schedule or when a webhook arrives, and its steps call the Mist API, send notifications (email, Slack, Teams,
-Google Chat, PagerDuty, syslog, webhooks) or open ServiceNow records.
+Google Chat, PagerDuty, syslog, webhooks), open ServiceNow records, or call any other HTTP API that answers in
+JSON or text.
 
 **Status:** pre-release. The editor, runs, schedules and webhook triggers work. A workflow can be archived and
 restored but not yet deleted ([the plan](docs/superpowers/plans/2026-12-22-simplification.md)). There is no upgrade path between commits before

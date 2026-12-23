@@ -25,6 +25,7 @@ def test_entry_points_expose_the_first_party_plugins() -> None:
         "email",
         "flow",
         "google_chat",
+        "http",
         "mist",
         "pagerduty",
         "servicenow",

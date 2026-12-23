@@ -2,7 +2,7 @@
 // A confirmation for an action that can't be undone: a native modal <dialog> (focus moves in and back, Escape cancels,
 // the page behind is inert, no injected styles: D23). Focus starts on Cancel, the safe choice. A constructive action
 // (publish, make active) confirms in the primary colour; focus still starts on Cancel, and goes back there when the
-// question changes. While its action runs (`busy`) it holds: Escape is refused and Cancel is off, so a cancel never
+// question changes. One that makes a real call to another system (a live step run) confirms in live orange. While its action runs (`busy`) it holds: Escape is refused and Cancel is off, so a cancel never
 // races the action it can't stop. One that warns of what can't be taken back (a live run's cancel) asks as an alert
 // dialog, its words its description.
 import { useEffect, useId, useRef, type ReactNode } from "react";
@@ -13,7 +13,7 @@ export function ConfirmDialog({
 }: {
   open: boolean;
   alert?: boolean;
-  tone?: "danger" | "primary";
+  tone?: "danger" | "primary" | "live";
   title: string;
   confirmLabel: string;
   cancelLabel?: string;

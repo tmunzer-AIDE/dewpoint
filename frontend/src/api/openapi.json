@@ -62,6 +62,71 @@
         "title": "AddIn",
         "type": "object"
       },
+      "AuditEntryOut": {
+        "additionalProperties": false,
+        "description": "One entry of the tenant's audit log. `actor_email` is null when nobody acted (the system) or when the actor's\naccount no longer exists.",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "actor_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Email"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": true,
+            "title": "Details",
+            "type": "object"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "target_type": {
+            "title": "Target Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "actor_id",
+          "actor_email",
+          "action",
+          "target_type",
+          "target_id",
+          "details"
+        ],
+        "title": "AuditEntryOut",
+        "type": "object"
+      },
       "Binding": {
         "additionalProperties": false,
         "description": "One id of the exporting tenant's (a connection, a workflow), as a placeholder an import binds or leaves.",
@@ -272,6 +337,20 @@
           "request"
         ],
         "title": "CancelOut",
+        "type": "object"
+      },
+      "CancelledPendingOut": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "title": "CancelledPendingOut",
         "type": "object"
       },
       "CodeIn": {
@@ -2400,6 +2479,180 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "InboundEventOut": {
+        "additionalProperties": false,
+        "description": "A webhook event's metadata: never its payload.",
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "endpoint_id": {
+            "title": "Endpoint Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key_version": {
+            "title": "Key Version",
+            "type": "integer"
+          },
+          "next_attempt_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Attempt At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "received_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Received At"
+          },
+          "request_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Count"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "matched",
+              "unmatched",
+              "cancelled",
+              "dead"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "endpoint_id",
+          "status",
+          "reason",
+          "attempts",
+          "next_attempt_at",
+          "request_count",
+          "size_bytes",
+          "key_version",
+          "received_at",
+          "ended_at"
+        ],
+        "title": "InboundEventOut",
+        "type": "object"
+      },
+      "InboundEventsOut": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/InboundEventOut"
+            },
+            "title": "Events",
+            "type": "array"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "title": "InboundEventsOut",
+        "type": "object"
+      },
+      "InboundUsageOut": {
+        "additionalProperties": false,
+        "description": "The tenant's waiting and kept webhook events, against their maxima.",
+        "properties": {
+          "pending_bytes": {
+            "title": "Pending Bytes",
+            "type": "integer"
+          },
+          "pending_bytes_max": {
+            "title": "Pending Bytes Max",
+            "type": "integer"
+          },
+          "pending_events": {
+            "title": "Pending Events",
+            "type": "integer"
+          },
+          "pending_events_max": {
+            "title": "Pending Events Max",
+            "type": "integer"
+          },
+          "retained_bytes": {
+            "title": "Retained Bytes",
+            "type": "integer"
+          },
+          "retained_bytes_max": {
+            "title": "Retained Bytes Max",
+            "type": "integer"
+          },
+          "retained_events": {
+            "title": "Retained Events",
+            "type": "integer"
+          },
+          "retained_events_max": {
+            "title": "Retained Events Max",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pending_events",
+          "pending_bytes",
+          "retained_events",
+          "retained_bytes",
+          "pending_events_max",
+          "pending_bytes_max",
+          "retained_events_max",
+          "retained_bytes_max"
+        ],
+        "title": "InboundUsageOut",
+        "type": "object"
+      },
       "InputOptionsIn": {
         "properties": {
           "expected_version_id": {
@@ -3302,6 +3555,50 @@
           "runs_days"
         ],
         "title": "RetentionIn",
+        "type": "object"
+      },
+      "RetentionOut": {
+        "additionalProperties": false,
+        "description": "The tenant's retention, with the platform's bounds and default for the page that sets it.",
+        "properties": {
+          "default_days": {
+            "title": "Default Days",
+            "type": "integer"
+          },
+          "max_days": {
+            "title": "Max Days",
+            "type": "integer"
+          },
+          "min_days": {
+            "title": "Min Days",
+            "type": "integer"
+          },
+          "runs_days": {
+            "title": "Runs Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runs_days",
+          "min_days",
+          "max_days",
+          "default_days"
+        ],
+        "title": "RetentionOut",
+        "type": "object"
+      },
+      "RetentionSetOut": {
+        "additionalProperties": false,
+        "properties": {
+          "runs_days": {
+            "title": "Runs Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runs_days"
+        ],
+        "title": "RetentionSetOut",
         "type": "object"
       },
       "RetryOut": {
@@ -5432,6 +5729,15 @@
             "title": "Input",
             "type": "object"
           },
+          "mode": {
+            "default": "simulate",
+            "enum": [
+              "simulate",
+              "live"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
           "target": {
             "anyOf": [
               {
@@ -5448,7 +5754,7 @@
       },
       "SimulationOut": {
         "additionalProperties": false,
-        "description": "A draft simulation's request (B8; the simulation design \u00a76.3): frozen on its draft snapshot, at the revision it\nwas admitted at, with the step it runs alone (S2) and what admission reported without refusing. Never its input.",
+        "description": "A draft run's request: frozen on its draft snapshot, at the revision it was admitted at, with the step it runs\nalone and what admission reported without refusing. `live` only for one step that reads, run for real. Never its\ninput.",
         "properties": {
           "admission_checks": {
             "items": {
@@ -5481,7 +5787,10 @@
             "type": "string"
           },
           "mode": {
-            "const": "simulate",
+            "enum": [
+              "simulate",
+              "live"
+            ],
             "title": "Mode",
             "type": "string"
           },
@@ -6001,7 +6310,7 @@
       },
       "StepSummaryOut": {
         "additionalProperties": false,
-        "description": "A step of the draft a simulation ran (B8; the simulation design \u00a76.6): its instances' final attempts counted by\nstatus and by the port they took, a single instance's final attempt, and where its data came from (\u00a77.4).",
+        "description": "A step of the draft a draft run ran: its instances' final attempts counted by status and by the port they took,\na single instance's final attempt, and where its data came from. A step run live says `sent` or\n`may_have_been_sent` for its request, null when there's nothing to say; a simulated one is never null.",
         "properties": {
           "final": {
             "anyOf": [
@@ -6024,19 +6333,28 @@
             "type": "string"
           },
           "origin": {
-            "enum": [
-              "evaluated",
-              "evaluated_not_waited",
-              "fixture_not_sent",
-              "skipped",
-              "not_started",
-              "cancelled",
-              "didnt_run",
-              "not_recorded",
-              "not_reached_yet"
+            "anyOf": [
+              {
+                "enum": [
+                  "sent",
+                  "may_have_been_sent",
+                  "evaluated",
+                  "evaluated_not_waited",
+                  "fixture_not_sent",
+                  "skipped",
+                  "not_started",
+                  "cancelled",
+                  "didnt_run",
+                  "not_recorded",
+                  "not_reached_yet"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Origin",
-            "type": "string"
+            "title": "Origin"
           },
           "ports": {
             "additionalProperties": {
@@ -8044,6 +8362,7 @@
     },
     "/api/v1/t/{tenant_id}/audit": {
       "get": {
+        "description": "`action` keeps the entries of exactly that action. An actor who was removed from the tenant is still named:\nthe account exists. One whose account is gone has a null `actor_email`.",
         "operationId": "list_audit_api_v1_t__tenant_id__audit_get",
         "parameters": [
           {
@@ -8083,6 +8402,24 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action"
+            }
           }
         ],
         "responses": {
@@ -8091,8 +8428,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/AuditEntryOut"
                   },
                   "title": "Response List Audit Api V1 T  Tenant Id  Audit Get",
                   "type": "array"
@@ -8448,9 +8784,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response List Dead Events Api V1 T  Tenant Id  Inbound Events Dead Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/InboundEventsOut"
                 }
               }
             },
@@ -8503,9 +8837,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Cancel Event Api V1 T  Tenant Id  Inbound Events  Event Id  Cancel Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/InboundEventOut"
                 }
               }
             },
@@ -8548,9 +8880,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Inbound Usage Api V1 T  Tenant Id  Inbound Usage Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/InboundUsageOut"
                 }
               }
             },
@@ -8843,6 +9173,7 @@
     },
     "/api/v1/t/{tenant_id}/retention": {
       "get": {
+        "description": "The tenant's retention in days, with the bounds a new value must stay within and the default.",
         "operationId": "get_retention_api_v1_t__tenant_id__retention_get",
         "parameters": [
           {
@@ -8861,11 +9192,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "integer"
-                  },
-                  "title": "Response Get Retention Api V1 T  Tenant Id  Retention Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RetentionOut"
                 }
               }
             },
@@ -8916,11 +9243,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "integer"
-                  },
-                  "title": "Response Set Retention Api V1 T  Tenant Id  Retention Put",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RetentionSetOut"
                 }
               }
             },
@@ -10251,9 +10574,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Cancel Pending Api V1 T  Tenant Id  Webhook Endpoints  Endpoint Id  Cancel Pending Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CancelledPendingOut"
                 }
               }
             },
@@ -10329,9 +10650,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response List Events Api V1 T  Tenant Id  Webhook Endpoints  Endpoint Id  Events Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/InboundEventsOut"
                 }
               }
             },
@@ -11349,6 +11668,7 @@
         ]
       },
       "post": {
+        "description": "A run of the draft at the revision `If-Match` names: a simulation of it, or of one step; or, with `mode`\n`live`, one step that only reads, run for real (`connection.use` too).",
         "operationId": "simulate_api_v1_t__tenant_id__workflows__workflow_id__draft_simulations_post",
         "parameters": [
           {

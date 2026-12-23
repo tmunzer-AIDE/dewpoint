@@ -21,6 +21,7 @@ from dewpoint.core.workflows import service
 from dewpoint.engine import ENGINE_ABI
 from tests.apps.test_admission import KEYS, OPEN_GRAPH, TOKEN, TOKEN_GRAPH, current
 from tests.apps.test_workflow_ops import actor, create, save, update
+from tests.support.connections import add_connection
 from tests.support.graphs import G, nid, ref
 from tests.support.registry import sync_test_plugins
 
@@ -51,12 +52,12 @@ async def drafted(owner: Any, api: Any, admin: Any, graph: Any = OPEN_GRAPH) -> 
 
 async def simulate(api: Any, ctx: Any, wf: uuid.UUID, settings: Any, *, key: str = "s1", revision: int = 1,
                    input: dict[str, Any] | None = None, target: uuid.UUID | None = None,
-                   values: dict[str, Any] | None = None, absent: tuple[str, ...] = (),
+                   values: dict[str, Any] | None = None, absent: tuple[str, ...] = (), live: bool = False,
                    ) -> admission.Admitted:  # fmt: skip
     async with api() as s, s.begin():
         return await admission.admit_draft(
             s, KEYS, ctx, workflow_id=wf, idempotency_key=key, input=input or {},
-            simulation=admission.Simulation(revision, target, values or {}, absent), settings=settings,
+            simulation=admission.Simulation(revision, target, values or {}, absent, live), settings=settings,
         )  # fmt: skip
 
 
@@ -223,3 +224,88 @@ async def test_a_step_that_cant_run_alone_is_refused(
         with pytest.raises(admission.AdmissionRefusedError) as e:
             await simulate(api_sessionmaker, ctx, wf, api_settings, key=f"t{n}", target=target)
         assert e.value.reason == "target_invalid"
+
+
+def calling(ref: str, connection: uuid.UUID) -> dict[str, Any]:
+    """A draft whose step `call`, of `ref`, names `connection`."""
+    return G().node("call", ref, {"connection": str(connection), "path": "/"}).data()
+
+
+@pytest.mark.usefixtures("built")
+async def test_a_step_that_only_reads_is_admitted_live_and_its_audit_entry_says_so(
+    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
+) -> None:
+    await sync_test_plugins(admin_sessionmaker)
+    ctx = await actor(owner_sessionmaker)
+    cid = await add_connection(owner_sessionmaker, ctx.tenant_id, config={"base_url": "https://dewpoint.test"})
+    wf = await create(api_sessionmaker, ctx, calling("testkit.http_read@1", cid))
+    r = (await simulate(api_sessionmaker, ctx, wf, api_settings, target=nid("call"), live=True)).request
+    assert (r.status, r.source, r.mode, r.workflow_version_id, r.target_step_id) == (
+        "queued", "manual", "live", None, nid("call"),
+    )  # fmt: skip
+    async with owner_sessionmaker() as s:
+        details = (await s.execute(text("select details from audit_log where action = 'run.request'"))).scalar_one()
+    assert (details["mode"], details["target_step_id"], details["draft_revision"]) == ("live", str(nid("call")), 1)
+    # the same key simulating is another request, never this one's exact retry
+    with pytest.raises(admission.IdempotencyConflictError):
+        await simulate(api_sessionmaker, ctx, wf, api_settings, target=nid("call"))
+
+
+@pytest.mark.usefixtures("built")
+async def test_a_whole_draft_is_never_run_live(
+    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
+) -> None:
+    ctx, wf = await drafted(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, STEPS_GRAPH)
+    with pytest.raises(admission.AdmissionRefusedError) as refused:
+        await simulate(api_sessionmaker, ctx, wf, api_settings, live=True)
+    assert refused.value.reason == "live_step_required"
+    async with owner_sessionmaker() as s:
+        assert (await s.execute(text("select count(*) from run_requests"))).scalar_one() == 0
+
+
+@pytest.mark.usefixtures("built")
+@pytest.mark.parametrize("ref", ["testkit.http_call@1", "testkit.ambiguous_call@1"])
+async def test_a_step_that_may_write_is_never_run_live(
+    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings, ref: str
+) -> None:
+    await sync_test_plugins(admin_sessionmaker)
+    ctx = await actor(owner_sessionmaker)
+    cid = await add_connection(owner_sessionmaker, ctx.tenant_id, config={"base_url": "https://dewpoint.test"})
+    wf = await create(api_sessionmaker, ctx, calling(ref, cid))
+    with pytest.raises(admission.AdmissionRefusedError) as refused:
+        await simulate(api_sessionmaker, ctx, wf, api_settings, target=nid("call"), live=True)
+    assert refused.value.reason == "live_step_not_read_only"
+    assert (await simulate(api_sessionmaker, ctx, wf, api_settings, target=nid("call"))).new  # simulated as before
+
+
+@pytest.mark.usefixtures("built")
+async def test_a_control_step_is_never_run_live(
+    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
+) -> None:
+    graph = G().node("t", "flow.transform@1", {"fields": {"x": 1}}).data()
+    ctx, wf = await drafted(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, graph)
+    with pytest.raises(admission.AdmissionRefusedError) as refused:
+        await simulate(api_sessionmaker, ctx, wf, api_settings, target=nid("t"), live=True)
+    assert refused.value.reason == "live_step_not_read_only"
+
+
+@pytest.mark.usefixtures("built")
+@pytest.mark.parametrize("problem", ["unknown", "wrong_type", "failing"])
+async def test_a_live_step_needs_connections_that_exist_and_work_and_a_simulation_only_reports_them(
+    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings, problem: str
+) -> None:
+    await sync_test_plugins(admin_sessionmaker)
+    ctx = await actor(owner_sessionmaker)
+    cid = uuid.uuid4()
+    if problem != "unknown":
+        kind = "mist" if problem == "wrong_type" else "testkit"
+        cid = await add_connection(owner_sessionmaker, ctx.tenant_id, type_key=kind, config={})
+    if problem == "failing":
+        async with owner_sessionmaker() as s, s.begin():
+            await s.execute(text("update connections set status = 'error' where id = :i"), {"i": cid})
+    wf = await create(api_sessionmaker, ctx, calling("testkit.http_read@1", cid))
+    with pytest.raises(admission.AdmissionRefusedError) as refused:
+        await simulate(api_sessionmaker, ctx, wf, api_settings, target=nid("call"), live=True)
+    assert refused.value.reason == "connection_unusable" and len(refused.value.messages) == 1
+    simulated = await simulate(api_sessionmaker, ctx, wf, api_settings, target=nid("call"))
+    assert simulated.new and simulated.request.mode == "simulate"

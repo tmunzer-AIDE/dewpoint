@@ -58,6 +58,16 @@ export async function api(page: Page) {
         .poll(async () => ENDED.has(((await (await page.request.get(`/api/v1/t/${tenant}/runs/${runId}`)).json()) as { status: string }).status), { timeout: 60_000 })
         .toBe(true);
     },
+    /** A webhook endpoint of another sender's (a bearer token, never sent to): its id. Audited as
+     * `webhook_endpoint.create`. */
+    async endpoint(name: string): Promise<string> {
+      return String((await post("/webhook-endpoints", { name })).id);
+    },
+    /** The tenant's retention set through the API: what a test that changed it puts back. */
+    async retention(days: number): Promise<void> {
+      const answer = await page.request.put(`/api/v1/t/${tenant}/retention`, { data: { runs_days: days }, headers });
+      expect(answer.ok(), `PUT /retention: ${answer.status()}`).toBe(true);
+    },
     /** Waits for a run to be running. */
     async running(runId: string): Promise<void> {
       await expect

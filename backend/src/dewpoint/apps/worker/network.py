@@ -24,6 +24,7 @@ import asyncio
 import email.utils
 import json
 import math
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -78,7 +79,7 @@ from dewpoint.core.egress.ws import (
 )
 from dewpoint.core.models.connections import Connection as ConnectionRow
 from dewpoint.core.models.runs import Run, RunStepConnection
-from dewpoint.core.models.workflows import WorkflowVersion
+from dewpoint.core.models.workflows import DraftSnapshot, WorkflowVersion
 from dewpoint.core.ratelimit import scopes as rate_scopes
 from dewpoint.core.ratelimit.buckets import CooldownError, Scope, acquire, block
 from dewpoint.engine.canonical import canonical_json
@@ -127,6 +128,9 @@ RECEIVE_BEAT_S = 10.0  # a stream's receive heartbeats at least this often while
 MIN_SECRET = 4  # the secret index's shortest string (engine 2b spec §3.7)
 CONTEXT_BYTES = 4096  # the longest config a step attempt's connection record keeps (B7)
 URL_PART = 8  # a secret URL's path segments and query values this long are secrets too
+# A header value written with its scheme (`Bearer <token>`, `Basic <credentials>`): one scheme word, then one token of
+# at least URL_PART characters, which is a secret by itself too (an answer may repeat the token without the scheme).
+SCHEMED = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,30} +([A-Za-z0-9._~+/=-]{8,})")
 type Remember = Callable[[str, str, Sequence[str]], Awaitable[object]]
 
 
@@ -211,6 +215,8 @@ class ConnectionSource(Protocol):
         self, tenant_id: uuid.UUID, run_id: uuid.UUID, step_id: uuid.UUID, node: type[Node]
     ) -> frozenset[uuid.UUID]: ...
 
+    async def reads_only(self, tenant_id: uuid.UUID, run_id: uuid.UUID) -> bool: ...
+
     async def load(self, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> StoredConnection | None: ...
 
     async def opened(
@@ -234,15 +240,31 @@ class DbConnections:
     async def named_by(
         self, tenant_id: uuid.UUID, run_id: uuid.UUID, step_id: uuid.UUID, node: type[Node]
     ) -> frozenset[uuid.UUID]:
-        """The connections the step's node names in its run's version, which publish also recorded."""
+        """The connections the step's node names in its run's version, which publish also recorded. A run of a draft
+        snapshot has no version: its one target step's are read from the snapshot, and only for a node type that
+        declares no side effect, so no other step of a draft ever opens a connection."""
         async with self.sessionmaker() as s, s.begin():
             await tenant_scope(s, tenant_id)
             found = await s.execute(
-                select(WorkflowVersion.graph, WorkflowVersion.connection_ids)
-                .join(Run, Run.workflow_version_id == WorkflowVersion.id)
+                select(Run.workflow_version_id, Run.draft_snapshot_id, Run.target_step_id)
                 .where(Run.id == run_id, Run.tenant_id == tenant_id)
-            )
-            row = found.first()
+            )  # fmt: skip
+            run = found.first()
+            if run is None:
+                return frozenset()
+            version_id, snapshot_id, target = run
+            frozen: type[WorkflowVersion] | type[DraftSnapshot] = WorkflowVersion
+            if version_id is None:
+                if target != step_id or node.side_effect is not SideEffect.NONE:
+                    return frozenset()
+                frozen = DraftSnapshot
+            row = (
+                await s.execute(
+                    select(frozen.graph, frozen.connection_ids).where(
+                        frozen.id == (version_id or snapshot_id), frozen.tenant_id == tenant_id
+                    )
+                )
+            ).first()
         if row is None:
             return frozenset()
         graph, recorded = row
@@ -262,6 +284,17 @@ class DbConnections:
             except ValueError:
                 continue
         return frozenset(named & set(recorded or ()))
+
+    async def reads_only(self, tenant_id: uuid.UUID, run_id: uuid.UUID) -> bool:
+        """Whether the run is a draft snapshot's: one that has a row and no published version. A root run's row is
+        written at dispatch, before anything of it runs, and a draft's run is always a root."""
+        async with self.sessionmaker() as s, s.begin():
+            await tenant_scope(s, tenant_id)
+            found = await s.execute(
+                select(Run.workflow_version_id).where(Run.id == run_id, Run.tenant_id == tenant_id)
+            )  # fmt: skip
+            run = found.first()
+        return run is not None and run[0] is None
 
     async def load(self, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> StoredConnection | None:
         async with self.sessionmaker() as s, s.begin():
@@ -300,14 +333,17 @@ class DbConnections:
 
 
 def secret_strings(secret: Mapping[str, Any], minimum: int = MIN_SECRET) -> list[str]:
-    """Every string of a secret the index must know (D5): each value at least `minimum` long, and a secret URL's path
-    and long parts, decoded and as written. A plugin call's answer is checked against every non-empty one
-    (`minimum=1`)."""
+    """Every string of a secret the index must know (D5): each value at least `minimum` long, the token of a header
+    value written with its scheme, and a secret URL's path and long parts, decoded and as written. A plugin call's
+    answer is checked against every non-empty one (`minimum=1`)."""
     out: list[str] = []
     for text in secret.values():
         if not isinstance(text, str) or len(text) < minimum:
             continue
         out.append(text)
+        schemed = SCHEMED.fullmatch(text)
+        if schemed is not None:
+            out.append(schemed.group(1))
         if text.startswith(("http://", "https://")):
             try:
                 url = httpx.URL(text)
@@ -459,6 +495,18 @@ class PlainHttp:
         )  # fmt: skip
 
 
+class _AttemptHttp(PlainHttp):
+    """A step attempt's plain client: it learns whether its run reads only before its first request."""
+
+    def __init__(self, attempt: "AttemptNetwork") -> None:
+        super().__init__(attempt)
+        self._settle = attempt.settle
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> HttpResponse:
+        await self._settle()
+        return await super().request(method, url, **kwargs)
+
+
 class _Stream:
     def __init__(self, attempt: "AttemptNetwork", stream: GuardedStream) -> None:
         self._attempt, self._stream = attempt, stream
@@ -480,13 +528,21 @@ class _PlainNet:
     def __init__(self, attempt: "AttemptNetwork") -> None:
         self._attempt = attempt
 
+    async def _may_write(self) -> None:
+        """A raw socket carries whatever the node writes: none is opened for a run that reads only."""
+        await self._attempt.settle()
+        if self._attempt.read_only:
+            raise ReadOnly()
+
     async def open_tcp(self, host: str, port: int, *, tls: bool) -> _Stream:
+        await self._may_write()
         try:  # connecting sends no request: only `send` counts
             return _Stream(self._attempt, await self._attempt.core_net().open_tcp(host, port, tls=tls))
         except CORE_ERRORS as e:
             raise mapped(e) from None
 
     async def send_udp(self, host: str, port: int, data: bytes) -> None:
+        await self._may_write()
         await self._attempt.send(lambda: self._attempt.core_net().send_udp(host, port, data))
 
 
@@ -686,7 +742,7 @@ class ConnectionWs:
 
     async def connect(self) -> _WebSocket:
         channel = self._channel
-        if channel.read_only:  # a plugin call reads, and only through HTTP
+        if channel.read_only:  # a plugin call and a draft's live step read, and only through HTTP
             raise ReadOnly()
         if self._url is None:
             raise InvalidRequest()
@@ -742,7 +798,7 @@ class ConnectionSmtp:
 
     async def send(self, recipients: Sequence[str], message: bytes) -> list[str]:
         channel, target = self._channel, self._target
-        if channel.read_only:  # a plugin call reads: it may probe, never send
+        if channel.read_only:  # a plugin call and a draft's live step read: they may probe, never send
             raise ReadOnly()
         if target is None:
             raise InvalidRequest()
@@ -817,7 +873,8 @@ async def unseal(
         )
         secret = kind.declared.secret(json.loads(raw))
         stored_config = kind.declared.config(stored.config)
-        credentials = kind.declared.credentials(secret)  # never a raw error quoting the secret (review, finding 3)
+        # Never a raw error quoting the secret (review, finding 3). A header named by the config is read from it.
+        credentials = kind.declared.credentials(secret, stored_config)
         body = kind.declared.body_credentials(secret)
         config = kind.code.Config.model_validate(stored_config).model_dump(mode="json")
     except (ClaimUnreadableError, InvalidValueError, ValidationError, ValueError):
@@ -845,7 +902,9 @@ async def unseal(
 
 
 class AttemptNetwork:
-    """One attempt's network for one step of one tenant's run."""
+    """One attempt's network for one step of one tenant's run. A draft snapshot's run reads only, whatever its node
+    type declares: its attempts send GET and HEAD, through a connection and the plain client alike, and open no
+    stream, mail or raw socket (`ReadOnly`, before anything is sent)."""
 
     def __init__(
         self,
@@ -873,6 +932,7 @@ class AttemptNetwork:
         self._smtp: GuardedSmtp | None = None
         self._closed = False  # once the attempt ended: no mail client is made after (the review of 82ae00b)
         self._named: frozenset[uuid.UUID] | None = None
+        self._reads_only: bool | None = None  # whether its run is a draft snapshot's: read before its first use
 
     @property
     def resends(self) -> bool:
@@ -884,7 +944,18 @@ class AttemptNetwork:
 
     @property
     def read_only(self) -> bool:
-        return False
+        return self._reads_only is not False  # until `settle` has read the run, nothing but a read is sent
+
+    async def settle(self) -> None:
+        """Reads once whether the attempt's run reads only; `NotSent` when the database didn't answer."""
+        if self._reads_only is not None:
+            return
+        try:
+            self._reads_only = await self.network.connections.reads_only(self.tenant_id, self.run_id)
+        except Exception as e:
+            if unavailable(e):
+                raise NotSent() from None
+            raise
 
     @property
     def uncertain(self) -> bool:
@@ -951,7 +1022,7 @@ class AttemptNetwork:
 
     @property
     def http(self) -> Any:
-        return _Refused() if self.simulated else PlainHttp(self)
+        return _Refused() if self.simulated else _AttemptHttp(self)
 
     @property
     def net(self) -> Any:
@@ -964,6 +1035,7 @@ class AttemptNetwork:
         if self.simulated:
             raise SimulationSendsNothing()
         try:
+            await self.settle()
             if self._named is None:
                 self._named = await self.network.connections.named_by(
                     self.tenant_id, self.run_id, self.step_id, self.node

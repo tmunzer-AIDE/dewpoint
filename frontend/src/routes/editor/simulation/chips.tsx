@@ -5,11 +5,11 @@
 import { ToneChip } from "../../../components/RunChips";
 import { RUN_STATUS } from "../../../lib/runStatus";
 import type { Phase } from "../../../lib/simulations";
-import { STATUS } from "./lifecycle";
+import { statusWord } from "./lifecycle";
 
 /** Its status, looking as every run's does (the runs design §5.5); a cancel asked for, as running. */
-export function StatusChip({ phase }: { phase: Phase }) {
-  return <ToneChip tone={phase === "cancel_requested" ? "running" : RUN_STATUS[phase].tone}>{STATUS[phase]}</ToneChip>;
+export function StatusChip({ phase, live = false }: { phase: Phase; live?: boolean }) {
+  return <ToneChip tone={phase === "cancel_requested" ? "running" : RUN_STATUS[phase].tone}>{statusWord(phase, live)}</ToneChip>;
 }
 
 export function SimulatedChip() {

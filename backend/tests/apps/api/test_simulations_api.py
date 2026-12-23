@@ -1,19 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Simulating a draft through the API (B8; the simulation design §6.3): `POST …/draft/simulations` with `If-Match` (the
-draft revision) and an `Idempotency-Key`, `{input}` for the workflow or `{target}` for a step alone (S2). It needs
-`workflow.edit` and `run.start`, answers 202 with the request, and refuses in the server's words: 409 for another
-revision, 422 for a draft that can't run, for seeds, and for a step that can't run alone."""
+"""Running a draft through the API: `POST …/draft/simulations` with `If-Match` (the draft revision) and an
+`Idempotency-Key`, `{input}` for the workflow or `{target}` for a step alone. It needs `workflow.edit` and `run.start`,
+answers 202 with the request, and refuses in the server's words: 409 for another revision, 422 for a draft that can't
+run, for seeds, and for a step that can't run alone. `mode: "live"` runs one step that only reads for real: it needs
+`connection.use` too, and is refused for a whole draft, a step that may write, or a connection that doesn't work."""
 
 import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 
 from dewpoint.apps.inputs import NOT_FINITE
+from dewpoint.core.authz import permissions
 from tests.apps.api.test_run_requests_api import JSON, NON_FINITE, as_role, keyed_app, with_number
+from tests.apps.api.test_simulation_steps import ended, row, steps
+from tests.apps.dispatcher.support import begin, workers
 from tests.apps.test_admission import current
-from tests.apps.test_admission_drafts import LOOP_GRAPH, STEPS_GRAPH, drafted, simulate
+from tests.apps.test_admission_drafts import LOOP_GRAPH, STEPS_GRAPH, calling, drafted, simulate
 from tests.apps.test_workflow_ops import create, save
+from tests.support.connections import add_connection
 from tests.support.graphs import G, nid
 
 pytestmark = pytest.mark.usefixtures("development_deployment")
@@ -222,3 +228,81 @@ async def test_an_input_or_a_seed_holding_nan_or_an_infinity_is_422_with_the_fix
     async with owner_sessionmaker() as s:
         mine = text("select count(*) from run_requests where workflow_id = :w")
         assert (await s.execute(mine, {"w": wf})).scalar_one() == 1
+
+
+@pytest.fixture
+async def reading(ready, owner_sessionmaker, api_sessionmaker) -> Any:
+    """A draft whose one step `call` only reads, through a connection of the tenant's; and the connection."""
+    ctx, _ = ready
+    cid = await add_connection(owner_sessionmaker, ctx.tenant_id, config={"base_url": "https://dewpoint.test"})
+    return ctx, await create(api_sessionmaker, ctx, calling("testkit.http_read@1", cid), name="reading"), cid
+
+
+def live(step: str = "call") -> dict[str, Any]:
+    return {"target": {"step_id": str(nid(step))}, "mode": "live"}
+
+
+async def test_a_step_that_only_reads_is_run_live_and_its_steps_say_what_was_sent(
+    keyed_app, reading, owner_sessionmaker, dispatch_sessionmaker, api_settings
+) -> None:
+    ctx, wf, _ = reading
+    client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
+    answer = await client.post(url(ctx, wf), json=live(), headers=headers())
+    assert answer.status_code == 202, answer.text
+    body = answer.json()
+    assert (body["mode"], body["target_step_id"], body["version_id"]) == ("live", str(nid("call")), None)
+    again = await client.post(url(ctx, wf), json=live(), headers=headers())
+    assert (again.status_code, again.json()["id"]) == (202, body["id"])  # an exact retry
+    other = await client.post(url(ctx, wf), json={"target": live()["target"]}, headers=headers())
+    assert (other.status_code, other.json()["error"]) == (409, "idempotency_conflict")  # the same key, simulated
+    mine = (await client.get(url(ctx, wf))).json()
+    assert [(r["id"], r["mode"]) for r in mine] == [(body["id"], "live")]
+    request_id = uuid.UUID(body["id"])
+    async with owner_sessionmaker() as s:
+        request = (await s.execute(text("select * from run_requests where id = :i"), {"i": request_id})).one()
+    await workers(owner_sessionmaker)
+    await begin(dispatch_sessionmaker, request, api_settings)
+    await row(owner_sessionmaker, ctx, request_id, "call", "", 1, "succeeded", at=1, outcome="applied")
+    await ended(owner_sessionmaker, request_id)
+    summary = (await client.get(steps(ctx, wf, request_id))).json()
+    assert [(x["key"], x["origin"]) for x in summary["steps"]] == [("call", "sent")]
+    state = (await client.get(f"{url(ctx, wf)}/{request_id}")).json()
+    assert (state["request"]["mode"], state["run"]["status"]) == ("live", "succeeded")
+
+
+async def test_a_live_step_needs_connection_use_too(
+    keyed_app, reading, owner_sessionmaker, api_settings, monkeypatch
+) -> None:
+    ctx, wf, _ = reading
+    client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
+    without = permissions.ROLE_PERMISSIONS["editor"] - {permissions.P.CONNECTION_USE}
+    monkeypatch.setitem(permissions.ROLE_PERMISSIONS, "editor", without)
+    refused = await client.post(url(ctx, wf), json=live(), headers=headers("k1"))
+    assert (refused.status_code, refused.json()) == (403, {"error": "forbidden"})
+    simulated = await client.post(url(ctx, wf), json={"target": live()["target"]}, headers=headers("k2"))
+    assert simulated.status_code == 202, simulated.text
+
+
+async def test_a_live_run_of_a_draft_or_of_a_step_that_may_write_or_with_a_connection_that_fails_is_refused(
+    keyed_app, reading, owner_sessionmaker, api_sessionmaker, api_settings
+) -> None:
+    ctx, wf, cid = reading
+    client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
+    whole = await client.post(url(ctx, wf), json={"mode": "live"}, headers=headers("k1"))
+    assert (whole.status_code, whole.json()["error"]) == (422, "live_step_required")
+    writing = await create(api_sessionmaker, ctx, calling("testkit.http_call@1", cid), name="writing")
+    write = await client.post(url(ctx, writing), json=live(), headers=headers("k2"))
+    assert (write.status_code, write.json()["error"]) == (422, "live_step_not_read_only")
+    assert write.json()["messages"] == [
+        "Only a step that reads can run for real from a draft, and this one may change something: simulate it instead."
+    ]
+    async with owner_sessionmaker() as s, s.begin():
+        await s.execute(text("update connections set status = 'error', name = 'lab' where id = :i"), {"i": cid})
+    failing = await client.post(url(ctx, wf), json=live(), headers=headers("k3"))
+    assert (failing.status_code, failing.json()) == (409, {"error": "connection_unusable", "messages": [
+        "The connection `lab` failed its last check: verify it on the Connections page first."
+    ]})  # fmt: skip
+    bad = await client.post(url(ctx, wf), json={**live(), "mode": "for real"}, headers=headers("k4"))
+    assert bad.status_code == 422
+    async with owner_sessionmaker() as s:
+        assert (await s.execute(text("select count(*) from run_requests"))).scalar_one() == 0

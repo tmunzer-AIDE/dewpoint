@@ -120,6 +120,7 @@ from dewpoint.sdk import (
     OutcomeUnknownError,
     Plugin,
     RateLimited,
+    ReadOnly,
     RedirectRefused,
     ResponseTooLarge,
     ResponseUnreadable,
@@ -236,12 +237,13 @@ def _declared(e: NodeError, node: type[Node]) -> tuple[str, str]:
 # failed (429, 5xx); a lost stream may have carried a message the node sent, as `MaybeSent`.
 # Mail (D20): a mail server's refusal delivered nothing, retried when it's transient (4yz); no TLS or no usable
 # sign-in fails, having sent nothing.
+# A draft's live step (it reads only): a request that could write is refused `ReadOnly` before it's sent, and fails.
 _SENT_MAYBE = (MaybeSent, RateLimited, RedirectRefused, ResponseTooLarge, ResponseUnreadable, StreamLost)
 _RETRIED = (NotSent, Cooldown, MaybeSent, RateLimited, StreamLost)
 _TRANSPORT = (
     EgressRefused, TlsVerificationFailed, InvalidRequest, ConnectionUnavailable, SimulationSendsNothing, NotSent,
     Cooldown, MaybeSent, RateLimited, RedirectRefused, ResponseTooLarge, ResponseUnreadable, HandshakeRejected,
-    StreamLost, MailRefused, TlsUnavailable, AuthUnavailable,
+    StreamLost, MailRefused, TlsUnavailable, AuthUnavailable, ReadOnly,
 )  # fmt: skip
 
 

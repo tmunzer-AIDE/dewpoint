@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Settings, as in screen 1i: the tenant's name, then its tabs as links (each tab is its own page): Members & roles (4a)
-// and Webhook endpoints (4c-3b), and for a platform admin Users (every account, whichever tenant is open).
+// and Webhook endpoints (4c-3b), for a platform admin Users (every account, whichever tenant is open), for the
+// tenant's admins and owners its Audit log, and Data retention.
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet } from "@tanstack/react-router";
 import { client, ok } from "../lib/client";
 import { useSession } from "../lib/session";
+import { canAdmin } from "../lib/workflows";
 
-const TAB = "-mb-px border-b-2 px-3 py-2 text-body";
+const TAB = "-mb-px border-b-2 px-3 py-2 text-body whitespace-nowrap";
 
 export function SettingsLayout({ tenantId }: { tenantId: string }) {
   const tenant = useQuery({
@@ -47,6 +49,26 @@ export function SettingsLayout({ tenantId }: { tenantId: string }) {
             Users
           </Link>
         )}
+        {canAdmin(tenant.data?.role) && (
+          <Link
+            to="/t/$tenantId/settings/audit"
+            params={{ tenantId }}
+            className={TAB}
+            activeProps={{ className: "border-accent font-semibold text-ink" }}
+            inactiveProps={{ className: "border-transparent text-muted hover:text-ink" }}
+          >
+            Audit log
+          </Link>
+        )}
+        <Link
+          to="/t/$tenantId/settings/retention"
+          params={{ tenantId }}
+          className={TAB}
+          activeProps={{ className: "border-accent font-semibold text-ink" }}
+          inactiveProps={{ className: "border-transparent text-muted hover:text-ink" }}
+        >
+          Data retention
+        </Link>
       </nav>
       <Outlet />
     </section>

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dewpoint.core.egress.smtp import SmtpTarget
 from dewpoint.core.models.plugins import PluginManifest
 from dewpoint.core.ratelimit.buckets import Scope
-from dewpoint.sdk.connections import fill
+from dewpoint.sdk.connections import HEADER_RE, REFUSED_HEADERS, fill
 
 _FORMATS = FormatChecker(formats=())
 
@@ -150,15 +150,38 @@ class DeclaredType:
             password=password or None, ehlo_name=domain,
         )  # fmt: skip
 
-    def credentials(self, secret: Mapping[str, Any]) -> dict[str, str]:
-        """The header the runtime sends (plugins-3 D4); the plugin never sees it."""
+    def credentials(self, secret: Mapping[str, Any], config: Mapping[str, Any] | None = None) -> dict[str, str]:
+        """The header the runtime sends (plugins-3 D4); the plugin never sees it. A `config_header`'s name is read
+        from `config`."""
         self._known_auth()
+        if self.auth is not None and self.auth.get("kind") == "config_header":
+            return self._config_header(secret, config or {})
         if self.auth is None or self.auth.get("kind") != "header":
             return {}
         try:
             return {self.auth["header"]: fill(self.auth["template"], secret)}
         except (KeyError, ValueError):
             raise InvalidValueError(["auth"]) from None
+
+    def _config_header(self, secret: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, str]:
+        """The header a connection names in its config, with its secret's value whole; none when the connection sets
+        neither. Only one of the two, a name that isn't a header name or is one of the client's own, or a value that
+        isn't one line, makes the connection unusable: it never sends without credentials it was given, nor a header
+        that changes what the request is."""
+        assert self.auth is not None  # noqa: S101 - the caller read its kind
+        name, value = config.get(self.auth["header"]), secret.get(self.auth["secret"])
+        if name in (None, "") and value in (None, ""):
+            return {}
+        if (
+            not isinstance(name, str)
+            or not isinstance(value, str)
+            or not value
+            or not HEADER_RE.fullmatch(name)
+            or name.lower() in REFUSED_HEADERS
+            or any(c in value for c in "\r\n\0")
+        ):
+            raise InvalidValueError([self.auth["header"]])
+        return {name: value}
 
     def body_credentials(self, secret: Mapping[str, Any]) -> dict[str, str]:
         """The JSON body field the runtime puts into every request (D4's `body_field`); the plugin never sees it."""
@@ -172,7 +195,7 @@ class DeclaredType:
 
     def _known_auth(self) -> None:
         """An auth kind the runtime doesn't know makes the type unusable, never sent without its credentials."""
-        if self.auth is not None and self.auth.get("kind") not in ("header", "body_field"):
+        if self.auth is not None and self.auth.get("kind") not in ("header", "body_field", "config_header"):
             raise InvalidValueError(["auth"])
 
     def scopes(self, config: Mapping[str, Any], secret: Mapping[str, Any], mac: Callable[[str], str]) -> list[Scope]:

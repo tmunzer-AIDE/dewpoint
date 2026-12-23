@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import text
 
 from dewpoint.apps.plugin_loader import sync_installed
+from dewpoint.plugins.http import PLUGIN as HTTP
 from tests.apps.api.helpers import session_client
 from tests.support.plugins.mist import MIST_TYPE_ONLY as MIST
 
@@ -163,6 +164,51 @@ async def test_moving_a_connection_to_another_host_needs_its_secret_again(
     assert (refused.status_code, refused.json()) == (422, {"error": "secret_required"})
     assert same_host.status_code == 200
     assert with_secret.status_code == 200 and with_secret.json()["config"]["cloud"] == "global_01"
+
+
+@pytest.mark.parametrize("stored", [{}, {"auth_value": ""}], ids=["no secret field", "an empty value"])
+async def test_a_connection_without_a_stored_secret_moves_without_one(
+    app, owner_sessionmaker, api_settings, stored: dict[str, str]
+) -> None:
+    """The host rule keeps a stored secret from a host its writer didn't choose: a connection that stores none (an
+    HTTP API without authentication) has nothing to keep, so its base URL changes as any other field does."""
+    async with owner_sessionmaker() as s, s.begin():
+        await sync_installed(s, [MIST, HTTP])
+    c, tid = await session_client(app, owner_sessionmaker, api_settings, "admin")
+    body = {"type": "http", "name": "Open API", "config": {"base_url": "https://api.one.test"}, "secret": stored}
+    async with c:
+        created = await c.post(f"/api/v1/t/{tid}/connections", json=body)
+        assert created.status_code == 201, created.text
+        cid = created.json()["id"]
+        moved = await c.patch(f"/api/v1/t/{tid}/connections/{cid}",
+                              json={"config": {"base_url": "https://api.two.test"}})  # fmt: skip
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["config"]["base_url"] == "https://api.two.test"
+
+
+async def test_an_http_connection_with_a_stored_secret_still_needs_it_to_move(
+    app, owner_sessionmaker, api_settings
+) -> None:
+    async with owner_sessionmaker() as s, s.begin():
+        await sync_installed(s, [MIST, HTTP])
+    c, tid = await session_client(app, owner_sessionmaker, api_settings, "admin")
+    config = {"base_url": "https://api.one.test", "auth_header": "X-API-Key"}
+    body = {"type": "http", "name": "Keyed API", "config": config, "secret": {"auth_value": "k" * 24}}
+    async with c:
+        cid = (await c.post(f"/api/v1/t/{tid}/connections", json=body)).json()["id"]
+        there = {"config": {**config, "base_url": "https://api.two.test"}}
+        refused = await c.patch(f"/api/v1/t/{tid}/connections/{cid}", json=there)
+        # dropping the header's name in the same edit changes nothing: the stored value is still a secret
+        unnamed = await c.patch(f"/api/v1/t/{tid}/connections/{cid}",
+                                json={"config": {"base_url": "https://api.two.test"}})  # fmt: skip
+        async with owner_sessionmaker() as s, s.begin():  # a stored secret that can't be read is still one
+            await s.execute(text("update connections set secret_ct = '\\x00' where id = :c"), {"c": cid})
+        unreadable = await c.patch(f"/api/v1/t/{tid}/connections/{cid}", json=there)
+        with_secret = await c.patch(f"/api/v1/t/{tid}/connections/{cid}",
+                                    json={**there, "secret": {"auth_value": "n" * 24}})  # fmt: skip
+    for r in (refused, unnamed, unreadable):
+        assert (r.status_code, r.json()) == (422, {"error": "secret_required"})
+    assert with_secret.status_code == 200 and with_secret.json()["config"]["base_url"] == "https://api.two.test"
 
 
 async def test_cooldowns_of_a_config_its_type_no_longer_accepts_are_unknown(

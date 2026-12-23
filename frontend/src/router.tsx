@@ -4,6 +4,7 @@ import { Shell } from "./components/Shell";
 import { unsavedWork } from "./lib/leaving";
 import { useSession } from "./lib/session";
 import { useAfterAuth } from "./lib/useAfterAuth";
+import { AuditLogPage } from "./routes/AuditLog";
 import { ConnectionsPage } from "./routes/Connections";
 import { validateRunsSearch } from "./lib/runs";
 import { LazyEditor } from "./routes/editor/LazyEditor";
@@ -14,10 +15,12 @@ import { NotFound, ScreenError } from "./routes/Problems";
 import { UsersPage } from "./routes/Users";
 import { MfaPage } from "./routes/Mfa";
 import { LazyRunPage, LazyRunsPage } from "./routes/runs/LazyRuns";
+import { RetentionPage } from "./routes/Retention";
 import { SecurityPage } from "./routes/Security";
 import { SettingsLayout } from "./routes/Settings";
 import { TenantsPage } from "./routes/Tenants";
 import { WebhookEndpointsPage } from "./routes/WebhookEndpoints";
+import { WebhookEventsPage } from "./routes/WebhookEvents";
 import { WorkflowsPage } from "./routes/Workflows";
 
 declare module "@tanstack/react-router" {
@@ -107,6 +110,21 @@ function WebhookEndpoints() {
   return <WebhookEndpointsPage key={tenantId} tenantId={tenantId} />;
 }
 
+function WebhookEvents() {
+  const { tenantId, endpointId } = useParams({ from: "/app/t/$tenantId/settings/webhooks/$endpointId/events" });
+  return <WebhookEventsPage key={`${tenantId}:${endpointId}`} tenantId={tenantId} endpointId={endpointId} />;
+}
+
+function AuditLog() {
+  const { tenantId } = useParams({ from: "/app/t/$tenantId/settings/audit" });
+  return <AuditLogPage key={tenantId} tenantId={tenantId} />;
+}
+
+function Retention() {
+  const { tenantId } = useParams({ from: "/app/t/$tenantId/settings/retention" });
+  return <RetentionPage key={tenantId} tenantId={tenantId} />;
+}
+
 // A screen that throws while it's drawn, and an address that names none, are said in the page's place: never a blank
 // page. On the root, so every router made from these routes (the app's, a test's) has both.
 const rootRoute = createRootRoute({ component: Outlet, errorComponent: ScreenError, notFoundComponent: NotFound });
@@ -153,7 +171,10 @@ const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: "/t/$t
 const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/", component: SettingsIndex });
 const membersRoute = createRoute({ getParentRoute: () => settingsRoute, path: "members", component: Members });
 const webhooksRoute = createRoute({ getParentRoute: () => settingsRoute, path: "webhooks", component: WebhookEndpoints });
+const webhookEventsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "webhooks/$endpointId/events", component: WebhookEvents });
 const usersRoute = createRoute({ getParentRoute: () => settingsRoute, path: "users", component: Users });
+const auditRoute = createRoute({ getParentRoute: () => settingsRoute, path: "audit", component: AuditLog });
+const retentionRoute = createRoute({ getParentRoute: () => settingsRoute, path: "retention", component: Retention });
 
 /** The app's routes; the router below serves them from the browser's history (tests serve them from memory). */
 export const routeTree = rootRoute.addChildren([
@@ -170,7 +191,7 @@ export const routeTree = rootRoute.addChildren([
     runsRoute,
     runRoute,
     connectionsRoute,
-    settingsRoute.addChildren([settingsIndexRoute, membersRoute, webhooksRoute, usersRoute]),
+    settingsRoute.addChildren([settingsIndexRoute, membersRoute, webhooksRoute, webhookEventsRoute, usersRoute, auditRoute, retentionRoute]),
   ]),
 ]);
 

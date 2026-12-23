@@ -140,7 +140,31 @@ From the Runs page, or `POST /api/v1/t/{tenant}/runs/{id}/cancel` and `…/rerun
   dispatcher sends it to Temporal; the run ends `cancelled`.
 - A re-run queues a new request on the workflow's active version, with the original input or a new one. The
   original input is gone once the run is past its tenant's retention (410 `input_not_retained`,
-  [retention](retention.md)).
+  [retention](retention.md)). A run of a draft is never re-run from here (409 `draft_run`): run the draft again
+  from the editor.
+
+## Running one step of a draft for real
+
+In the editor, a step's Test tab simulates the step: nothing is sent. For a step that only reads, the tab also
+offers "Run step against Mist…" (or the step's connection type). It runs that one step of the saved draft for real,
+with the values entered in the tab, after a dialog has said which connection, which operation and which values:
+the step opens its connection and sends its request, and the result is shown as live and redacted as any run's. The
+run appears among the workflow's draft runs; it is never a sample for the editor's prefills.
+
+- **Which steps.** Only an action whose node type declares no side effect (`side_effect: none` in
+  `GET /api/v1/node-types`): for Mist, the read operations. A step that may change something, a control step and a
+  whole draft are only ever simulated.
+- **Who.** A member with `workflow.edit`, `run.start` and `connection.use` (the editor and admin roles).
+- **Refusals** (`POST …/draft/simulations` with `"mode": "live"`): 422 `live_step_required` without a target step;
+  422 `live_step_not_read_only` for a step that may write or a control step; 409 `connection_unusable` when a
+  connection the step names is not the tenant's, is of the wrong type, or failed its last check (verify it on the
+  Connections page; one never verified is taken); 403 without `connection.use`.
+- **Below the API.** The database refuses a live draft run that names no step; the run itself refuses any single
+  step run live that is not a reading action (`seeded_live_refused`, nothing runs); and the worker opens a
+  connection for a draft run only for its one target step, of a node type that declares no side effect. What the node
+  type declares is not what is trusted on the wire: every request of a draft's live run is a GET or a HEAD without a
+  body, through its connection or not, and it opens no stream, mail or raw socket; anything else fails the step
+  `read_only` before it is sent.
 
 ## Schedules
 

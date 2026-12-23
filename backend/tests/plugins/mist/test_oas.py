@@ -37,7 +37,7 @@ def test_a_changed_byte_is_refused() -> None:
 
 def test_each_curated_operation_keeps_its_method_and_path() -> None:
     ops = oas.operations()
-    assert len(CURATED) == 262
+    assert len(CURATED) == 264
     for op_id, method, path in CURATED:
         assert (ops[op_id].method, ops[op_id].path, ops[op_id].deprecated) == (method, path, False), op_id
 

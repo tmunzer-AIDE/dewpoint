@@ -67,6 +67,10 @@ export const tenantQuery = (tenantId: string) =>
 const EDITORS = new Set(["owner", "admin", "editor"]);
 export const canEdit = (role?: string | null) => !!role && EDITORS.has(role);
 export const canPublish = (role?: string | null) => !!role && EDITORS.has(role);
+// The roles that hold tenant.manage and audit.view (admin and owner): the audit log, the retention, a webhook event's
+// cancel.
+const ADMINS = new Set(["owner", "admin"]);
+export const canAdmin = (role?: string | null) => !!role && ADMINS.has(role);
 
 const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 

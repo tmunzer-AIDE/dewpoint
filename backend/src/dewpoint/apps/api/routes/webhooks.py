@@ -15,9 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dewpoint.apps import webhooks
 from dewpoint.apps.api.responses import (
+    CancelledPendingOut,
     EndpointCreatedOut,
     EndpointOut,
     EndpointsOut,
+    InboundEventOut,
+    InboundEventsOut,
+    InboundUsageOut,
     SecretOut,
     WebhookBindingOut,
     WebhookBindingsOut,
@@ -244,7 +248,7 @@ async def delete_binding(
     return Response(status_code=204)
 
 
-@router.get("/t/{tenant_id}/webhook-endpoints/{endpoint_id}/events")
+@router.get("/t/{tenant_id}/webhook-endpoints/{endpoint_id}/events", response_model=InboundEventsOut)
 async def list_events(
     endpoint_id: uuid.UUID,
     status: STATUSES | None = None,
@@ -257,7 +261,7 @@ async def list_events(
     return {"events": [webhooks.event_body(e) for e in found]}
 
 
-@router.get("/t/{tenant_id}/inbound-events/dead")
+@router.get("/t/{tenant_id}/inbound-events/dead", response_model=InboundEventsOut)
 async def list_dead_events(
     ctx: TenantContext = Depends(require(P.TENANT_MANAGE)),
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -266,7 +270,7 @@ async def list_dead_events(
     return {"events": [webhooks.event_body(e) for e in dead]}
 
 
-@router.post("/t/{tenant_id}/inbound-events/{event_id}/cancel")
+@router.post("/t/{tenant_id}/inbound-events/{event_id}/cancel", response_model=InboundEventOut)
 async def cancel_event(
     event_id: uuid.UUID,
     ctx: TenantContext = Depends(require(P.TENANT_MANAGE)),
@@ -279,7 +283,7 @@ async def cancel_event(
     return webhooks.event_body(event)
 
 
-@router.post("/t/{tenant_id}/webhook-endpoints/{endpoint_id}/cancel-pending")
+@router.post("/t/{tenant_id}/webhook-endpoints/{endpoint_id}/cancel-pending", response_model=CancelledPendingOut)
 async def cancel_pending(
     endpoint_id: uuid.UUID,
     ctx: TenantContext = Depends(require(P.TENANT_MANAGE)),
@@ -293,7 +297,7 @@ async def cancel_pending(
     return {"cancelled": cancelled}
 
 
-@router.get("/t/{tenant_id}/inbound-usage")
+@router.get("/t/{tenant_id}/inbound-usage", response_model=InboundUsageOut)
 async def inbound_usage(
     ctx: TenantContext = Depends(require(P.WORKFLOW_VIEW)),
     db: AsyncSession = Depends(get_db, scope="function"),

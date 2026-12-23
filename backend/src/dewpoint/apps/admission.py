@@ -91,6 +91,15 @@ CSV_NOT_SIMULATED = "csv_not_simulated"
 CSV_NOT_SIMULATED_MESSAGE = (
     "This draft's input takes a CSV file, which a simulation can't be given yet: simulate one of its steps instead."
 )
+# A draft's step run for real (`Simulation.live`): only one step, only a step that reads, only with connections that
+# work.
+LIVE_STEP_REQUIRED = "live_step_required"
+LIVE_STEP_NOT_READ_ONLY = "live_step_not_read_only"
+CONNECTION_UNUSABLE = "connection_unusable"
+LIVE_STEP_REQUIRED_MESSAGE = "A draft runs for real one step at a time: name the step, or simulate the draft."
+LIVE_STEP_NOT_READ_ONLY_MESSAGE = (
+    "Only a step that reads can run for real from a draft, and this one may change something: simulate it instead."
+)
 # A seeds refusal's code (S2; the simulation design §5.2): the first of these among its problems, every problem listed.
 SEED_CODES = (seeds.SEED_ALIAS, seeds.SEED_UNKNOWN, seeds.SEED_MISSING, seeds.SEED_INVALID)
 _LISTED = 5  # a refusal lists this many of the CSV's problems
@@ -169,14 +178,16 @@ class Rerun:
 
 @dataclass(frozen=True)
 class Simulation:
-    """A draft simulation's identity (B8; the simulation design §6.3): the draft revision it simulates, and for a step
-    alone (S2) its target and seeds, given or absent by pointer. Its idempotency digest covers it beside the input, so
-    the digests of the requests that aren't simulations keep their bytes."""
+    """A draft run's identity: the draft revision it runs, and for a step alone its target and seeds, given or absent
+    by pointer. `live`: the step really runs (admission takes only a step that reads); otherwise everything is
+    simulated. Its idempotency digest covers it beside the input, so the digests of the requests that aren't draft runs
+    keep their bytes."""
 
     revision: int
     target: uuid.UUID | None = None
     values: dict[str, Any] = field(default_factory=dict)
     absent: tuple[str, ...] = ()
+    live: bool = False
 
     def digested(self) -> dict[str, Any]:
         digested: dict[str, Any] = {"draft_revision": self.revision}
@@ -315,17 +326,19 @@ async def admit_draft(
     simulation: Simulation,
     settings: Settings,
 ) -> Admitted:
-    """A draft simulation's request under `idempotency_key` (B8; the simulation design §6.3): an exact retry's, as it
-    is now, whatever the draft became; or a new one, `simulate` and `manual`, frozen on a snapshot of the revision it
-    names. Raises IdempotencyConflictError, WorkflowNotFoundError, DraftConflictError (another revision),
-    DraftInvalidError (what can't run), SeedsRefusedError, AdmissionRefusedError."""
+    """A draft run's request under `idempotency_key`: an exact retry's, as it is now, whatever the draft became; or a
+    new one, `manual`, frozen on a snapshot of the revision it names: `simulate`, or `live` for one step that only
+    reads, whose connections exist and work (the caller has checked `connection.use`). Raises
+    IdempotencyConflictError, WorkflowNotFoundError, DraftConflictError (another revision), DraftInvalidError (what
+    can't run), SeedsRefusedError, AdmissionRefusedError."""
     if nests_too_deep(input) or nests_too_deep(simulation.values):  # before its key's digest reads them
         raise AdmissionRefusedError(INPUT_INVALID, [TOO_DEEP])
     if holds_non_finite(input) or holds_non_finite(simulation.values):  # which its key's digest can't encode (#106)
         raise AdmissionRefusedError(INPUT_INVALID, [NOT_FINITE])
     await assert_read_committed(s)
     await tenant_scope(s, ctx.tenant_id)
-    fields: dict[str, Any] = {"source": "manual", "workflow_id": workflow_id, "mode": SIMULATE, "input": input}
+    mode = LIVE if simulation.live else SIMULATE  # in the digest: a live run is never a simulation's exact retry
+    fields: dict[str, Any] = {"source": "manual", "workflow_id": workflow_id, "mode": mode, "input": input}
     digested = {**fields, "draft": simulation.digested()}
     existing = await _by_key(s, idempotency_key)
     if existing is not None:
@@ -509,10 +522,11 @@ async def _draft_frozen(
     s: AsyncSession, keys: KeySource, ctx: TenantContext, request_id: uuid.UUID, fields: dict[str, Any],
     simulation: Simulation, settings: Settings,
 ) -> _DraftFrozen:  # fmt: skip
-    """§6.3's steps 2 to 7: the tenant and the gate; the workflow's admission lock (enabled or not, published or not:
-    D-b1); the revision; the draft checked, blocking and reported; the current build of its ABI and its pins'; the
-    input against the draft's trigger schema, or the step's seeds against its contract, claimed into the envelope; and
-    the snapshot found or made, held against the sweep until the request is committed."""
+    """The tenant and the gate; the workflow's admission lock (enabled or not, published or not); the revision; the
+    draft checked, blocking and reported; the current build of its ABI and its pins'; the input against the draft's
+    trigger schema, or the step's seeds against its contract (a live step: that it only reads, and its connections),
+    claimed into the envelope; and the snapshot found or made, held against the sweep until the request is
+    committed."""
     tenant_id = ctx.tenant_id
     await _open(s, tenant_id, fields)
     if await lock_for_admission(s, tenant_id, fields["workflow_id"]) is None:
@@ -539,6 +553,8 @@ async def _draft_frozen(
     schema: dict[str, Any]
     value: dict[str, Any]
     if simulation.target is None:
+        if simulation.live:
+            raise _Refused(LIVE_STEP_REQUIRED, [LIVE_STEP_REQUIRED_MESSAGE])
         if workflow_ops.declares_csv(sim.new.graph):  # only an upload gives its rows, and none comes here (D-b7)
             raise _Refused(CSV_NOT_SIMULATED, [CSV_NOT_SIMULATED_MESSAGE])
         if any(name in fields["input"] for name in RESERVED):  # only a CSV upload supplies them: none here (D-b8)
@@ -548,6 +564,12 @@ async def _draft_frozen(
         contract = await asyncio.to_thread(seeds.contract, checked.graph, checked.context, simulation.target)
         if contract.refused is not None:
             raise _Refused(TARGET_INVALID, [contract.refused])
+        if simulation.live:
+            if not workflow_ops.reads_only(checked, simulation.target):
+                raise _Refused(LIVE_STEP_NOT_READ_ONLY, [LIVE_STEP_NOT_READ_ONLY_MESSAGE])
+            unusable = await workflow_ops.step_connection_problems(s, tenant_id, checked, simulation.target)
+            if unusable:
+                raise _Refused(CONNECTION_UNUSABLE, unusable)
         problems = seeds.check(contract, simulation.values, simulation.absent)
         if problems:
             raise SeedsRefusedError(problems)

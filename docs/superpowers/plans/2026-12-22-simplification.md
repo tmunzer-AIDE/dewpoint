@@ -4,7 +4,7 @@
 for many customer tenants, large scale or an upgrade history the project doesn't have.
 
 **Approach:** four phases. Phase 1 adds what blocks ordinary use. Phase 2 removes whole mechanisms that sit beside
-the engine. Phase 3 simplifies inside the engine, one cut at a time. Phase 4 is new work and is only listed.
+the engine. Phase 3 simplifies inside the engine, one cut at a time. Phase 4 is new work, set out when it started.
 Every task is one pull request that leaves `main` working.
 
 **Stack:** unchanged (Python 3.12, FastAPI, Temporal, PostgreSQL, React 19).
@@ -437,11 +437,59 @@ green; after each, the same.
   concurrency, on_item_error; Run workflow: input, then workflow_id). The fixture also gained what the hand-kept
   one left out (icons, output schemas, four node types).
 
-## Phase 4: new work (not planned here)
+## Phase 4: new work
 
-In the order the review suggests: the live "Run step against Mist" dialog; Mist gaps (firmware upgrade, device
-claim and assignment, array query parameters, a generic HTTP request step with headers and GET); pages for the
-audit log, retention and webhook event history, whose APIs exist; then the AI sub-project.
+The phase was only listed when this plan was written. Its sub-tasks were set when it started, from what the code
+held then. One pull request for the phase.
+
+### 4.1 One read-only step of a draft, run for real
+
+- **Built:** the draft-run request takes `mode: "simulate" | "live"` (default simulate). A live run needs a target
+  step that is an action whose node type declares `side_effect: none`, and the caller needs `workflow.edit`,
+  `run.start` and `connection.use`. Refusals: `live_step_required`, `live_step_not_read_only`,
+  `connection_unusable` (a connection in error blocks a live step; a simulation still only reports it).
+- **Below admission, each on its own:** the workflow refuses any other live target (`seeded_live_refused`); a draft
+  run opens a connection only for its target step, read from the snapshot; every outbound channel of a draft
+  attempt is read-only on the wire (GET and HEAD without a body over HTTP; websockets, SMTP send, raw TCP and UDP
+  refused, code `read_only`); the two draft-shape CHECK constraints allow `live` only with a target step.
+- **Editor:** in the Test tab, under "Simulate step", an orange-outline "Run step against Mist…" button, drawn only
+  for such steps. Its dialog names the connection, the operation and the values, and says the request only reads.
+  The result carries the Live chip wherever a simulated one says simulated.
+- **Not built:** live runs of steps that write. They need a preview and a confirmation the owner has not ruled on.
+- **Not covered by Playwright:** a live step needs a real connection, and the deployed stack has no test plugin.
+
+### 4.2 Mist gaps and a generic HTTP step
+
+- **Mist, built:** `mist.site_devices.upgrade`, `mist.org_inventory.claim`, `mist.org_inventory.assign`,
+  `mist.org_inventory.unassign` (all `ambiguous`), and the reads `mist.site_device_versions.list` and
+  `mist.org_device_versions.list`. The four writes belong to their own nodes only: `mist.api.write` reaches none
+  of their routes, and no node can send another `op` to the inventory. Claim codes are `x-sensitive`.
+- **Mist, left:** array query parameters stay refused. The OpenAPI gives no encoding, so
+  `backend/tests/probes/mist_query_arrays.py` asks a real organisation (four GETs) which one Mist reads. Site-wide
+  and org-wide upgrades, and an upgrade-status read (the API has none for one device), are not released. `serials`
+  on assign and unassign is unverified against Mist.
+- **HTTP, built:** plugin `http`. Connection type "HTTP API": a base URL and, optionally, one secret header whose
+  name the user chooses (`ConfigHeaderAuth`, SDK 0.9.0). Nodes `http.get` (`none`) and `http.request` (POST, PUT,
+  PATCH, DELETE; `ambiguous`), with `path` under the base URL, `query` (arrays as repeated keys), `headers` and a
+  JSON `body`. Output `{status, content_type, body}`, the body capped at 1 MiB. Both simulate without sending.
+- **HTTP, left:** OAuth token refresh, form and multipart bodies, response headers, per-step secret headers, mTLS.
+- A connection that stores no secret may change its host without giving one; one that stores a secret may not.
+
+### 4.3 Pages for the audit log, retention and webhook events
+
+- **Built, under Settings:** "Audit log" (admin and owner; who, action, target, details; a filter by exact action;
+  "Load more"), "Data retention" (every role reads it, admin and owner change it; lowering asks first), and each
+  webhook endpoint's events (status filter, the tenant's usage, cancel one or all waiting).
+- **API:** typed responses for these routes; audit entries gain `actor_email` and the list an `action` filter; the
+  retention read returns its bounds and default.
+- **Left:** sweep status, a tenant-wide event list, replay, a link from an event to its runs, audit filters other
+  than the action.
+
+### 4.4 The AI sub-project: not started
+
+Nothing of it exists in the code, and the architecture document's section predates the single-organisation ruling.
+It needs its own design first; the owner's later direction (API tokens, then an MCP server) has a spec and a plan
+of its own, outside this plan.
 
 ## What to watch in review
 
