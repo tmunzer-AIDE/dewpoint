@@ -177,7 +177,7 @@ async def test_a_body_over_1_mib_fails_the_step_on_the_wire(owner_sessionmaker, 
     assert out["status"] == 200 and len(out["body"]) == ANSWER_MAX
 
 
-async def test_a_read_follows_a_redirect_to_its_own_origin_only(owner_sessionmaker, worker_sessionmaker) -> None:
+async def test_a_redirect_is_never_followed(owner_sessionmaker, worker_sessionmaker) -> None:
     async def handler(request: Received, writer: asyncio.StreamWriter) -> None:
         if request.target == "/old":
             writer.write(b"HTTP/1.1 302 X\r\nlocation: /new\r\ncontent-length: 0\r\n\r\n")
@@ -187,11 +187,12 @@ async def test_a_read_follows_a_redirect_to_its_own_origin_only(owner_sessionmak
 
     async with serve(handler, tls_names=NAMES) as server:
         base = f"https://api.test:{server.port}"
-        out, _, _ = await call(owner_sessionmaker, worker_sessionmaker, Get, {"path": "/old"}, base_url=base)
-        with pytest.raises(OutcomeUnknownError):  # a write follows none
+        with pytest.raises(FatalError) as raised:
+            await call(owner_sessionmaker, worker_sessionmaker, Get, {"path": "/old"}, base_url=base)
+        with pytest.raises(OutcomeUnknownError):
             await call(owner_sessionmaker, worker_sessionmaker, Request, {"path": "/old"}, base_url=base)
-    assert out["body"] == "here"
-    assert [(r.method, r.target) for r in server.requests] == [("GET", "/old"), ("GET", "/new"), ("POST", "/old")]
+    assert raised.value.code == "http.redirected"
+    assert [(r.method, r.target) for r in server.requests] == [("GET", "/old"), ("POST", "/old")]
     assert all(r.headers["authorization"] == f"Bearer {TOKEN}" for r in server.requests)
 
 

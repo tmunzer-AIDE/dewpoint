@@ -21,6 +21,7 @@ connection's HTTP and its stream.
   node's failure be retried, whatever the failure that ended it."""
 
 import asyncio
+import base64
 import email.utils
 import json
 import math
@@ -128,9 +129,10 @@ RECEIVE_BEAT_S = 10.0  # a stream's receive heartbeats at least this often while
 MIN_SECRET = 4  # the secret index's shortest string (engine 2b spec §3.7)
 CONTEXT_BYTES = 4096  # the longest config a step attempt's connection record keeps (B7)
 URL_PART = 8  # a secret URL's path segments and query values this long are secrets too
-# A header value written with its scheme (`Bearer <token>`, `Basic <credentials>`): one scheme word, then one token of
-# at least URL_PART characters, which is a secret by itself too (an answer may repeat the token without the scheme).
-SCHEMED = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,30} +([A-Za-z0-9._~+/=-]{8,})")
+# A header value written with its scheme (`Bearer <token>`, `Basic <credentials>`): one scheme word, then one token,
+# which is a secret by itself too when it is as long as the index's shortest (an answer may repeat the token without
+# the scheme). `Basic`'s token is base64 of `user:password`: both are secrets as typed, and the password alone.
+SCHEMED = re.compile(r"([A-Za-z][A-Za-z0-9-]{0,30}) +(\S+)")
 type Remember = Callable[[str, str, Sequence[str]], Awaitable[object]]
 
 
@@ -332,6 +334,20 @@ class DbConnections:
             )  # fmt: skip
 
 
+def _basic_parts(token: str) -> list[str]:
+    """What a `Basic` token carries, as typed: `user:password`, and the password when it's long enough to be a secret
+    by itself, and the user when it may be an API key. Nothing of a token that isn't base64 of text."""
+    try:
+        pair = base64.b64decode(token, validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return []
+    user, _, password = pair.partition(":")
+    # The user is the key when no real password follows, and may be when it is long (`<key>:x-oauth-basic`): a short
+    # name beside a password stays out, or ordinary words would be masked out of every result.
+    keyed = len(password) < MIN_SECRET or len(user) >= URL_PART
+    return [part for part in (pair, password, *((user,) if keyed else ())) if len(part) >= MIN_SECRET]
+
+
 def secret_strings(secret: Mapping[str, Any], minimum: int = MIN_SECRET) -> list[str]:
     """Every string of a secret the index must know (D5): each value at least `minimum` long, the token of a header
     value written with its scheme, and a secret URL's path and long parts, decoded and as written. A plugin call's
@@ -342,8 +358,10 @@ def secret_strings(secret: Mapping[str, Any], minimum: int = MIN_SECRET) -> list
             continue
         out.append(text)
         schemed = SCHEMED.fullmatch(text)
-        if schemed is not None:
-            out.append(schemed.group(1))
+        if schemed is not None and len(schemed.group(2)) >= MIN_SECRET:
+            out.append(schemed.group(2))
+            if schemed.group(1).lower() == "basic":
+                out.extend(_basic_parts(schemed.group(2)))
         if text.startswith(("http://", "https://")):
             try:
                 url = httpx.URL(text)
@@ -926,6 +944,7 @@ class AttemptNetwork:
         self._remember = remember
         self.may_have_sent = False  # once a request may have left this attempt
         self._in_flight = 0  # transport calls under way: each may have sent already
+        self.answered = False  # once a request of this attempt got its answer: it was sent (a probe doesn't count)
         self._http: GuardedHttp | None = None
         self._net: GuardedNet | None = None
         self._ws: GuardedWebsocket | None = None
@@ -983,7 +1002,7 @@ class AttemptNetwork:
             raise
         finally:
             self._in_flight -= 1
-        self.may_have_sent = True
+        self.may_have_sent = self.answered = True
         return result
 
     def core_http(self) -> GuardedHttp:

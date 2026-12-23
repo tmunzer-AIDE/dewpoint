@@ -87,8 +87,8 @@ proves an unknown API accepted the credentials, so a wrong header fails at the f
 Changing the base URL asks for the header's value again, so a stored value never follows to a host its writer did
 not choose; a connection without authentication stores none, and its base URL changes without one.
 
-Two steps use it. "HTTP GET" reads: a 408, 425, 429, 5xx or a lost answer is retried, and it follows up to 3
-redirects to the same host and port. "HTTP request" sends a POST, PUT, PATCH or DELETE with an optional JSON body
+Two steps use it. "HTTP GET" reads: a 408, 425, 429, 5xx or a lost answer is retried. Neither step follows a
+redirect (a read fails `http.redirected`): one could lead outside the base URL's path with the connection's header. "HTTP request" sends a POST, PUT, PATCH or DELETE with an optional JSON body
 of at most 1 MiB: once it may have arrived it is never retried, and ends `outcome_unknown` (after a 4xx too, with
 the 4xx's code). A step's path is added to the base URL's path and can't leave it. Headers written in a step are
 stored with the workflow in the clear: a secret belongs in the connection's header. The step's output is the

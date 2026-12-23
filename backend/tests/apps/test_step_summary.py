@@ -41,7 +41,8 @@ def test_a_steps_origin_comes_from_its_instances_or_from_where_the_run_is(
     [
         (ECHO, {"succeeded": 1}, {"applied": 1}, "sent"),  # a live run (the runs design §4.4): its request was sent
         (ECHO, {"succeeded": 1, "failed": 2}, {"applied": 1}, "sent"),
-        (ECHO, {"failed": 1}, {}, None),  # it sent nothing, or the service refused it: nothing to say
+        (ECHO, {"failed": 1}, {}, None),  # it sent nothing: nothing to say
+        (ECHO, {"failed": 1}, {"applied": 1}, "sent"),  # its request left, and the step failed on the answer
         (ECHO, {"succeeded": 1, "cancelled": 1}, {"applied": 1, "outcome_unknown": 1}, "may_have_been_sent"),
         (ECHO, {"cancelled": 1}, {"outcome_unknown": 1}, "may_have_been_sent"),  # whatever became of it
         (IF, {"succeeded": 3}, {}, None),  # a control step's: nothing to say

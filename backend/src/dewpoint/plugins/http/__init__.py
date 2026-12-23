@@ -18,7 +18,7 @@ client's own (`REFUSED_HEADERS`), nor the connection's authentication header.
 The output is the status, the content type and the body: the parsed JSON when the answer says it's JSON and it parses,
 else its text, null when empty. A 2xx whose body is over 1 MiB fails the step. A 4xx fails with a code that names the
 status, and never quotes the answer's body, which could hold anything. A read retries a 408, 425, 5xx or a lost
-answer; a write then ends `outcome_unknown`. A read follows at most 3 redirects to the same origin; a write none."""
+answer; a write then ends `outcome_unknown`. No redirect is followed: it could lead outside the base URL's path."""
 
 import codecs
 import json
@@ -52,7 +52,6 @@ from dewpoint.sdk import (
 MIB = 1 << 20
 BODY_MAX = MIB  # bytes of a request's JSON body as sent
 ANSWER_MAX = MIB  # bytes of an answer's body a step keeps
-REDIRECTS = 3  # same-origin hops a read follows
 QUERY_MAX, HEADERS_MAX, LIST_MAX = 100, 50, 100
 HOST = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?){0,126}"
 PORT = r"(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})"
@@ -257,6 +256,10 @@ REFUSALS = {
     422: ("http.unprocessable", "The server answered 422: it refused the request's content."),
 }
 REFUSED = ("http.refused", "The server refused the request (a 4xx status).")
+REDIRECTED = (
+    "http.redirected",
+    "The server redirected the request, and redirects aren't followed: write the path it leads to.",
+)
 RETRIED = frozenset({408, 425})  # a 4xx that says to send again
 
 
@@ -297,9 +300,7 @@ def _read(answer: HttpResponse) -> Answer:
     return Answer(status=answer.status_code, content_type=media or None, body=_body(answer, media or None))
 
 
-async def _send(
-    ctx: StepContext, config: GetConfig | RequestConfig, method: str, *, body: Any = None, follow: int = 0
-) -> HttpResponse:
+async def _send(ctx: StepContext, config: GetConfig | RequestConfig, method: str, *, body: Any = None) -> HttpResponse:
     connection = await ctx.connection(config.connection)
     reserved = connection.config.get("auth_header")
     if isinstance(reserved, str) and any(name.lower() == reserved.lower() for name in config.headers):
@@ -309,7 +310,7 @@ async def _send(
     params = {k: [_text(i) for i in v] if isinstance(v, list) else _text(v) for k, v in config.query.items()}
     return await connection.http.request(
         method, target, headers=dict(config.headers) or None, params=params or None,
-        json=body, follow_same_origin=follow,
+        json=body,
     )  # fmt: skip
 
 
@@ -333,7 +334,7 @@ class Get(Node):
         return Answer(status=200, content_type=None, body=None)
 
     async def run(self, ctx: StepContext, config: GetConfig) -> Answer:
-        answer = await _send(ctx, config, "GET", follow=REDIRECTS)
+        answer = await _send(ctx, config, "GET")
         status = answer.status_code
         if 200 <= status < 300:
             return _read(answer)
@@ -341,6 +342,8 @@ class Get(Node):
             raise RetryableError("http.server_error", "The server failed or asked to try again (408, 425, 429, 5xx).")
         if 400 <= status < 500:
             raise FatalError(*REFUSALS.get(status, REFUSED))
+        if status in (301, 302, 303, 307, 308):
+            raise FatalError(*REDIRECTED)
         raise FatalError("http.unexpected_status", "The server answered with a status that isn't a success.")
 
 

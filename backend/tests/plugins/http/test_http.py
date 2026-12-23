@@ -430,7 +430,7 @@ async def test_a_failed_read_is_retried_and_a_failed_write_is_unknown(status: in
     assert unknown.value.code == "http.outcome_unknown"
 
 
-@pytest.mark.parametrize("status", [100, 301, 302, 304, 307])
+@pytest.mark.parametrize("status", [100, 300, 304, 399])
 async def test_any_other_status_fails_a_read_and_leaves_a_write_unknown(status: int) -> None:
     with pytest.raises(FatalError) as failed:
         await run(Get, {}, Reply(status))
@@ -446,18 +446,25 @@ async def test_a_transport_failure_is_the_runtimes_to_classify() -> None:
             await run(node, {}, MaybeSent())
 
 
-async def test_only_a_read_follows_redirects_and_only_to_its_origin() -> None:
-    seen: dict[str, int] = {}
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_no_redirect_is_followed(status: int) -> None:
+    """A redirect could lead outside the base URL's path with the connection's credentials: a read fails and names
+    what to do, a write's outcome is unknown as after any other answer."""
+    seen: list[int] = []
 
     class Recording(FakeHttp):
         async def request(self, method: str, url: str, **kwargs: Any) -> Any:
-            seen[method] = kwargs["follow_same_origin"]
+            seen.append(kwargs.get("follow_same_origin", 0))
             return await super().request(method, url, **kwargs)
 
-    for node in (Get, Request):
-        conn = FakeConnection(Recording(lambda sent: Reply(200)), config={"base_url": BASE}, type="http")
-        await node().run(FakeStep(conn), node.Config.model_validate({"connection": str(conn.id)}))
-    assert seen == {"GET": 3, "POST": 0}
+    reply = Reply(status, headers={"location": "/admin"})
+    conn = FakeConnection(Recording(lambda sent: reply), config={"base_url": BASE}, type="http")
+    with pytest.raises(FatalError) as raised:
+        await Get().run(FakeStep(conn), Get.Config.model_validate({"connection": str(conn.id)}))
+    assert raised.value.code == "http.redirected"
+    with pytest.raises(OutcomeUnknownError):
+        await Request().run(FakeStep(conn), Request.Config.model_validate({"connection": str(conn.id)}))
+    assert seen == [0, 0]
 
 
 # --- simulation -------------------------------------------------------------------------------------------------------

@@ -95,7 +95,7 @@ async def _steps(worker: Any, tenant: Any) -> list[Any]:
     async with worker() as s, s.begin():
         await tenant_scope(s, tenant)
         return list((await s.execute(text(
-            "select node_key, status, error_code, output_preview::text, input_preview::text, error_message "
+            "select node_key, status, error_code, output_preview::text, input_preview::text, error_message, outcome "
             "from run_steps where status <> 'not_started' order by node_key"
         ))).all())  # fmt: skip
 
@@ -135,6 +135,7 @@ async def test_a_404_fails_the_read_with_its_status_as_the_code(
     [row] = await _steps(worker_sessionmaker, ctx.tenant_id)
     assert (row[0], row[1], row[2]) == ("read", "failed", "http.not_found")
     assert row[5] == "The server answered 404: nothing is at this path." and TOKEN not in str(tuple(row))
+    assert row[6] == "applied"  # the request got its answer: the run's page says it was sent
 
 
 async def test_simulated_nothing_is_sent(
