@@ -3,7 +3,8 @@
 // editor. A submit is frozen with its key; its answer lost, "Check again" sends that same request, which can't start a
 // second time while the first is kept. Once admitted it's read where it is, at 1 s, backing off to 5 s, paused while
 // the tab is hidden; a failed read keeps the last state known, as of when it was read. After a reload there is no
-// frozen request: the person's latest simulation of the workflow is read, labelled as exactly that.
+// frozen request: the person's latest simulation of the workflow is read, labelled as exactly that; a refused attempt,
+// which never ran, is passed over.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError } from "../../../lib/client";
@@ -41,6 +42,9 @@ export interface SimulationSession {
 /** Whether a request's outcome is unknown: no answer reached the editor, or a 5xx came in the API's place. The API's
  * own 503 says why, in its code (the production gate, no current build): a refusal, known. */
 const uncertain = (e: unknown) => !(e instanceof ApiError) || (e.status >= 500 && !(e.status === 503 && e.code !== "http_error"));
+
+/** Whether a refused request may be sent again as it is: never one that carries a write's confirmation. */
+export const resendable = (frozen: Frozen) => frozen.body.confirm === undefined || frozen.body.confirm === null;
 
 export function useSimulation(tenantId: string, workflowId: string): SimulationSession {
   const qc = useQueryClient();
@@ -83,9 +87,10 @@ export function useSimulation(tenantId: string, workflowId: string): SimulationS
     },
     [tenantId, workflowId],
   );
-  // The same request again: its answer lost, or refused (admission rolls a refusal back, so its key is free).
+  // The same request again: its answer lost, or refused for something that passes (no current build), its key free. A
+  // refused write is never sent again: it takes a new confirmation, and so a new request.
   const checkAgain = useCallback(async () => {
-    if (local.kind === "unknown" || local.kind === "refused") await send(local.frozen);
+    if (local.kind === "unknown" || (local.kind === "refused" && resendable(local.frozen))) await send(local.frozen);
   }, [local, send]);
   const [cancelFailed, setCancelFailed] = useState(false);
   const cancel = useCallback(async () => {

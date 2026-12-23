@@ -92,6 +92,26 @@ describe("a simulation the editor sends (§7.1, §7.2)", () => {
     expect(sent.filter((s) => s.method === "POST").map((s) => s.key)).toEqual(["k1", "k1"]);
   });
 
+  it("refused, isn't sent again when it was a confirmed write: that takes a new confirmation", async () => {
+    answers.set(`POST ${BASE}`, () => json({ error: "no_current_build", messages: ["No current build has been recorded lately."] }, 503));
+    const { result } = session();
+    const target = { step_id: "id-put", values: {}, absent: [] };
+    await act(() => result.current.start(freeze(14, { target, mode: "live", confirm: "Acme Prod" }, "k1")));
+    expect(result.current.local.kind).toBe("refused");
+    await act(() => result.current.checkAgain());
+    expect(result.current.local.kind).toBe("refused");
+    expect(sent.filter((s) => s.method === "POST")).toHaveLength(1);
+  });
+
+  it("whose answer is lost is checked again under its key, a confirmed write too", async () => {
+    answers.set(`POST ${BASE}`, () => Promise.reject(new TypeError("network")));
+    const { result } = session();
+    const target = { step_id: "id-put", values: {}, absent: [] };
+    await act(() => result.current.start(freeze(14, { target, mode: "live", confirm: "Acme Prod" }, "k1")));
+    await act(() => result.current.checkAgain());
+    expect(sent.filter((s) => s.method === "POST").map((s) => s.key)).toEqual(["k1", "k1"]);
+  });
+
   it("can be cancelled, and is read again at once", async () => {
     let cancelled = false;
     answers.set(`POST ${BASE}`, () => json(request("started"), 202));
@@ -164,5 +184,24 @@ describe("after a reload (§7.1)", () => {
     await waitFor(() => expect(result.current.phase).toBe("succeeded"));
     expect(result.current.local).toMatchObject({ kind: "admitted", latest: true, frozen: null });
     expect(result.current.busy).toBe(false);
+  });
+
+  it("passes over a refused attempt, which never ran, to the run before it", async () => {
+    const refused = { ...request("refused", "r10"), mode: "live" as const, target_step_id: "id-put", reason: "live_write_unconfirmed" };
+    answers.set(`GET ${BASE}`, () => json([refused, request("queued", "r9")]));
+    answers.set(`GET ${BASE}/r9`, () => json({ ...state("queued"), request: request("queued", "r9") }));
+    const { result } = session();
+    await waitFor(() => expect(result.current.phase).toBe("queued"));
+    expect(result.current.local).toMatchObject({ kind: "admitted", latest: true, request: { id: "r9" } });
+    expect(result.current.busy).toBe(true); // still going: found again though a refused attempt is newer
+  });
+
+  it("shows nothing when only refused attempts are listed", async () => {
+    answers.set(`GET ${BASE}`, () => json([request("refused", "r10")]));
+    const { result } = session();
+    await waitFor(() => expect(sent.some((s) => s.path === BASE)).toBe(true));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(result.current.local.kind).toBe("idle");
+    expect(sent.some((s) => s.path === `${BASE}/r10`)).toBe(false);
   });
 });

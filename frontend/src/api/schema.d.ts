@@ -1194,7 +1194,8 @@ export interface paths {
         /**
          * Simulate
          * @description A run of the draft at the revision `If-Match` names: a simulation of it, or of one step; or, with `mode`
-         *     `live`, one step that only reads, run for real (`connection.use` too).
+         *     `live`, one action run for real (`connection.use` too). An action that writes also needs `workflow.publish` and,
+         *     in `confirm`, the name of its connection: 422 `live_write_unconfirmed` without it.
          */
         post: operations["simulate_api_v1_t__tenant_id__workflows__workflow_id__draft_simulations_post"];
         delete?: never;
@@ -3614,6 +3615,8 @@ export interface components {
         };
         /** SimulateIn */
         SimulateIn: {
+            /** Confirm */
+            confirm?: string | null;
             /** Input */
             input?: {
                 [key: string]: unknown;
@@ -3629,7 +3632,7 @@ export interface components {
         /**
          * SimulationOut
          * @description A draft run's request: frozen on its draft snapshot, at the revision it was admitted at, with the step it runs
-         *     alone and what admission reported without refusing. `live` only for one step that reads, run for real. Never its
+         *     alone and what admission reported without refusing. `live` only for one action, run for real. Never its
          *     input.
          */
         SimulationOut: {

@@ -217,7 +217,7 @@ class ConnectionSource(Protocol):
         self, tenant_id: uuid.UUID, run_id: uuid.UUID, step_id: uuid.UUID, node: type[Node]
     ) -> frozenset[uuid.UUID]: ...
 
-    async def reads_only(self, tenant_id: uuid.UUID, run_id: uuid.UUID) -> bool: ...
+    async def reads_only(self, tenant_id: uuid.UUID, run_id: uuid.UUID, step_id: uuid.UUID) -> bool: ...
 
     async def load(self, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> StoredConnection | None: ...
 
@@ -244,20 +244,21 @@ class DbConnections:
     ) -> frozenset[uuid.UUID]:
         """The connections the step's node names in its run's version, which publish also recorded. A run of a draft
         snapshot has no version: its one target step's are read from the snapshot, and only for a node type that
-        declares no side effect, so no other step of a draft ever opens a connection."""
+        declares no side effect or when the run's row says its write was confirmed, so no other step of a draft ever
+        opens a connection."""
         async with self.sessionmaker() as s, s.begin():
             await tenant_scope(s, tenant_id)
             found = await s.execute(
-                select(Run.workflow_version_id, Run.draft_snapshot_id, Run.target_step_id)
+                select(Run.workflow_version_id, Run.draft_snapshot_id, Run.target_step_id, Run.write_confirmed)
                 .where(Run.id == run_id, Run.tenant_id == tenant_id)
             )  # fmt: skip
             run = found.first()
             if run is None:
                 return frozenset()
-            version_id, snapshot_id, target = run
+            version_id, snapshot_id, target, confirmed = run
             frozen: type[WorkflowVersion] | type[DraftSnapshot] = WorkflowVersion
             if version_id is None:
-                if target != step_id or node.side_effect is not SideEffect.NONE:
+                if target != step_id or not (confirmed or node.side_effect is SideEffect.NONE):
                     return frozenset()
                 frozen = DraftSnapshot
             row = (
@@ -287,16 +288,21 @@ class DbConnections:
                 continue
         return frozenset(named & set(recorded or ()))
 
-    async def reads_only(self, tenant_id: uuid.UUID, run_id: uuid.UUID) -> bool:
-        """Whether the run is a draft snapshot's: one that has a row and no published version. A root run's row is
-        written at dispatch, before anything of it runs, and a draft's run is always a root."""
+    async def reads_only(self, tenant_id: uuid.UUID, run_id: uuid.UUID, step_id: uuid.UUID) -> bool:
+        """Whether the run's step may only read: any step of a draft snapshot's run (it has no published version), but
+        the target step of one whose row says its write was confirmed. So may a step of a run without a row: a root
+        run's is written at dispatch and a sub-run's by its first projection, before any step of it runs."""
         async with self.sessionmaker() as s, s.begin():
             await tenant_scope(s, tenant_id)
             found = await s.execute(
-                select(Run.workflow_version_id).where(Run.id == run_id, Run.tenant_id == tenant_id)
+                select(Run.workflow_version_id, Run.target_step_id, Run.write_confirmed)
+                .where(Run.id == run_id, Run.tenant_id == tenant_id)
             )  # fmt: skip
             run = found.first()
-        return run is not None and run[0] is None
+        if run is None:
+            return True
+        version_id, target, confirmed = run
+        return version_id is None and not (confirmed and target == step_id)
 
     async def load(self, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> StoredConnection | None:
         async with self.sessionmaker() as s, s.begin():
@@ -760,7 +766,7 @@ class ConnectionWs:
 
     async def connect(self) -> _WebSocket:
         channel = self._channel
-        if channel.read_only:  # a plugin call and a draft's live step read, and only through HTTP
+        if channel.read_only:  # a plugin call and an unconfirmed draft step read, and only through HTTP
             raise ReadOnly()
         if self._url is None:
             raise InvalidRequest()
@@ -816,7 +822,7 @@ class ConnectionSmtp:
 
     async def send(self, recipients: Sequence[str], message: bytes) -> list[str]:
         channel, target = self._channel, self._target
-        if channel.read_only:  # a plugin call and a draft's live step read: they may probe, never send
+        if channel.read_only:  # a plugin call and an unconfirmed draft step read: they may probe, never send
             raise ReadOnly()
         if target is None:
             raise InvalidRequest()
@@ -921,8 +927,9 @@ async def unseal(
 
 class AttemptNetwork:
     """One attempt's network for one step of one tenant's run. A draft snapshot's run reads only, whatever its node
-    type declares: its attempts send GET and HEAD, through a connection and the plain client alike, and open no
-    stream, mail or raw socket (`ReadOnly`, before anything is sent)."""
+    type declares, but for its target step once its row says the write was confirmed: its attempts send GET and HEAD,
+    through a connection and the plain client alike, and open no stream, mail or raw socket (`ReadOnly`, before
+    anything is sent)."""
 
     def __init__(
         self,
@@ -951,7 +958,7 @@ class AttemptNetwork:
         self._smtp: GuardedSmtp | None = None
         self._closed = False  # once the attempt ended: no mail client is made after (the review of 82ae00b)
         self._named: frozenset[uuid.UUID] | None = None
-        self._reads_only: bool | None = None  # whether its run is a draft snapshot's: read before its first use
+        self._reads_only: bool | None = None  # whether its step may only read: learnt before its first use
 
     @property
     def resends(self) -> bool:
@@ -966,11 +973,11 @@ class AttemptNetwork:
         return self._reads_only is not False  # until `settle` has read the run, nothing but a read is sent
 
     async def settle(self) -> None:
-        """Reads once whether the attempt's run reads only; `NotSent` when the database didn't answer."""
+        """Reads once whether the attempt's step reads only; `NotSent` when the database didn't answer."""
         if self._reads_only is not None:
             return
         try:
-            self._reads_only = await self.network.connections.reads_only(self.tenant_id, self.run_id)
+            self._reads_only = await self.network.connections.reads_only(self.tenant_id, self.run_id, self.step_id)
         except Exception as e:
             if unavailable(e):
                 raise NotSent() from None

@@ -2,14 +2,15 @@
 // A confirmation for an action that can't be undone: a native modal <dialog> (focus moves in and back, Escape cancels,
 // the page behind is inert, no injected styles: D23). Focus starts on Cancel, the safe choice. A constructive action
 // (publish, make active) confirms in the primary colour; focus still starts on Cancel, and goes back there when the
-// question changes. One that makes a real call to another system (a live step run) confirms in live orange. While its action runs (`busy`) it holds: Escape is refused and Cancel is off, so a cancel never
-// races the action it can't stop. One that warns of what can't be taken back (a live run's cancel) asks as an alert
+// question changes. One that makes a real call to another system (a live step run) confirms in live orange. One that
+// asks for something first holds its confirm until it's given (`confirmDisabled`). While its action runs (`busy`) it
+// holds: Escape is refused and Cancel is off, so a cancel never races the action it can't stop. One that warns of what can't be taken back (a live run's cancel) asks as an alert
 // dialog, its words its description.
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { Button } from "./Button";
 
 export function ConfirmDialog({
-  open, title, confirmLabel, cancelLabel = "Cancel", tone = "danger", busy = false, alert = false, onConfirm, onCancel, children,
+  open, title, confirmLabel, cancelLabel = "Cancel", tone = "danger", busy = false, confirmDisabled = false, alert = false, onConfirm, onCancel, children,
 }: {
   open: boolean;
   alert?: boolean;
@@ -18,6 +19,7 @@ export function ConfirmDialog({
   confirmLabel: string;
   cancelLabel?: string;
   busy?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
   children: ReactNode;
@@ -61,7 +63,7 @@ export function ConfirmDialog({
       <div id={words} className="mt-2 text-body text-muted">{children}</div>
       <div className="mt-6 flex justify-end gap-2">
         <Button ref={cancel} onClick={onCancel} disabled={busy}>{cancelLabel}</Button>
-        <Button variant={tone} onClick={onConfirm} disabled={busy}>{confirmLabel}</Button>
+        <Button variant={tone} onClick={onConfirm} disabled={busy || confirmDisabled}>{confirmLabel}</Button>
       </div>
     </dialog>
   );

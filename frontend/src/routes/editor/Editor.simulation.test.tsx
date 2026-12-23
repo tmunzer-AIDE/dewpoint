@@ -27,7 +27,7 @@ describe("Simulate step", () => {
     const drawer = screen.getByRole("complementary", { name: "transform" });
     expect(within(drawer).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Setup", "Options", "Test"]);
     await userEvent.click(within(drawer).getByRole("tab", { name: "Test" }));
-    const intro = "Runs transform alone, with these values in place of what the steps before it would give. Nothing is sent.";
+    const intro = "Runs transform alone, with these values in place of what the steps before it would give. Simulating it sends nothing.";
     expect(await within(drawer).findByText((_, el) => el?.tagName === "P" && el.textContent === intro)).toBeTruthy();
   });
 

@@ -142,10 +142,11 @@ async def precreate_run(
     queued_at: datetime,
     draft_snapshot_id: uuid.UUID | None = None,
     target_step_id: uuid.UUID | None = None,
+    write_confirmed: bool = False,
 ) -> None:
     """A root run's row, written at dispatch before Temporal answers (engine 2b spec §7.3): queued with its request,
-    not yet started; a draft simulation's names its snapshot and its target (B8). An earlier attempt's row is reused: a
-    retried dispatch changes nothing."""
+    not yet started; a draft simulation's names its snapshot and its target (B8), and says whether its write was
+    confirmed. An earlier attempt's row is reused: a retried dispatch changes nothing."""
     statement = insert(Run).values(
         id=run_id,
         tenant_id=tenant_id,
@@ -153,6 +154,7 @@ async def precreate_run(
         workflow_version_id=version_id,
         draft_snapshot_id=draft_snapshot_id,
         target_step_id=target_step_id,
+        write_confirmed=write_confirmed,
         mode=mode,
         status="running",
         iterations=0,

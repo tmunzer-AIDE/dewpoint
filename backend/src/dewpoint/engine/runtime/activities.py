@@ -83,9 +83,11 @@ class RunInput:
     checkpoint_events: int = CHECKPOINT_EVENTS
     drain_events: int = DRAIN_EVENTS
     iterations: int = 0  # a continued run: what it had used, readable even when its snapshot isn't
-    # a single-step run: its one step, simulated (or live, a step that only reads); its `trigger` is then its seeds,
-    # `{"values": {pointer: value}, "absent": [pointer]}`, and `version_id` may name a draft snapshot
+    # a single-step run: its one step, simulated (or live, an action that only reads, or that writes and was
+    # confirmed); its `trigger` is then its seeds, `{"values": {pointer: value}, "absent": [pointer]}`, and
+    # `version_id` may name a draft snapshot
     target_step_id: str | None = None
+    write_confirmed: bool = False  # a live single step: whoever asked confirmed that it writes for real
 
 
 @dataclass(frozen=True)

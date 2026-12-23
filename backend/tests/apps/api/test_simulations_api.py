@@ -2,8 +2,9 @@
 """Running a draft through the API: `POST …/draft/simulations` with `If-Match` (the draft revision) and an
 `Idempotency-Key`, `{input}` for the workflow or `{target}` for a step alone. It needs `workflow.edit` and `run.start`,
 answers 202 with the request, and refuses in the server's words: 409 for another revision, 422 for a draft that can't
-run, for seeds, and for a step that can't run alone. `mode: "live"` runs one step that only reads for real: it needs
-`connection.use` too, and is refused for a whole draft, a step that may write, or a connection that doesn't work."""
+run, for seeds, and for a step that can't run alone. `mode: "live"` runs one action for real: it needs
+`connection.use` too, and is refused for a whole draft, a control step, or a connection that doesn't work; one that
+writes also needs `workflow.publish` and, in `confirm`, its connection's name."""
 
 import uuid
 from typing import Any
@@ -283,19 +284,19 @@ async def test_a_live_step_needs_connection_use_too(
     assert simulated.status_code == 202, simulated.text
 
 
-async def test_a_live_run_of_a_draft_or_of_a_step_that_may_write_or_with_a_connection_that_fails_is_refused(
+async def test_a_live_run_of_a_draft_or_of_a_control_step_or_with_a_connection_that_fails_is_refused(
     keyed_app, reading, owner_sessionmaker, api_sessionmaker, api_settings
 ) -> None:
     ctx, wf, cid = reading
     client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
     whole = await client.post(url(ctx, wf), json={"mode": "live"}, headers=headers("k1"))
     assert (whole.status_code, whole.json()["error"]) == (422, "live_step_required")
-    writing = await create(api_sessionmaker, ctx, calling("testkit.http_call@1", cid), name="writing")
-    write = await client.post(url(ctx, writing), json=live(), headers=headers("k2"))
-    assert (write.status_code, write.json()["error"]) == (422, "live_step_not_read_only")
-    assert write.json()["messages"] == [
-        "Only a step that reads can run for real from a draft, and this one may change something: simulate it instead."
-    ]
+    graph = G().node("t", "flow.transform@1", {"fields": {"x": 1}}).data()
+    control = await create(api_sessionmaker, ctx, graph, name="control")
+    refused = await client.post(url(ctx, control), json={**live("t"), "confirm": "lab"}, headers=headers("k2"))
+    assert (refused.status_code, refused.json()) == (422, {"error": "live_step_not_read_only", "messages": [
+        "Only an action can run for real from a draft, and this step isn't one: simulate it instead."
+    ]})  # fmt: skip
     async with owner_sessionmaker() as s, s.begin():
         await s.execute(text("update connections set status = 'error', name = 'lab' where id = :i"), {"i": cid})
     failing = await client.post(url(ctx, wf), json=live(), headers=headers("k3"))
@@ -306,3 +307,89 @@ async def test_a_live_run_of_a_draft_or_of_a_step_that_may_write_or_with_a_conne
     assert bad.status_code == 422
     async with owner_sessionmaker() as s:
         assert (await s.execute(text("select count(*) from run_requests"))).scalar_one() == 0
+
+
+@pytest.fixture
+async def writing(reading, owner_sessionmaker, api_sessionmaker) -> Any:
+    """A draft whose one step `call` writes through the connection `lab`; and the connection."""
+    ctx, _, cid = reading
+    async with owner_sessionmaker() as s, s.begin():
+        await s.execute(text("update connections set name = 'lab' where id = :i"), {"i": cid})
+    return ctx, await create(api_sessionmaker, ctx, calling("testkit.http_call@1", cid), name="writing"), cid
+
+
+async def test_an_editor_runs_a_writing_step_live_by_typing_its_connections_name(
+    keyed_app, writing, owner_sessionmaker, api_settings
+) -> None:
+    ctx, wf, _ = writing
+    client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
+    body = {**live(), "confirm": "lab"}
+    answer = await client.post(url(ctx, wf), json=body, headers=headers())
+    assert answer.status_code == 202, answer.text
+    assert (answer.json()["mode"], answer.json()["status"]) == ("live", "queued")
+    again = await client.post(url(ctx, wf), json=body, headers=headers())
+    assert (again.status_code, again.json()["id"]) == (202, answer.json()["id"])  # an exact retry
+    async with owner_sessionmaker() as s:
+        assert (await s.execute(text("select write_confirmed from run_requests"))).scalars().all() == [True]
+
+
+async def test_a_live_write_needs_workflow_publish_too(
+    keyed_app, writing, reading, owner_sessionmaker, api_settings, monkeypatch
+) -> None:
+    ctx, wf, _ = writing
+    client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
+    without = permissions.ROLE_PERMISSIONS["editor"] - {permissions.P.WORKFLOW_PUBLISH}
+    monkeypatch.setitem(permissions.ROLE_PERMISSIONS, "editor", without)
+    refused = await client.post(url(ctx, wf), json={**live(), "confirm": "lab"}, headers=headers("k1"))
+    assert (refused.status_code, refused.json()) == (403, {"error": "forbidden"})
+    async with owner_sessionmaker() as s:
+        assert (await s.execute(text("select count(*) from run_requests"))).scalar_one() == 0
+        entries = text("select count(*) from audit_log where action = 'run.request'")
+        assert (await s.execute(entries)).scalar_one() == 0
+    read = await client.post(url(ctx, reading[1]), json=live(), headers=headers("k2"))
+    assert read.status_code == 202, read.text
+
+
+async def test_an_unconfirmed_live_write_is_422_and_its_refusal_is_committed(
+    keyed_app, writing, owner_sessionmaker, api_settings
+) -> None:
+    ctx, wf, cid = writing
+    client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
+    body = {**live(), "confirm": "Lab"}
+    refused = await client.post(url(ctx, wf), json=body, headers=headers("k1"))
+    assert (refused.status_code, refused.json()["error"]) == (422, "live_write_unconfirmed")
+    assert len(refused.json()["messages"]) == 1
+    again = await client.post(url(ctx, wf), json=body, headers=headers("k1"))
+    assert (again.status_code, again.json()) == (422, refused.json())  # an exact retry, never a 202
+    corrected = await client.post(url(ctx, wf), json={**live(), "confirm": "lab"}, headers=headers("k1"))
+    assert (corrected.status_code, corrected.json()["error"]) == (409, "idempotency_conflict")
+    async with owner_sessionmaker() as s:
+        rows = (await s.execute(text("select status, reason, write_confirmed from run_requests"))).all()
+        found = text("select details from audit_log where action = 'run.request'")
+        [details] = (await s.execute(found)).scalars()
+    assert rows == [("refused", "live_write_unconfirmed", False)]
+    assert (details["writes"], details["connection_id"], details["status"]) == (True, str(cid), "refused")
+
+
+async def test_a_live_write_through_no_connection_or_a_failing_one_is_refused(
+    keyed_app, writing, owner_sessionmaker, api_sessionmaker, api_settings, admin_sessionmaker
+) -> None:
+    ctx, wf, cid = writing
+    client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
+    none = await create(api_sessionmaker, ctx, G().node("call", "testkit.ambiguous_send@1", {}).data(), name="none")
+    refused = await client.post(url(ctx, none), json={**live(), "confirm": "lab"}, headers=headers("k1"))
+    assert (refused.status_code, refused.json()["error"]) == (422, "live_step_no_connection")
+    assert len(refused.json()["messages"]) == 1
+    async with owner_sessionmaker() as s, s.begin():
+        await s.execute(text("update connections set status = 'error' where id = :i"), {"i": cid})
+    failing = await client.post(url(ctx, wf), json={**live(), "confirm": "lab"}, headers=headers("k2"))
+    assert (failing.status_code, failing.json()) == (409, {"error": "connection_unusable", "messages": [
+        "The connection `lab` failed its last check: verify it on the Connections page first."
+    ]})  # fmt: skip
+
+
+async def test_a_confirmation_is_200_characters_at_most(keyed_app, writing, owner_sessionmaker, api_settings) -> None:
+    ctx, wf, _ = writing
+    client = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
+    long = await client.post(url(ctx, wf), json={**live(), "confirm": "x" * 201}, headers=headers())
+    assert (long.status_code, long.json()) == (422, {"error": "invalid", "fields": ["confirm"]})

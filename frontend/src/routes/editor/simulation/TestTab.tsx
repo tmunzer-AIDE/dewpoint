@@ -4,10 +4,11 @@
 // can't run alone says why, in the server's words, and offers the workflow's simulation instead. A draft with problems
 // is read once they're fixed, as admission reads it. "◌ Simulate step" saves first; when the save moved the draft, the
 // contract is read again and shown before anything is sent: a new revision is never paired with an older contract.
-// Under it, only for an action whose node type declares no side effect (it reads), "Run step against Mist…" runs the
-// step for real with the same values, once a dialog has said what will happen; any other step shows nothing there.
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+// Under it, for an action, "Run step against Mist…" runs the step for real with the same values, once a dialog has said
+// what will happen. One that may change something needs a connection, whose name the dialog asks to be typed, and
+// someone who may publish; any other step shows nothing there.
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { Button } from "../../../components/Button";
 import { ApiError } from "../../../lib/client";
 import { connectionTypesQuery, connectionsQuery } from "../../../lib/connections";
@@ -15,12 +16,13 @@ import { sameId } from "../../../lib/graph";
 import { freeze, seedContractQuery, type Frozen, type StepSummary } from "../../../lib/simulations";
 import type { GraphDoc, GraphNode, NodeType } from "../../../lib/workflows";
 import { LatestResult } from "./LatestResult";
-import { LiveStepDialog, targetOf, type LiveValue } from "./LiveStepDialog";
+import { onlyReads } from "./lifecycle";
+import { LiveStepDialog, confirming, labelOf, targetOf, type LiveValue } from "./LiveStepDialog";
 import { Refusal } from "./Refusal";
 import { SeedField } from "./SeedField";
 import { collect, initialOf, titleOf, type SeedInput } from "./seeds";
 import { StepResult } from "./StepResult";
-import type { SimulationSession } from "./useSimulation";
+import { resendable, type SimulationSession } from "./useSimulation";
 
 export interface TestTabProps {
   tenantId: string;
@@ -31,6 +33,7 @@ export interface TestTabProps {
   revision: number; // the draft's saved revision: the contract is read at it
   session: SimulationSession;
   blocked: boolean; // Simulate waits: a conflict, a save, a simulation not ended
+  publisher: boolean; // may publish: a step that may change something is run for real by no one else
   onSave: () => Promise<number | null>; // the edits settled and saved: the revision saved, else null (the editor says why)
   onStart: (frozen: Frozen) => void;
   onSimulateWorkflow: () => void;
@@ -44,7 +47,7 @@ const missingWords = (not: string, n: number) => `${not}: ${n} ${n === 1 ? "valu
 const unreadWords = (not: string, n: number) => `${not}: ${n} ${n === 1 ? "value isn't" : "values aren't"} valid JSON.`;
 
 export function TestTab(props: TestTabProps) {
-  const { tenantId, workflowId, node, doc, types, revision, session, blocked, onSave, onStart, onSimulateWorkflow, onGoTo, onShowProblems, attemptsOf } = props;
+  const { tenantId, workflowId, node, doc, types, revision, session, blocked, publisher, onSave, onStart, onSimulateWorkflow, onGoTo, onShowProblems, attemptsOf } = props;
   const latest = <LatestResult tenantId={tenantId} workflowId={workflowId} session={session} node={node} attemptsOf={attemptsOf} iteration={props.iteration ?? null} />;
   // The contract at the saved revision; while a newer one is read, the older stays shown (it's never sent with it).
   const contract = useQuery({ ...seedContractQuery(tenantId, workflowId, node.id, revision), placeholderData: keepPreviousData });
@@ -54,11 +57,19 @@ export function TestTab(props: TestTabProps) {
   const [tried, setTried] = useState<"simulate" | "live">("simulate"); // which button the values were last checked for
   // A live run asked for, held until its dialog is confirmed: nothing is sent before.
   const [asking, setAsking] = useState<{ revision: number; values: Record<string, unknown>; absent: string[] } | null>(null);
-  // Only an action whose node type declares no side effect runs for real from here: it reads.
+  // An action runs for real from here: one that only reads; or one that may change something, on a named connection.
   const type = types.get(node.type);
-  const reads = type !== undefined && type.kind === "action" && type.side_effect === "none";
-  const connections = useQuery({ ...connectionsQuery(tenantId), enabled: reads });
-  const kinds = useQuery({ ...connectionTypesQuery(), enabled: reads });
+  const reads = onlyReads(type);
+  const confirmed = publisher && type?.kind === "action" && !reads ? confirming(node, type) : null;
+  const writes = confirmed !== null;
+  const connections = useQuery({ ...connectionsQuery(tenantId), enabled: reads || writes });
+  const kinds = useQuery({ ...connectionTypesQuery(), enabled: reads || writes });
+  // Refused for what was typed: the connection may have been renamed, so its name is read again for the next dialog.
+  const qc = useQueryClient();
+  const unconfirmed = session.local.kind === "refused" && session.local.error.code === "live_write_unconfirmed" ? session.local.error : null;
+  useEffect(() => {
+    if (unconfirmed) void qc.invalidateQueries({ queryKey: connectionsQuery(tenantId).queryKey });
+  }, [unconfirmed, qc, tenantId]);
   if (contract.isPending) return <p className="text-small text-muted">Reading the values it reads…</p>;
   if (contract.isError) {
     const e = contract.error;
@@ -132,11 +143,13 @@ export function TestTab(props: TestTabProps) {
 
   /** The live run is only asked here: the dialog says what will happen, and its confirm sends it. */
   async function askLive() {
+    if (connections.isError) void connections.refetch(); // its name is needed: read again
     const got = await ready("live");
     if (got) setAsking(got);
   }
 
-  const target = type && reads ? targetOf(type, kinds.data) : null;
+  const target = confirmed ? labelOf(confirmed.kind, kinds.data) : type && reads ? targetOf(type, kinds.data) : null;
+  const connectionName = confirmed ? (connections.data?.find((k) => sameId(k.id, confirmed.id))?.name ?? "") : "";
   const liveValues: LiveValue[] = asking
     ? c.entries.filter((e) => e.pointer in asking.values || asking.absent.includes(e.pointer)).map((e) => ({
         title: titleOf(e.pointer, doc, types, node.id), pointer: e.pointer, sensitive: e.sensitive,
@@ -148,7 +161,7 @@ export function TestTab(props: TestTabProps) {
     <>
       <p className="text-small">
         Runs <span className="font-mono">{node.key}</span> alone, with these values in place of what the steps before it would give.
-        Nothing is sent.
+        Simulating it sends nothing.
       </p>
       {moved && moved.to === c.draft_revision && (
         <p role="status" className="text-small">
@@ -156,7 +169,7 @@ export function TestTab(props: TestTabProps) {
         </p>
       )}
       {refused && !seedProblems && (
-        <Refusal error={refused} doc={doc} heading={not(refusedLive)} onGoTo={onGoTo} onShowProblems={onShowProblems} onTryAgain={() => void session.checkAgain()} />
+        <Refusal error={refused} doc={doc} heading={not(refusedLive)} onGoTo={onGoTo} onShowProblems={onShowProblems} onTryAgain={local.kind === "refused" && resendable(local.frozen) ? () => void session.checkAgain() : undefined} />
       )}
       {seedProblems && seedProblems.some((p) => !pointers.has(p.pointer)) && (
         <div className="flex flex-col gap-1 text-small">
@@ -187,28 +200,28 @@ export function TestTab(props: TestTabProps) {
       <div className="flex flex-col items-start gap-1.5">
         <Button variant="simulate" size="md" disabled={blocked} onClick={() => void simulate()}>◌ Simulate step</Button>
         <p className="text-small text-muted">{`Each value is checked against what ${node.key} reads.`}</p>
-        {type && reads && (
+        {type && (reads || writes) && (
           <>
             <Button variant="live-outline" size="md" disabled={blocked} onClick={() => void askLive()}>
               {target ? `Run step against ${target}…` : "Run step live…"}
             </Button>
-            <p className="text-small text-muted">{`Runs ${node.key} for real with the same values. It only reads.`}</p>
+            <p className="text-small text-muted">{`Runs ${node.key} for real with the same values${writes ? ", once you type its connection's name." : ". It only reads."}`}</p>
           </>
         )}
       </div>
-      {type && reads && (
+      {type && (reads || writes) && (
         <LiveStepDialog
-          open={asking !== null} node={node} type={type} target={target} connections={connections.data} kinds={kinds.data} values={liveValues}
+          open={asking !== null} node={node} type={type} target={target} writes={writes} connectionName={connectionName} unread={connections.isError} connections={connections.data} kinds={kinds.data} values={liveValues}
           onCancel={() => setAsking(null)}
-          onConfirm={() => {
+          onConfirm={(confirm) => {
             if (asking === null) return;
             const { revision, values, absent } = asking;
             setAsking(null);
-            onStart(freeze(revision, { target: { step_id: node.id, values, absent }, mode: "live" }));
+            onStart(freeze(revision, { target: { step_id: node.id, values, absent }, mode: "live", ...(confirm === undefined ? {} : { confirm }) }));
           }}
         />
       )}
-      {mine && <StepResult session={session} stepKey={node.key} attemptsOf={attemptsOf} />}
+      {mine && <StepResult session={session} stepKey={node.key} reads={reads} attemptsOf={attemptsOf} />}
       {latest}
     </>
   );

@@ -43,7 +43,7 @@ import type { Notice } from "./notice";
 import { ProblemsPanel } from "./ProblemsPanel";
 import { SaveState } from "./SaveState";
 import { SimulateDialog } from "./simulation/SimulateDialog";
-import { isLive } from "./simulation/lifecycle";
+import { isLive, onlyReads } from "./simulation/lifecycle";
 import { ResultBar } from "./simulation/ResultBar";
 import { SimulationPanel } from "./simulation/SimulationPanel";
 import { SimulationResult } from "./simulation/SimulationResult";
@@ -236,6 +236,10 @@ function Editor({
   const [starting, setStarting] = useState(false);
   const landOnRun = useLand(tenantId);
   const [saving, setSaving] = useState(false); // the save Simulate waits for
+  // Whether a live step run's step only reads, by the type it ran with (the draft's, until its steps are read).
+  const ranStep = simulation.state?.request.target_step_id;
+  const ranType = simulation.steps?.steps[0]?.type ?? (ranStep ? findNode(doc, ranStep)?.type : undefined);
+  const ranReads = onlyReads(ranType === undefined ? undefined : typeMap.get(ranType));
   const result = useResultOnCanvas({ tenantId, workflowId: workflow.id, simulation, simulator, doc, typeMap, sync });
   const { attemptsOf, stale, ran, changes } = result;
   // A draft changed elsewhere refuses the simulation as it refuses a save: the editor stops, as on a save's 409.
@@ -648,6 +652,7 @@ function Editor({
           cancelFailed={simulation.cancelFailed}
           target={simulation.state.request.target_step_id ? (findNode(doc, simulation.state.request.target_step_id)?.key ?? simulation.steps?.steps[0]?.key ?? "the step") : null}
           live={isLive(simulation)}
+          reads={ranReads}
           hidden={!result.shown}
           onHide={result.hide}
           onShow={result.show}
@@ -722,7 +727,7 @@ function Editor({
                 <TestTab
                   tenantId={tenantId} workflowId={workflow.id} node={open} doc={doc} types={typeMap} revision={sync.revision}
                   session={simulation} blocked={sync.status === "conflict" || simulation.busy || saving || busy !== null}
-                  onSave={() => new Promise((resolve) => whenSettled("simulate", () => void saveFirst().then(resolve)))}
+                  publisher={canPublish(role)} onSave={() => new Promise((resolve) => whenSettled("simulate", () => void saveFirst().then(resolve)))}
                   onStart={(frozen) => void simulation.start(frozen)}
                   onSimulateWorkflow={() => whenSettled("simulate", () => void simulate())}
                   onGoTo={(id) => focus(item.node(id))} onShowProblems={() => setSide({ kind: "problems" })} attemptsOf={attemptsOf}
@@ -813,7 +818,7 @@ function Editor({
             }}
           >
             <SimulationResult
-              tenantId={tenantId} workflowId={workflow.id} session={simulation} doc={doc} ran={ran} stale={stale} changes={changes}
+              tenantId={tenantId} workflowId={workflow.id} session={simulation} doc={doc} ran={ran} stale={stale} changes={changes} reads={ranReads}
               attemptsOf={attemptsOf} onGoTo={(id) => focus(item.node(id))} onShowProblems={() => setSide({ kind: "problems" })}
               onOpen={(id, iteration) => setSide({ kind: "step", node: id, test: { key: iteration, n: ++jumps.current } })}
             />

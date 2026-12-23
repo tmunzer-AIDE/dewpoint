@@ -5724,6 +5724,18 @@
       "SimulateIn": {
         "additionalProperties": false,
         "properties": {
+          "confirm": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm"
+          },
           "input": {
             "additionalProperties": true,
             "title": "Input",
@@ -5754,7 +5766,7 @@
       },
       "SimulationOut": {
         "additionalProperties": false,
-        "description": "A draft run's request: frozen on its draft snapshot, at the revision it was admitted at, with the step it runs\nalone and what admission reported without refusing. `live` only for one step that reads, run for real. Never its\ninput.",
+        "description": "A draft run's request: frozen on its draft snapshot, at the revision it was admitted at, with the step it runs\nalone and what admission reported without refusing. `live` only for one action, run for real. Never its\ninput.",
         "properties": {
           "admission_checks": {
             "items": {
@@ -11668,7 +11680,7 @@
         ]
       },
       "post": {
-        "description": "A run of the draft at the revision `If-Match` names: a simulation of it, or of one step; or, with `mode`\n`live`, one step that only reads, run for real (`connection.use` too).",
+        "description": "A run of the draft at the revision `If-Match` names: a simulation of it, or of one step; or, with `mode`\n`live`, one action run for real (`connection.use` too). An action that writes also needs `workflow.publish` and,\nin `confirm`, the name of its connection: 422 `live_write_unconfirmed` without it.",
         "operationId": "simulate_api_v1_t__tenant_id__workflows__workflow_id__draft_simulations_post",
         "parameters": [
           {

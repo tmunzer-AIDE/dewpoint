@@ -43,7 +43,7 @@ function idle(): SimulationSession {
 function show(over: Partial<Parameters<typeof TestTab>[0]> = {}) {
   const props = {
     tenantId: "t1", workflowId: "w1", node: NOTIFY, doc: DOC, types: new Map<string, NodeType>(), revision: 14, session: idle(),
-    blocked: false, onSave: vi.fn(() => Promise.resolve(14)), onStart: vi.fn(), onSimulateWorkflow: vi.fn(), onGoTo: vi.fn(),
+    blocked: false, publisher: true, onSave: vi.fn(() => Promise.resolve(14)), onStart: vi.fn(), onSimulateWorkflow: vi.fn(), onGoTo: vi.fn(),
     onShowProblems: vi.fn(), attemptsOf: () => 3, ...over,
   };  // prettier-ignore
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -65,7 +65,7 @@ function show(over: Partial<Parameters<typeof TestTab>[0]> = {}) {
 describe("the Test tab (§7.6; the TestTab and TestOther boards)", () => {
   it("reads the values a step reads, at the draft's saved revision", async () => {
     show();
-    expect(await screen.findByText(said("Runs notify alone, with these values in place of what the steps before it would give. Nothing is sent."))).toBeTruthy();
+    expect(await screen.findByText(said("Runs notify alone, with these values in place of what the steps before it would give. Simulating it sends nothing."))).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Values it reads" })).toBeTruthy();
     expect(screen.getByText("revision 14")).toBeTruthy();
     expect(asked).toEqual([`${SEEDS}?revision=14`]);

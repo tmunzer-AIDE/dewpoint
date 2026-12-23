@@ -611,7 +611,7 @@ class StartFormOut(_Answer):
 
 class SimulationOut(_Answer):
     """A draft run's request: frozen on its draft snapshot, at the revision it was admitted at, with the step it runs
-    alone and what admission reported without refusing. `live` only for one step that reads, run for real. Never its
+    alone and what admission reported without refusing. `live` only for one action, run for real. Never its
     input."""
 
     id: str
