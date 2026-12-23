@@ -21,24 +21,25 @@ import { Refusal } from "./Refusal";
 import { InlineTags } from "./SimTags";
 import { STALE, staleWords, type Changes, type Stale } from "./stale";
 import { Section, UsedValues } from "./UsedValues";
-import type { SimulationSession } from "./useSimulation";
+import { resendable, type SimulationSession } from "./useSimulation";
 
 const iterationKey = (final: StepSummary["final"]): string => {
   const key = final?.iteration_key;
   return typeof key === "string" ? key : "";
 };
 
-export function SimulationResult({ tenantId, workflowId, session, doc, ran, stale, changes, attemptsOf, onGoTo, onShowProblems, onOpen }: {
+export function SimulationResult({ tenantId, workflowId, session, doc, ran, stale, changes, reads = false, attemptsOf, onGoTo, onShowProblems, onOpen }: {
   tenantId: string; workflowId: string; session: SimulationSession;
   doc: GraphDoc; ran: GraphDoc | null; // the draft as it is; the draft it ran (its snapshot), once read
   stale: Stale | null; changes: Changes | null; attemptsOf: (s: StepSummary) => number | null;
+  reads?: boolean; // a live step run's step only reads; else it may have changed something
   onGoTo: (stepId: string) => void; onShowProblems: () => void; onOpen?: (stepId: string, iterationKey: string) => void;
 }) {  // prettier-ignore
   const [open, setOpen] = useState<string | null>(null); // the loop whose iterations are shown
   const qc = useQueryClient();
   const { local, state, phase } = session;
   if (local.kind === "refused") {
-    return <Refusal error={local.error} doc={doc} onGoTo={onGoTo} onShowProblems={onShowProblems} onTryAgain={() => void session.checkAgain()} />;
+    return <Refusal error={local.error} doc={doc} heading={isLive(session) ? "Not run" : undefined} onGoTo={onGoTo} onShowProblems={onShowProblems} onTryAgain={resendable(local.frozen) ? () => void session.checkAgain() : undefined} />;
   }
   if (!state || !phase) return null;
   const ended = ENDED.has(phase);
@@ -66,7 +67,7 @@ export function SimulationResult({ tenantId, workflowId, session, doc, ran, stal
       )}
       {ended && began && live && (
         <LiveBanner>
-          <RanLive stepKey={targetKey ?? undefined} />
+          <RanLive stepKey={targetKey ?? undefined} reads={reads} />
         </LiveBanner>
       )}
       {ended && began && !live && (

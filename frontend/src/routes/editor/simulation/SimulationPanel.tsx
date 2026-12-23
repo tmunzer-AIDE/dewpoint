@@ -3,7 +3,7 @@
 // the editor's simulation is, from being sent to its end, in words. It opens when a simulation is sent, and from the
 // toolbar's strip and the canvas's bar; one side panel at a time, as the others (side.ts). The result's sections (the
 // banner, the checks on the server, the steps, the input used) come in below the lifecycle as `children`. A live step
-// run (one step that only reads, run for real) is shown here too, named and chipped as live.
+// run (one step, run for real) is shown here too, named and chipped as live.
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
 import { Button } from "../../../components/Button";
 import { duration, runId } from "../../../lib/runStatus";
@@ -28,7 +28,7 @@ export function SimulationPanel({ session, onSimulateAgain, onClose, runOf, chil
   const said = (iso: string | null) => (iso ? clock(iso) : "a moment ago");
 
   const line = lineOf(session); // where it is, in a sentence
-  const live = isLive(session); // one step that only reads, run for real: said as that, never as a simulation
+  const live = isLive(session); // one step, run for real: said as that, never as a simulation
   const what = live ? "live step run" : "simulation";
 
   // Which run it is, and when it started or how it ended (§7.5).

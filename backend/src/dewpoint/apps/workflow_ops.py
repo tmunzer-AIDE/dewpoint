@@ -37,7 +37,7 @@ from dewpoint.engine.graph.validate import (
     validate,
 )
 from dewpoint.engine.graph.values import pointer_str
-from dewpoint.engine.registry.catalog import Catalog, spec_from_manifest
+from dewpoint.engine.registry.catalog import Catalog, NodeTypeSpec, spec_from_manifest
 
 
 def declares_csv(graph: Mapping[str, Any]) -> bool:
@@ -386,14 +386,44 @@ def frozen(checked: Checked, workflow_id: uuid.UUID, *, version_id: uuid.UUID | 
     )
 
 
-def reads_only(checked: Checked, step_id: uuid.UUID) -> bool:
-    """Whether a checked draft's step is an action whose node type declares no side effect: the only kind of step a
-    draft runs for real."""
+def _action(checked: Checked, step_id: uuid.UUID) -> NodeTypeSpec | None:
+    """The node type of a checked draft's step when it's an action."""
     if checked.graph is None or checked.context is None:
-        return False
+        return None
     node = next((n for n in checked.graph.nodes if n.id == step_id), None)
     spec = checked.context.catalog.get(node.type) if node is not None else None
-    return spec is not None and spec.kind == "action" and spec.side_effect == "none"
+    return spec if spec is not None and spec.kind == "action" else None
+
+
+def reads_only(checked: Checked, step_id: uuid.UUID) -> bool:
+    """Whether a checked draft's step is an action whose node type declares no side effect: a draft runs it for real
+    without a confirmation."""
+    spec = _action(checked, step_id)
+    return spec is not None and spec.side_effect == "none"
+
+
+def writes(checked: Checked, step_id: uuid.UUID) -> bool:
+    """Whether a checked draft's step is an action whose node type declares a side effect: a draft runs it for real
+    only once whoever asks has confirmed it."""
+    spec = _action(checked, step_id)
+    return spec is not None and spec.side_effect != "none"
+
+
+async def confirmation_name(
+    s: AsyncSession, tenant_id: uuid.UUID, checked: Checked, step_id: uuid.UUID
+) -> tuple[uuid.UUID, str] | None:
+    """The connection whose name confirms a step's write, its id and stored name: that of the step's first connection
+    field that has a value, in ascending order of field name (the order a node type declares its fields in isn't
+    stored). None when the step names none; an empty name, which confirms nothing, when the tenant has no such
+    connection."""
+    if checked.result is None:
+        return None
+    named = sorted((fld, cid) for node, fld, cid, _ in checked.result.connections if node == str(step_id))
+    if not named:
+        return None
+    _, first = named[0]
+    stored = select(Connection.name).where(Connection.tenant_id == tenant_id, Connection.id == first)
+    return first, (await s.execute(stored)).scalar_one_or_none() or ""
 
 
 _CONNECTION_FAILING = "The connection `{name}` failed its last check: verify it on the Connections page first."

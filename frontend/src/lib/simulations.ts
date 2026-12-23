@@ -81,12 +81,14 @@ export const draftStartFormQuery = (tenantId: string, workflowId: string, revisi
     staleTime: Infinity, // a revision's form never changes
   });
 
-/** The person's latest simulation of the workflow, or null: what a reload finds (§7.1, "your latest simulation"). */
+/** The person's latest simulation of the workflow, or null: what a reload finds (§7.1, "your latest simulation"). Refused
+ * attempts at a live write are listed too, but never ran: they're passed over, so one never hides a run still going. */
 export const latestSimulationQuery = (tenantId: string, workflowId: string) =>
   queryOptions({
     queryKey: ["simulations", tenantId, workflowId, "latest"],
     queryFn: async () =>
-      (await ok(client.GET("/api/v1/t/{tenant_id}/workflows/{workflow_id}/draft/simulations", { params: { path: path(tenantId, workflowId), query: { limit: 1 } } })))[0] ?? null,
+      (await ok(client.GET("/api/v1/t/{tenant_id}/workflows/{workflow_id}/draft/simulations", { params: { path: path(tenantId, workflowId), query: { limit: 50 } } })))
+        .find((r) => r.status !== "refused") ?? null,
   });
 
 /** A simulation where it is, its request and run, and what it ran with, redacted (§6.6). */

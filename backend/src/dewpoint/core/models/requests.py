@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -16,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -87,6 +89,8 @@ class RunRequest(Base):
     target_step_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     draft_revision: Mapped[int | None] = mapped_column(Integer)
     admission_checks: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    # Whether whoever asked confirmed that the targeted step writes for real: true only for a draft's live step.
+    write_confirmed: Mapped[bool] = mapped_column(Boolean, server_default=false())
     # Where it came from, in plain ids (editor 4e-1; the runs design §4.3): the run a re-run repeats, and the schedule
     # or webhook endpoint it came from. Null on every request before migration 0073.
     rerun_of: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))

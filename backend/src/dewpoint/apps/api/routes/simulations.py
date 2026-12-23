@@ -5,15 +5,17 @@ revision `If-Match` names, under an `Idempotency-Key`, always `manual`, and the 
 `run.start`; cancelling is the run's own route (`run.cancel`).
 
 `mode` is `simulate` unless given: nothing is sent. `{target, mode: "live"}` runs that one step for real, and is taken
-only for an action whose node type declares no side effect (it reads), from a caller who also has `connection.use`,
-when every connection the step names exists and works. A live run of a whole draft, or of a step that may change
-something, is refused."""
+only for an action, from a caller who also has `connection.use`, when every connection the step names exists and works.
+An action whose node type declares a side effect also needs `workflow.publish`, and `confirm`: the name of the
+connection in its first connection field, by field name, that has a value. A live run of a whole draft or of a control
+step is refused."""
 
 import asyncio
 import uuid
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,7 +70,9 @@ class SimulateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     input: dict[str, Any] = Field(default_factory=dict)  # the workflow's, as its draft's trigger schema takes it
     target: TargetIn | None = None
-    mode: Literal["simulate", "live"] = "simulate"  # live: the target step really runs; only a step that reads
+    mode: Literal["simulate", "live"] = "simulate"  # live: the target step really runs; only an action
+    # What was typed to confirm a live step that writes: its connection's name. Compared, never stored.
+    confirm: str | None = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
     def _one(self) -> "SimulateIn":
@@ -98,9 +102,10 @@ async def simulate(
     db: AsyncSession = Depends(get_db, scope="function"),
     keys: KeySource = Depends(get_keys),
     settings: Settings = Depends(get_settings_dep),
-) -> dict[str, object]:
+) -> dict[str, object] | JSONResponse:
     """A run of the draft at the revision `If-Match` names: a simulation of it, or of one step; or, with `mode`
-    `live`, one step that only reads, run for real (`connection.use` too)."""
+    `live`, one action run for real (`connection.use` too). An action that writes also needs `workflow.publish` and,
+    in `confirm`, the name of its connection: 422 `live_write_unconfirmed` without it."""
     revision = _revision(if_match)
     target = body.target
     live = body.mode == "live"
@@ -112,10 +117,15 @@ async def simulate(
         dict(target.values) if target else {},
         tuple(target.absent) if target else (),
         live,
+        body.confirm,
     )
+    may_publish = P.WORKFLOW_PUBLISH in ROLE_PERMISSIONS[ctx.role]  # needed once the step is known to write
     try:
         admitted = await admission.admit_draft(db, keys, ctx, workflow_id=workflow_id, idempotency_key=key,
-                                               input=body.input, simulation=simulation, settings=settings)  # fmt: skip
+                                               input=body.input, simulation=simulation, settings=settings,
+                                               may_publish=may_publish)  # fmt: skip
+    except admission.PublishRequiredError:
+        raise HTTPException(403, detail={"error": "forbidden"}) from None
     except admission.WorkflowNotFoundError:
         raise HTTPException(404, detail={"error": "not_found"}) from None
     except admission.IdempotencyConflictError:
@@ -129,15 +139,23 @@ async def simulate(
         problems = [{"code": p.code, "pointer": p.pointer, "message": p.message} for p in e.problems]
         raise HTTPException(422, detail={"error": e.reason, "problems": problems}) from None
     except admission.AdmissionRefusedError as e:
-        refused = INVALID | {admission.TARGET_INVALID, admission.CSV_NOT_SIMULATED, admission.LIVE_STEP_REQUIRED,
-                             admission.LIVE_STEP_NOT_READ_ONLY}  # fmt: skip
-        status = 503 if e.reason in UNAVAILABLE else 422 if e.reason in refused else 409
-        raise HTTPException(status, detail={"error": e.reason, "messages": e.messages}) from None
+        detail = {"error": e.reason, "messages": e.messages}
+        raise HTTPException(_refusal_status(e.reason), detail=detail) from None
     except Exception as e:
         raise key_unusable(e) from None
     if not admitted.new:
         await not_past_cutoff(db, ctx, admitted.request)
+    if admitted.request.status == "refused":  # returned, not raised: its request and audit entry are committed
+        reason = admitted.request.reason or ""
+        return JSONResponse({"error": reason, "messages": list(admitted.messages)}, _refusal_status(reason))
     return simulation_body(admitted.request)
+
+
+def _refusal_status(reason: str) -> int:
+    refused = INVALID | {admission.TARGET_INVALID, admission.CSV_NOT_SIMULATED, admission.LIVE_STEP_REQUIRED,
+                         admission.LIVE_STEP_NOT_READ_ONLY, admission.LIVE_STEP_NO_CONNECTION,
+                         admission.LIVE_WRITE_UNCONFIRMED}  # fmt: skip
+    return 503 if reason in UNAVAILABLE else 422 if reason in refused else 409
 
 
 @router.get("/t/{tenant_id}/workflows/{workflow_id}/draft/snapshots/{snapshot_id}", response_model=DraftSnapshotOut)

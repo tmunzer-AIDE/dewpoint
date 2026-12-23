@@ -14,7 +14,8 @@ In §7.2's order:
    stored and the request inserted, `ON CONFLICT DO NOTHING`, with one audit entry, all in one savepoint: a concurrent
    insert that won the key rolls this call back, claims and envelope included, and the winner is compared instead.
 
-A durable source's refusal is kept as a `refused` request with its reason, never lost; an interactive one's is raised.
+A durable source's refusal is kept as a `refused` request with its reason, never lost; an interactive one's is raised,
+but for a draft's writing step asked for live, whose refusal is kept too, so the audit log shows the attempt.
 The request's id is its run's, once it starts: its claims and envelope are owned by it from the start.
 
 A CSV start (2b-3a, §8.1) is a manual start or a re-run given a staged upload: its digest covers what was asked, so an
@@ -27,7 +28,7 @@ upload, all in the same savepoint."""
 import asyncio
 import uuid
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from typing import Any
 
@@ -91,15 +92,29 @@ CSV_NOT_SIMULATED = "csv_not_simulated"
 CSV_NOT_SIMULATED_MESSAGE = (
     "This draft's input takes a CSV file, which a simulation can't be given yet: simulate one of its steps instead."
 )
-# A draft's step run for real (`Simulation.live`): only one step, only a step that reads, only with connections that
-# work.
+# A draft's step run for real (`Simulation.live`): only one step, only an action, only with connections that work; one
+# that writes only through a connection, whose name whoever asks has typed.
 LIVE_STEP_REQUIRED = "live_step_required"
 LIVE_STEP_NOT_READ_ONLY = "live_step_not_read_only"
+LIVE_STEP_NO_CONNECTION = "live_step_no_connection"
 CONNECTION_UNUSABLE = "connection_unusable"
+LIVE_WRITE_UNCONFIRMED = "live_write_unconfirmed"
 LIVE_STEP_REQUIRED_MESSAGE = "A draft runs for real one step at a time: name the step, or simulate the draft."
 LIVE_STEP_NOT_READ_ONLY_MESSAGE = (
-    "Only a step that reads can run for real from a draft, and this one may change something: simulate it instead."
+    "Only an action can run for real from a draft, and this step isn't one: simulate it instead."
 )
+# What a refused write's exact retry is told: the request keeps its reason, not its messages.
+WRITE_REFUSALS = {
+    LIVE_STEP_NO_CONNECTION: (
+        "This step may change something and names no connection, so its run can't be confirmed: choose its connection, "
+        "or simulate it."
+    ),
+    CONNECTION_UNUSABLE: "This step's connection couldn't be used: check it on the Connections page first.",
+    LIVE_WRITE_UNCONFIRMED: (
+        "This step may change something, and what was typed isn't its connection's name, which may have changed: type "
+        "the name as it is now."
+    ),
+}
 # A seeds refusal's code (S2; the simulation design §5.2): the first of these among its problems, every problem listed.
 SEED_CODES = (seeds.SEED_ALIAS, seeds.SEED_UNKNOWN, seeds.SEED_MISSING, seeds.SEED_INVALID)
 _LISTED = 5  # a refusal lists this many of the CSV's problems
@@ -134,6 +149,10 @@ class DraftInvalidError(Exception):
     def __init__(self, blocking: list[Diagnostic], reported: list[Diagnostic], warnings: list[Diagnostic]) -> None:
         super().__init__("; ".join(d.code for d in blocking))
         self.blocking, self.reported, self.warnings = blocking, reported, warnings
+
+
+class PublishRequiredError(Exception):
+    """A draft's writing step asked for live by a caller who can't publish the workflow. Nothing is recorded."""
 
 
 class SeedsRefusedError(Exception):
@@ -179,20 +198,23 @@ class Rerun:
 @dataclass(frozen=True)
 class Simulation:
     """A draft run's identity: the draft revision it runs, and for a step alone its target and seeds, given or absent
-    by pointer. `live`: the step really runs (admission takes only a step that reads); otherwise everything is
-    simulated. Its idempotency digest covers it beside the input, so the digests of the requests that aren't draft runs
-    keep their bytes."""
+    by pointer. `live`: the step really runs; otherwise everything is simulated. `confirm`: what was typed to confirm
+    a live step that writes, compared and digested, never stored or logged. Its idempotency digest covers it beside the
+    input, so the digests of the requests that aren't draft runs keep their bytes."""
 
     revision: int
     target: uuid.UUID | None = None
     values: dict[str, Any] = field(default_factory=dict)
     absent: tuple[str, ...] = ()
     live: bool = False
+    confirm: str | None = field(default=None, repr=False)
 
     def digested(self) -> dict[str, Any]:
         digested: dict[str, Any] = {"draft_revision": self.revision}
         if self.target is not None:
             digested |= {"target": str(self.target), "values": self.values, "absent": sorted(self.absent)}
+            if self.confirm is not None:  # only then: a request without one keeps its digest's bytes
+                digested["confirm"] = self.confirm
         return digested
 
 
@@ -200,6 +222,7 @@ class Simulation:
 class Admitted:
     request: RunRequest
     new: bool  # False: an exact retry, the frozen request as it is now
+    messages: tuple[str, ...] = ()  # a draft's request kept `refused`: what to tell the caller
 
 
 class _Refused(Exception):
@@ -223,11 +246,13 @@ class _Frozen:
 @dataclass(frozen=True)
 class _DraftFrozen:
     snapshot_id: uuid.UUID
-    envelope_id: uuid.UUID
+    envelope_id: uuid.UUID | None  # none: refused
     revision: int
     target: uuid.UUID | None
     checks: list[dict[str, Any]]  # what it reports, kept on the request
     details: dict[str, object]
+    write_confirmed: bool = False
+    refused: _Refused | None = None  # a writing step's refusal, kept as a `refused` request
 
 
 async def _before_insert() -> None:
@@ -325,12 +350,16 @@ async def admit_draft(
     input: dict[str, Any],
     simulation: Simulation,
     settings: Settings,
+    may_publish: bool,
 ) -> Admitted:
     """A draft run's request under `idempotency_key`: an exact retry's, as it is now, whatever the draft became; or a
-    new one, `manual`, frozen on a snapshot of the revision it names: `simulate`, or `live` for one step that only
-    reads, whose connections exist and work (the caller has checked `connection.use`). Raises
-    IdempotencyConflictError, WorkflowNotFoundError, DraftConflictError (another revision), DraftInvalidError (what
-    can't run), SeedsRefusedError, AdmissionRefusedError."""
+    new one, `manual`, frozen on a snapshot of the revision it names: `simulate`, or `live` for one action whose
+    connections exist and work (the caller has checked `connection.use`). One that writes also needs `may_publish`
+    (whether the caller holds `workflow.publish`) and its connection's name in `simulation.confirm`: the request then
+    says `write_confirmed`. Refused for its connection or its confirmation, it's returned, not raised, as a `refused`
+    request with its messages, for the caller to commit. Raises IdempotencyConflictError, WorkflowNotFoundError,
+    DraftConflictError (another revision), DraftInvalidError (what can't run), PublishRequiredError,
+    SeedsRefusedError, AdmissionRefusedError."""
     if nests_too_deep(input) or nests_too_deep(simulation.values):  # before its key's digest reads them
         raise AdmissionRefusedError(INPUT_INVALID, [TOO_DEEP])
     if holds_non_finite(input) or holds_non_finite(simulation.values):  # which its key's digest can't encode (#106)
@@ -342,23 +371,31 @@ async def admit_draft(
     digested = {**fields, "draft": simulation.digested()}
     existing = await _by_key(s, idempotency_key)
     if existing is not None:
-        return await _retry(keys, ctx.tenant_id, existing, digested)
+        return _with_messages(await _retry(keys, ctx.tenant_id, existing, digested))
     request_id = uuid.uuid4()
     savepoint = await s.begin_nested()
     try:
-        frozen = await _draft_frozen(s, keys, ctx, request_id, fields, simulation, settings)
+        frozen = await _draft_frozen(s, keys, ctx, request_id, fields, simulation, settings, may_publish)
     except _Refused as refused:
         await savepoint.rollback()
         raise AdmissionRefusedError(refused.reason, refused.messages) from None
     await _before_insert()
     admitted = await _insert(s, keys, ctx.tenant_id, request_id, ctx.user.id, idempotency_key, digested, None,
-                             frozen.envelope_id, extra=frozen.details, draft=frozen)  # fmt: skip
+                             frozen.envelope_id, frozen.refused, extra=frozen.details, draft=frozen)  # fmt: skip
     if admitted.new:
         await savepoint.commit()
     else:
         await savepoint.rollback()  # another transaction won the key: this call's claims, envelope and snapshot go
-        return await _retry(keys, ctx.tenant_id, await _winner(s, idempotency_key), digested)
-    return admitted
+        return _with_messages(await _retry(keys, ctx.tenant_id, await _winner(s, idempotency_key), digested))
+    return replace(admitted, messages=tuple(frozen.refused.messages)) if frozen.refused is not None else admitted
+
+
+def _with_messages(retried: Admitted) -> Admitted:
+    """An exact retry of a refused write, with what its reason says."""
+    request = retried.request
+    if request.status != "refused" or request.reason not in WRITE_REFUSALS:
+        return retried
+    return replace(retried, messages=(WRITE_REFUSALS[request.reason],))
 
 
 async def record_refused(
@@ -520,12 +557,13 @@ async def _frozen(
 
 async def _draft_frozen(
     s: AsyncSession, keys: KeySource, ctx: TenantContext, request_id: uuid.UUID, fields: dict[str, Any],
-    simulation: Simulation, settings: Settings,
+    simulation: Simulation, settings: Settings, may_publish: bool,
 ) -> _DraftFrozen:  # fmt: skip
     """The tenant and the gate; the workflow's admission lock (enabled or not, published or not); the revision; the
     draft checked, blocking and reported; the current build of its ABI and its pins'; the input against the draft's
-    trigger schema, or the step's seeds against its contract (a live step: that it only reads, and its connections),
-    claimed into the envelope; and the snapshot found or made, held against the sweep until the request is
+    trigger schema, or the step's seeds against its contract (a live step: that it's an action, and its connections;
+    one that writes: the caller's right to publish and the confirmation too, a refusal of which is returned with the
+    snapshot), claimed into the envelope; and the snapshot found or made, held against the sweep until the request is
     committed."""
     tenant_id = ctx.tenant_id
     await _open(s, tenant_id, fields)
@@ -552,6 +590,7 @@ async def _draft_frozen(
         raise _Refused(VERSION_UNUSABLE, abi_reasons(wf.id, stale, build))
     schema: dict[str, Any]
     value: dict[str, Any]
+    written: dict[str, object] = {}  # a live step that writes: what its audit entry adds
     if simulation.target is None:
         if simulation.live:
             raise _Refused(LIVE_STEP_REQUIRED, [LIVE_STEP_REQUIRED_MESSAGE])
@@ -564,7 +603,17 @@ async def _draft_frozen(
         contract = await asyncio.to_thread(seeds.contract, checked.graph, checked.context, simulation.target)
         if contract.refused is not None:
             raise _Refused(TARGET_INVALID, [contract.refused])
-        if simulation.live:
+        if simulation.live and workflow_ops.writes(checked, simulation.target):
+            if not may_publish:
+                raise PublishRequiredError
+            confirming = await workflow_ops.confirmation_name(s, tenant_id, checked, simulation.target)
+            written["writes"] = True
+            if confirming is not None:
+                written["connection_id"] = str(confirming[0])
+            refused = await _write_refused(s, tenant_id, checked, simulation.target, confirming, simulation.confirm)
+            if refused is not None:
+                return await _on_snapshot(s, ctx, wf, sim, simulation, None, written, refused)
+        elif simulation.live:
             if not workflow_ops.reads_only(checked, simulation.target):
                 raise _Refused(LIVE_STEP_NOT_READ_ONLY, [LIVE_STEP_NOT_READ_ONLY_MESSAGE])
             unusable = await workflow_ops.step_connection_problems(s, tenant_id, checked, simulation.target)
@@ -583,13 +632,43 @@ async def _draft_frozen(
         raise _Refused(e.reason, e.reasons) from None
     envelope_id = await claims.write_envelope(s, ClaimCipher(keys), tenant_id, request_id=request_id, envelope=envelope)
     await claims.write_marks_record(s, ClaimCipher(keys), tenant_id, request_id=request_id, marks=marks)
+    return await _on_snapshot(s, ctx, wf, sim, simulation, envelope_id, written)
+
+
+async def _write_refused(
+    s: AsyncSession, tenant_id: uuid.UUID, checked: workflow_ops.Checked, target: uuid.UUID,
+    confirming: tuple[uuid.UUID, str] | None, confirm: str | None,
+) -> _Refused | None:  # fmt: skip
+    """Why a draft's writing step isn't run for real: it names no connection, one it names doesn't work, or what was
+    typed isn't the stored name of the one that confirms it (`confirming`), spaces around either left out. None:
+    confirmed."""
+    if confirming is None:
+        return _Refused(LIVE_STEP_NO_CONNECTION, [WRITE_REFUSALS[LIVE_STEP_NO_CONNECTION]])
+    unusable = await workflow_ops.step_connection_problems(s, tenant_id, checked, target)
+    if unusable:
+        return _Refused(CONNECTION_UNUSABLE, unusable)
+    typed = (confirm or "").strip()
+    if not typed or typed != confirming[1].strip():
+        return _Refused(LIVE_WRITE_UNCONFIRMED, [WRITE_REFUSALS[LIVE_WRITE_UNCONFIRMED]])
+    return None
+
+
+async def _on_snapshot(
+    s: AsyncSession, ctx: TenantContext, wf: Workflow, sim: workflow_ops.Simulatable, simulation: Simulation,
+    envelope_id: uuid.UUID | None, written: dict[str, object], refused: _Refused | None = None,
+) -> _DraftFrozen:  # fmt: skip
+    """The draft's snapshot, found or made, and what its request and audit entry say of it. `written` is what a live
+    step that writes adds to the entry; not refused, it was confirmed."""
+    if sim.new is None:
+        raise ValueError("a draft is frozen only once checked")
     snapshot = await drafts.snapshot_for(s, wf, sim.new, revision=wf.draft_revision, created_by=ctx.user.id)
     details: dict[str, object] = {"draft_snapshot_id": str(snapshot.id), "draft_revision": wf.draft_revision,
                                   "graph_hash": snapshot.graph_hash}  # fmt: skip
     if simulation.target is not None:
         details["target_step_id"] = str(simulation.target)
     checks = [d.to_json() for d in sim.reported]
-    return _DraftFrozen(snapshot.id, envelope_id, wf.draft_revision, simulation.target, checks, details)
+    return _DraftFrozen(snapshot.id, envelope_id, wf.draft_revision, simulation.target, checks, details | written,
+                        write_confirmed=bool(written) and refused is None, refused=refused)  # fmt: skip
 
 
 def _seeded(contract: seeds.SeedContract) -> dict[str, Any]:
@@ -724,7 +803,8 @@ async def _insert(
     }
     if draft is not None:
         row |= {"draft_snapshot_id": draft.snapshot_id, "target_step_id": draft.target,
-                "draft_revision": draft.revision, "admission_checks": draft.checks}  # fmt: skip
+                "draft_revision": draft.revision, "admission_checks": draft.checks,
+                "write_confirmed": draft.write_confirmed}  # fmt: skip
     written = await s.execute(
         insert(RunRequest)
         .values(row)

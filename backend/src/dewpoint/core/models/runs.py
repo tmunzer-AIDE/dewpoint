@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -11,6 +12,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -49,6 +51,8 @@ class Run(Base):
     workflow_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # None: a draft snapshot's
     draft_snapshot_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # a draft simulation's (B8)
     target_step_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # the step it ran alone (S2)
+    # Whether whoever asked confirmed that the targeted step writes for real (its request's).
+    write_confirmed: Mapped[bool] = mapped_column(Boolean, server_default=false())
     mode: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(32))
     # A root run's row is written at dispatch, before Temporal answers (engine 2b spec §7.3): queued then, started

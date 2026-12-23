@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """One step of a draft run for real: a step whose node only reads, admitted live, runs through the dispatcher and
 RunGraph, opens the connection its snapshot names, really sends its request and has its result redacted as any live
-run's. Below admission, a draft's step that may write never sends: the run refuses it before anything runs, and the
-worker opens a draft run's connection only for its one target step, of a node type that only reads. What a node
-type declares isn't what's trusted on the wire: every attempt of a draft's live run sends GET and HEAD only, through its
-connection and through the plain client, and no stream, mail or raw socket, whatever its node does."""
+run's. So does a step that may write, once its write was confirmed. Below admission, an unconfirmed one never sends:
+the run refuses it before anything runs, and the worker, which reads the run's row and not the workflow's input, opens
+a draft run's connection only for its one target step, of a node type that only reads or in a run whose row is
+confirmed. What a node type declares isn't what's trusted on the wire: every attempt of an unconfirmed draft run sends
+GET and HEAD only, through its connection and through the plain client, and no stream, mail or raw socket, whatever its
+node does."""
 
 import ipaddress
 import json
@@ -51,23 +53,26 @@ def _network(worker: Any, tenant: uuid.UUID) -> Network:
     )
 
 
-async def _drafted(owner: Any, api: Any, admin: Any, dispatch: Any, base_url: str, ref: str) -> Any:
+async def _drafted(
+    owner: Any, api: Any, admin: Any, dispatch: Any, base_url: str, ref: str, **config: Any
+) -> Any:  # fmt: skip
     """A draft, never published, whose one step `call` names a connection of the tenant's."""
     await sync_test_plugins(admin)
     ctx = await actor(owner)
     cid = await add_connection(owner, ctx.tenant_id, config={"base_url": base_url})
-    graph = G().node("call", ref, {"connection": str(cid), "path": "/hello"}).data()
+    graph = G().node("call", ref, {"connection": str(cid), "path": "/hello", **config}).data()
     wf = await create(api, ctx, graph)
     await current(dispatch)
     await ready_workers(owner)
     return ctx, wf, cid
 
 
-async def _admit(api: Any, ctx: Any, wf: uuid.UUID, settings: Any, *, live: bool) -> Any:
+async def _admit(api: Any, ctx: Any, wf: uuid.UUID, settings: Any, *, live: bool, confirm: str | None = None) -> Any:
     async with api() as s, s.begin():
         admitted = await admission.admit_draft(
             s, KEYS, ctx, workflow_id=wf, idempotency_key=uuid.uuid4().hex, input={},
-            simulation=admission.Simulation(1, nid("call"), live=live), settings=settings,
+            simulation=admission.Simulation(1, nid("call"), live=live, confirm=confirm), settings=settings,
+            may_publish=True,
         )  # fmt: skip
     return admitted.request
 
@@ -124,6 +129,64 @@ async def test_the_same_step_simulated_sends_nothing(
     assert await _rows(worker_sessionmaker, ctx, "select 1 from run_step_connections") == []
 
 
+async def test_a_confirmed_writing_step_of_a_draft_sends_its_request_once(
+    env: WorkflowEnvironment, owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker,
+    worker_sessionmaker, api_settings,
+) -> None:  # fmt: skip
+    """The POST arrives once, with the connection's credentials; the row says it was sent, and the connection's
+    secret, echoed in the answer, is masked in the stored result."""
+    async with serve(respond(200, f"it said {TOKEN}".encode()), tls_names=NAMES) as server:
+        ctx, wf, cid = await _drafted(
+            owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker,
+            f"https://dewpoint.test:{server.port}", WRITE, method="POST", body="x",
+        )  # fmt: skip
+        request = await _admit(api_sessionmaker, ctx, wf, api_settings, live=True, confirm=f"c-{cid.hex[:8]}")
+        assert (request.status, request.write_confirmed) == ("queued", True)
+        ended = await _run(env, ctx, request, dispatch_sessionmaker, worker_sessionmaker, api_settings)
+    assert ended == dev_run.Ended("run", "succeeded", None, None)
+    assert [(r.method, r.target, r.body, r.headers["authorization"]) for r in server.requests] == [
+        ("POST", "/hello", b"x", f"Bearer {TOKEN}")
+    ]
+    steps = await _rows(
+        worker_sessionmaker, ctx, "select attempt, status, outcome, output_preview::text from run_steps"
+    )
+    [(attempt, status, outcome, preview)] = steps
+    assert (attempt, status, outcome) == (1, "succeeded", "applied")
+    assert json.loads(preview) == {"status": 200, "body": "it said [redacted]"}
+    opened = await _rows(worker_sessionmaker, ctx, "select step_id, connection_id, type from run_step_connections")
+    assert opened == [(nid("call"), cid, "testkit")]
+
+
+async def test_the_worker_refuses_a_write_its_runs_row_doesnt_confirm_whatever_the_workflows_input_says(
+    env: WorkflowEnvironment, owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker,
+    worker_sessionmaker, api_settings,
+) -> None:  # fmt: skip
+    """The workflow starts with `write_confirmed` true, so its own guard lets the step run; the run's row, written
+    before dispatch (which keeps a row it finds), says false."""
+    async with serve(respond(200, b"hello"), tls_names=NAMES) as server:
+        ctx, wf, cid = await _drafted(
+            owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker,
+            f"https://dewpoint.test:{server.port}", WRITE, method="POST", body="x",
+        )  # fmt: skip
+        request = await _admit(api_sessionmaker, ctx, wf, api_settings, live=True, confirm=f"c-{cid.hex[:8]}")
+        async with owner_sessionmaker() as s, s.begin():
+            await s.execute(
+                text(
+                    "insert into runs (id, tenant_id, workflow_id, draft_snapshot_id, target_step_id, mode, status, "
+                    "queued_at) select id, tenant_id, workflow_id, draft_snapshot_id, target_step_id, mode, 'running', "
+                    "queued_at from run_requests where id = :i"
+                ),
+                {"i": request.id},
+            )
+        ended = await _run(env, ctx, request, dispatch_sessionmaker, worker_sessionmaker, api_settings)
+    assert ended is not None and ended.status == "failed"
+    assert server.requests == []
+    assert await _rows(worker_sessionmaker, ctx, "select write_confirmed from runs") == [(False,)]
+    steps = await _rows(worker_sessionmaker, ctx, "select attempt, status, error_code from run_steps")
+    assert steps == [(1, "failed", "connection_unavailable")]  # the step ran: the worker refused it, not the workflow
+    assert await _rows(worker_sessionmaker, ctx, "select 1 from run_step_connections") == []
+
+
 async def test_a_writing_step_of_a_draft_made_live_past_admission_is_refused_and_sends_nothing(
     env: WorkflowEnvironment, owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker,
     worker_sessionmaker, api_settings,
@@ -172,14 +235,19 @@ async def test_a_node_declared_to_read_that_writes_in_a_drafts_live_step_is_refu
 
 async def _snapshot_run(
     owner: Any, *, node_type: str, target: bool = True, recorded: bool = True,
-    base_url: str = "https://dewpoint.test:9",
+    base_url: str = "https://dewpoint.test:9", confirmed: bool = False, beside: bool = False,
 ) -> tuple[Any, Any]:  # fmt: skip
     """A live run of a draft snapshot whose node `call` (of `node_type`) names a connection: the run's target step
-    (or another step, with `target` False), the connection among those the snapshot recorded (or not)."""
+    (or another step, with `target` False), the connection among those the snapshot recorded (or not), its row
+    saying its write was confirmed (or not). `beside`: a second connection, which another node of the draft names
+    and the snapshot recorded too."""
     tenant = uuid.uuid4()
     await seed_step(owner, named=[None], tenant=tenant)  # creates the tenant
     cid = await add_connection(owner, tenant, config={"base_url": base_url})
-    seeded = await seed_step(owner, named=[cid], recorded=None if recorded else [], tenant=tenant, node_type=node_type)
+    named: list[uuid.UUID | None] = [cid]
+    if beside:
+        named.append(await add_connection(owner, tenant, config={"base_url": base_url}))
+    seeded = await seed_step(owner, named=named, recorded=None if recorded else [], tenant=tenant, node_type=node_type)
     snapshot, run = uuid.uuid4(), uuid.uuid4()
     async with owner() as s, s.begin():
         await s.execute(
@@ -192,11 +260,17 @@ async def _snapshot_run(
         )
         await s.execute(
             text(
-                "insert into runs (id, tenant_id, workflow_id, draft_snapshot_id, target_step_id, mode, status) "
-                "select :r, tenant_id, workflow_id, :snap, :step, 'live', 'running' from workflow_versions "
-                "where id = :v"
+                "insert into runs (id, tenant_id, workflow_id, draft_snapshot_id, target_step_id, mode, status, "
+                "write_confirmed) select :r, tenant_id, workflow_id, :snap, :step, 'live', 'running', :ok "
+                "from workflow_versions where id = :v"
             ),
-            {"r": run, "snap": snapshot, "step": seeded.step if target else uuid.uuid4(), "v": seeded.version},
+            {
+                "r": run,
+                "snap": snapshot,
+                "step": seeded.step if target else uuid.uuid4(),
+                "v": seeded.version,
+                "ok": confirmed,
+            },
         )
     return (tenant, run, seeded.step), cid
 
@@ -221,21 +295,90 @@ async def test_the_worker_opens_a_draft_runs_connection_for_its_reading_target_s
 
 
 @pytest.mark.parametrize(
-    ("node", "target", "recorded"),
-    [(HttpCall, True, True), (HttpRead, False, True), (HttpRead, True, False)],
-    ids=["a node that may write", "a step that isn't the run's target", "a connection the snapshot didn't record"],
+    ("node", "target", "recorded", "confirmed"),
+    [
+        (HttpCall, True, True, False),
+        (HttpRead, False, True, False),
+        (HttpRead, True, False, False),
+        (HttpCall, False, True, True),
+        (HttpRead, False, True, True),
+        (HttpCall, True, False, True),
+    ],
+    ids=[
+        "a node that may write",
+        "a step that isn't the run's target",
+        "a connection the snapshot didn't record",
+        "confirmed: a writing step that isn't the run's target",
+        "confirmed: a reading step that isn't the run's target",
+        "confirmed: a connection the snapshot didn't record",
+    ],
 )
 async def test_the_worker_opens_no_other_connection_for_a_draft_run(
-    owner_sessionmaker, worker_sessionmaker, node: type, target: bool, recorded: bool
+    owner_sessionmaker, worker_sessionmaker, node: type, target: bool, recorded: bool, confirmed: bool
 ) -> None:
     ref = f"{node.type}@{node.version}"
-    seeded, cid = await _snapshot_run(owner_sessionmaker, node_type=ref, target=target, recorded=recorded)
+    seeded, cid = await _snapshot_run(
+        owner_sessionmaker, node_type=ref, target=target, recorded=recorded, confirmed=confirmed
+    )
     a = _attempt(worker_sessionmaker, seeded, node)
     try:
         with pytest.raises(ConnectionUnavailable):
             await a.connection(cid)
     finally:
         await a.aclose()
+
+
+async def test_a_confirmed_draft_runs_attempt_opens_its_steps_connection_only_and_writes(
+    owner_sessionmaker, worker_sessionmaker
+) -> None:
+    """Its target step's own connection opens, and a write leaves through it and through the plain client; the one
+    another step of the same draft names stays shut."""
+    async with serve(respond(200, b"hello"), tls_names=NAMES) as server:
+        url = f"https://dewpoint.test:{server.port}"
+        seeded, cid = await _snapshot_run(
+            owner_sessionmaker, node_type=WRITE, base_url=url, confirmed=True, beside=True
+        )
+        async with owner_sessionmaker() as s:
+            of_run = text("select connection_ids from draft_snapshots join runs on draft_snapshot_id = "
+                          "draft_snapshots.id where runs.id = :r")  # fmt: skip
+            [other] = set((await s.execute(of_run, {"r": seeded[1]})).scalar_one()) - {cid}
+        a = _attempt(worker_sessionmaker, seeded, HttpCall)
+        try:
+            with pytest.raises(ConnectionUnavailable):
+                await a.connection(other)
+            conn = await a.connection(cid)
+            assert (await conn.http.request("POST", "/a", json={"a": 1})).status_code == 200
+            assert (await a.http.request("PUT", f"{url}/b", content=b"x")).status_code == 200
+        finally:
+            await a.aclose()
+    assert [(r.method, r.target) for r in server.requests] == [("POST", "/a"), ("PUT", "/b")]
+
+
+@pytest.mark.parametrize("row", ["unconfirmed", "missing", "confirmed for another step"])
+async def test_a_writing_nodes_attempt_stays_shut_unless_its_runs_row_confirms_its_step(
+    owner_sessionmaker, worker_sessionmaker, row: str
+) -> None:
+    """No connection, no raw socket, and the plain client reads only (`read_only`): for an unconfirmed run, for one
+    that has no row, and for a step that isn't the one a confirmed run targets."""
+    async with serve(respond(200, b"hello"), tls_names=NAMES) as server:
+        url = f"https://dewpoint.test:{server.port}"
+        confirmed = row == "confirmed for another step"
+        (tenant, run, step), cid = await _snapshot_run(
+            owner_sessionmaker, node_type=WRITE, base_url=url, target=not confirmed, confirmed=confirmed
+        )
+        seeded = (tenant, uuid.uuid4() if row == "missing" else run, step)
+        a = _attempt(worker_sessionmaker, seeded, HttpCall)
+        try:
+            with pytest.raises(ConnectionUnavailable):
+                await a.connection(cid)
+            with pytest.raises(ReadOnly) as refused:
+                await a.http.request("POST", f"{url}/a", json={"a": 1})
+            assert refused.value.code == "read_only"
+            with pytest.raises(ReadOnly):
+                await a.net.open_tcp("dewpoint.test", server.port, tls=True)
+        finally:
+            await a.aclose()
+    assert server.requests == []
 
 
 async def test_every_channel_of_a_draft_runs_attempt_reads_only(owner_sessionmaker, worker_sessionmaker) -> None:

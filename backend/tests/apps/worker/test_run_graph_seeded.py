@@ -2,7 +2,7 @@
 """A single-step run: one step of a version runs alone, simulated, with the values it reads given by pointer. Nothing
 else is instantiated, no declared output is evaluated and no failure handler runs; the run binds `run` itself; a read
 the seeds don't cover fails `seed_missing`; a target that can't run alone is refused before anything runs, and so is a
-live start of any step but an action that only reads."""
+live start of any step but an action that only reads, or one that writes and whose run was confirmed."""
 
 import asyncio
 import uuid
@@ -45,9 +45,9 @@ def graph(**outputs: Any) -> G:
 
 
 async def alone(env: WorkflowEnvironment, store: MemoryStore, g: G, target: str, seeds: dict[str, Any],
-                mode: str = "simulate") -> tuple[Any, str]:  # fmt: skip
+                mode: str = "simulate", **options: Any) -> tuple[Any, str]:  # fmt: skip
     async with workers(env.client, store):
-        handle = await start(env.client, store, g, seeds, mode=mode, target_step_id=str(nid(target)))
+        handle = await start(env.client, store, g, seeds, mode=mode, target_step_id=str(nid(target)), **options)
         result = await asyncio.wait_for(handle.result(), RESULT_TIMEOUT_S)
     return result, run_id_of(handle)
 
@@ -94,10 +94,27 @@ async def test_an_absent_seed_leaves_its_container_in_place(env: WorkflowEnviron
 async def test_a_live_single_step_that_doesnt_only_read_is_refused_before_anything_runs(
     env: WorkflowEnvironment, ref: str, config: dict[str, Any]
 ) -> None:
-    """Whatever admitted it: only an action whose node type declares no side effect runs live alone."""
+    """Whatever admitted it: unconfirmed, only an action whose node type declares no side effect runs live alone."""
     store = MemoryStore()
     g = graph().node("b", ref, config)
     result, run_id = await alone(env, store, g, "b", {"values": {}, "absent": []}, mode="live")
+    assert (result.status, result.error["code"]) == ("failed", "seeded_live_refused")
+    assert store.steps(run_id) == []
+
+
+async def test_a_confirmed_live_single_step_that_may_write_runs_for_real(env: WorkflowEnvironment) -> None:
+    store = MemoryStore()
+    g = graph().node("b", FAIL_N, {"failures": 0})
+    result, run_id = await alone(env, store, g, "b", {"values": {}, "absent": []}, "live", write_confirmed=True)
+    assert result.status == "succeeded", result.error
+    [row] = store.steps(run_id)
+    assert (row.node_key, row.status, row.outcome) == ("b", "succeeded", "applied")
+
+
+async def test_a_live_control_step_is_refused_even_confirmed(env: WorkflowEnvironment) -> None:
+    store = MemoryStore()
+    g = graph().node("b", TRANSFORM, {"fields": {"x": 1}})
+    result, run_id = await alone(env, store, g, "b", {"values": {}, "absent": []}, "live", write_confirmed=True)
     assert (result.status, result.error["code"]) == ("failed", "seeded_live_refused")
     assert store.steps(run_id) == []
 

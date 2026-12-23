@@ -145,26 +145,54 @@ From the Runs page, or `POST /api/v1/t/{tenant}/runs/{id}/cancel` and `…/rerun
 
 ## Running one step of a draft for real
 
-In the editor, a step's Test tab simulates the step: nothing is sent. For a step that only reads, the tab also
-offers "Run step against Mist…" (or the step's connection type). It runs that one step of the saved draft for real,
-with the values entered in the tab, after a dialog has said which connection, which operation and which values:
-the step opens its connection and sends its request, and the result is shown as live and redacted as any run's. The
-run appears among the workflow's draft runs; it is never a sample for the editor's prefills.
+In the editor, a step's Test tab simulates the step: nothing is sent. For an action, the tab also offers "Run step
+against Mist…" (or the step's connection type; "Run step live…" for a reading step without a connection). It runs
+that one step of the saved draft for real, with the values entered in the tab, after a dialog has said which
+connection, which operation and which values (a sensitive one shown as "hidden"). The result is shown as live and
+redacted as any run's. The run appears among the workflow's draft runs; it is never a sample for the editor's
+prefills.
 
-- **Which steps.** Only an action whose node type declares no side effect (`side_effect: none` in
-  `GET /api/v1/node-types`): for Mist, the read operations. A step that may change something, a control step and a
-  whole draft are only ever simulated.
-- **Who.** A member with `workflow.edit`, `run.start` and `connection.use` (the editor and admin roles).
+- **Which steps.** Any action. A reading one (`side_effect: none` in `GET /api/v1/node-types`, such as Mist's reads)
+  only reads. A writing one (any other side effect: a Mist create or delete, a message, an HTTP POST) changes a real
+  system, and may not be possible to undo; it must name a connection. A control step and a whole draft are only ever
+  simulated.
+- **Who.** A reading step needs `workflow.edit`, `run.start` and `connection.use`. A writing step also needs
+  `workflow.publish`: without it the answer is 403 and nothing is recorded. The editor, admin and owner roles hold all
+  four.
+- **Confirming a write.** The dialog asks for the connection's name to be typed, and the request carries it as
+  `confirm`. The server reads the name itself from the saved draft revision (`If-Match`): that of the connection in
+  the step's first connection field that has a value, fields taken in ascending order of field name. It compares the
+  two after trimming spaces around both; the comparison is case-sensitive. A reading step needs no confirmation.
+- **No preview.** Nothing shows what a step would send before it is sent: an update's merged body, or what it would
+  change. The dialog shows the values as entered; the result shows what happened.
 - **Refusals** (`POST …/draft/simulations` with `"mode": "live"`): 422 `live_step_required` without a target step;
-  422 `live_step_not_read_only` for a step that may write or a control step; 409 `connection_unusable` when a
-  connection the step names is not the tenant's, is of the wrong type, or failed its last check (verify it on the
-  Connections page; one never verified is taken); 403 without `connection.use`.
-- **Below the API.** The database refuses a live draft run that names no step; the run itself refuses any single
-  step run live that is not a reading action (`seeded_live_refused`, nothing runs); and the worker opens a
-  connection for a draft run only for its one target step, of a node type that declares no side effect. What the node
-  type declares is not what is trusted on the wire: every request of a draft's live run is a GET or a HEAD without a
-  body, through its connection or not, and it opens no stream, mail or raw socket; anything else fails the step
-  `read_only` before it is sent.
+  422 `live_step_not_read_only` for a control step; 422 `live_step_no_connection` for a writing step that names no
+  connection; 409 `connection_unusable` when a connection the step names is not the tenant's, is of the wrong type, or
+  failed its last check (verify it on the Connections page; one never verified is taken); 422 `live_write_unconfirmed`
+  for a writing step whose `confirm` is absent or isn't the connection's name; 403 without `connection.use`, or for a
+  writing step without `workflow.publish`.
+- **What is recorded.** A confirmed write's request and run carry `write_confirmed`. The `run.request` audit entry
+  says who asked, the mode, the target step and the draft revision, and for a writing step `writes: true` and
+  `connection_id` (the connection's id, when the step names one). The three refusals of a writing step's target
+  (`live_step_no_connection`, `connection_unusable`, `live_write_unconfirmed`) are kept too, as a refused request
+  under the idempotency key with its audit entry, so the log shows attempts at a write. A draft run's other refusals
+  are answered and leave nothing, including a confirmed write then refused for its values. `confirm` itself is never
+  stored or logged.
+- **Sent once per confirmation.** The same `Idempotency-Key` with the same body returns the same request, and nothing
+  is sent again; with another `confirm` or other values it is 409 `idempotency_conflict`. Running the step again from
+  the editor asks for the name again.
+- **Retries.** The step retries by its own settings, as in a published run. An unknown outcome (`outcome_unknown`: the
+  request may have been sent, and the answer was lost) is never retried: check the receiving system. A node type that
+  can safely repeat its request may retry after a lost answer.
+- **The connection is not pinned.** The worker loads it when the step runs, as for a published run: one changed
+  between the dialog and the send is used as it then is.
+- **Below the API.** The database refuses a live draft run that names no step, and `write_confirmed` on anything but
+  a live draft run of one step. The run itself refuses a step run live that is neither a reading action nor a
+  confirmed write, and any control step (`seeded_live_refused`, nothing runs). The worker opens a connection for a
+  draft run only for its one target step, of a node type that declares no side effect or in a run whose row says
+  `write_confirmed`. Only the target step of a run whose row says so may write: every other request of a draft's live
+  run is a GET or a HEAD without a body, through its connection or not, and it opens no stream, mail or raw socket;
+  anything else fails the step `read_only` before it is sent, whatever its node type declares.
 
 ## Schedules
 

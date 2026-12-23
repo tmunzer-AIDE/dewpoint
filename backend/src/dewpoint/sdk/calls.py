@@ -12,7 +12,7 @@ from dewpoint.sdk.net import Connection, HttpClient, TransportError
 
 
 class ReadOnly(TransportError):
-    """A request that could write, where only a read is sent: in a plugin call, and in a draft's step run for real."""
+    """A request that could write, where only a read is sent: a plugin call, an unconfirmed draft's live step."""
 
     code, message = "read_only", "Only a read is sent from here: GET or HEAD, nothing that could write."
 

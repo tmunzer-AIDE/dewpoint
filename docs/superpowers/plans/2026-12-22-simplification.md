@@ -455,7 +455,7 @@ held then. One pull request for the phase.
 - **Editor:** in the Test tab, under "Simulate step", an orange-outline "Run step against Mist…" button, drawn only
   for such steps. Its dialog names the connection, the operation and the values, and says the request only reads.
   The result carries the Live chip wherever a simulated one says simulated.
-- **Not built:** live runs of steps that write. They need a preview and a confirmation the owner has not ruled on.
+- **Built since:** live runs of steps that write, after the connection's name is typed; no preview.
 - **Not covered by Playwright:** a live step needs a real connection, and the deployed stack has no test plugin.
 
 ### 4.2 Mist gaps and a generic HTTP step

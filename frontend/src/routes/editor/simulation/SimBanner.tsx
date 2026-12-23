@@ -21,13 +21,13 @@ export function LiveBanner({ children, role }: { children: ReactNode; role?: "st
   );
 }
 
-/** A live step run's own words: it ran for real, and it only read. */
-export function RanLive({ stepKey }: { stepKey?: string }) {
+/** A live step run's own words: it ran for real, and whether it only read (`reads`) or may have changed something. */
+export function RanLive({ stepKey, reads }: { stepKey?: string; reads: boolean }) {
   return (
     <p>
       <ModeChip mode="live" draft={false} />{" "}
       {stepKey ? <strong>{`Live step run: ${stepKey}. `}</strong> : null}
-      This step ran for real, not from a fixture. It only reads: nothing was changed.
+      This step ran for real, not from a fixture. {reads ? "It only reads: nothing was changed." : "It may have changed the system it called."}
     </p>
   );
 }

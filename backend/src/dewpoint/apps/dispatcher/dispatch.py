@@ -298,7 +298,7 @@ async def _begin(
         s, run_id=request.id, tenant_id=tenant_id, workflow_id=request.workflow_id,
         version_id=request.workflow_version_id, draft_snapshot_id=request.draft_snapshot_id,
         target_step_id=request.target_step_id, mode=request.mode, started_by=request.actor_id,
-        queued_at=request.queued_at,
+        queued_at=request.queued_at, write_confirmed=request.write_confirmed,
     )  # fmt: skip
     if request.start_request_id is None:  # recorded once: every start of it carries it
         request.start_request_id = uuid.uuid4()
@@ -310,8 +310,8 @@ async def _begin(
 
 
 def run_input(request: RunRequest, version_id: uuid.UUID, envelope: Any, settings: Settings) -> RunInput:
-    """A request's start: its frozen version (or a draft simulation's snapshot, and the step it runs alone) and its
-    envelope, with the deployment's run bounds."""
+    """A request's start: its frozen version (or a draft simulation's snapshot, the step it runs alone and whether
+    its write was confirmed) and its envelope, with the deployment's run bounds."""
     return RunInput(
         tenant_id=str(request.tenant_id),
         run_id=str(request.id),
@@ -321,6 +321,7 @@ def run_input(request: RunRequest, version_id: uuid.UUID, envelope: Any, setting
         max_run_duration_s=settings.max_run_duration_days * 86_400,
         cel_schedule_to_start_s=settings.cel_schedule_to_start_s,
         target_step_id=str(request.target_step_id) if request.target_step_id else None,
+        write_confirmed=request.write_confirmed,
     )
 
 

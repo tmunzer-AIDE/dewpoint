@@ -3,7 +3,7 @@
 // runs; once ended, what a simulation proves, its status and where its data came from, its attempt, revision and run,
 // a failure's code and message, the port a branch took or what a step set, the values used ("seeded", sensitive ones
 // redacted) and its output. A message step's says what it would cut (4f-1, the message composer design §5.6). A step
-// run live (one that only reads) says so in live orange, never "Simulated".
+// run live says so in live orange, never "Simulated".
 import type { ReactNode } from "react";
 import { Button } from "../../../components/Button";
 import { simulatedCut } from "../../../lib/composer";
@@ -47,8 +47,9 @@ export function InstanceDetail({ final, max, used, live = false }: { final: unkn
   );
 }
 
-export function StepResult({ session, stepKey, attemptsOf }: {
+export function StepResult({ session, stepKey, reads = false, attemptsOf }: {
   session: SimulationSession; stepKey: string; attemptsOf: (s: StepSummary) => number | null;
+  reads?: boolean; // the step only reads; else, run live, it may have changed something
 }) {  // prettier-ignore
   const { state, phase } = session;
   const s = session.steps?.steps[0] ?? null; // a step test's summary holds its target alone
@@ -74,7 +75,7 @@ export function StepResult({ session, stepKey, attemptsOf }: {
         <>
           {live ? (
             <LiveBanner>
-              <RanLive />
+              <RanLive reads={reads} />
             </LiveBanner>
           ) : (
             <SimBanner>

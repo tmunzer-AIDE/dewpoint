@@ -69,6 +69,28 @@ function show(s: SimulationSession, over: Partial<Parameters<typeof SimulationRe
 }
 const section = (name: string) => screen.getByRole("region", { name });
 
+it("says a refused live step run wasn't run, in the server's words", () => {
+  const frozen = { key: "k", revision: 14, body: { target: { step_id: "id-notify", values: {}, absent: [] }, mode: "live" as const, confirm: "x" } };
+  const error = new ApiError(422, "live_write_unconfirmed", { error: "live_write_unconfirmed", messages: ["Type the name as it is now."] });
+  show({ ...session(), local: { kind: "refused", frozen, error }, state: null, phase: null });
+  expect(screen.getByText("Not run")).toBeTruthy();
+  expect(screen.getByText("Type the name as it is now.")).toBeTruthy();
+  expect(screen.queryByText("Not simulated")).toBeNull();
+});
+
+it("offers a refused request again for want of a build, but never a confirmed write", async () => {
+  const error = new ApiError(503, "no_current_build", { error: "no_current_build", messages: ["No current build has been recorded lately."] });
+  const refused = (body: object) => ({ ...session(), local: { kind: "refused" as const, frozen: { key: "k", revision: 14, body }, error }, state: null, phase: null });
+  const target = { step_id: "id-notify", values: {}, absent: [] };
+  show(refused({ target, mode: "live", confirm: "Acme Prod" }));
+  expect(screen.getByText("No current build has been recorded lately.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  const simulated = refused({ input: {} });
+  show(simulated);
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(simulated.checkAgain).toHaveBeenCalledTimes(1);
+});
+
 describe("the Simulation panel's result (§7.5; the ResultPanel board)", () => {
   it("says what a simulation proves, and that a flow timer wasn't waited", () => {
     show(session());

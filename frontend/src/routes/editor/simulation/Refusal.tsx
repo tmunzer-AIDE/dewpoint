@@ -2,7 +2,8 @@
 // A simulation refused at admission, in the Simulation panel (4d-1c; the simulation design §7.7; the Refusals board):
 // in the server's words, never a catalogue of the client's. A draft's problems ("Fix N problems first", each with Go to,
 // and the Problems panel); the deployment's gate;
-// no current build (Try again: a refusal is never recorded, so the same request can be sent again);
+// no current build (Try again sends the same request: that refusal isn't recorded; not offered without `onTryAgain`, as
+// for a confirmed write, which is confirmed anew);
 // a step test's values by their pointer; the draft changed elsewhere. Nothing ran. The Test tab shows a draft's problems
 // before anything is tried, without "Not simulated" (`heading` null).
 import { Button } from "../../../components/Button";
@@ -12,7 +13,7 @@ import type { Diagnostic, GraphDoc } from "../../../lib/workflows";
 
 export function Refusal({ error, doc, heading = "Not simulated", onGoTo, onShowProblems, onTryAgain }: {
   error: ApiError; doc: GraphDoc; heading?: string | null; onGoTo: (stepId: string) => void; onShowProblems: () => void;
-  onTryAgain: () => void;
+  onTryAgain?: () => void;
 }) {  // prettier-ignore
   const body = (typeof error.body === "object" && error.body !== null ? error.body : {}) as {
     diagnostics?: Diagnostic[]; messages?: unknown; problems?: { pointer: string; message: string }[];
@@ -60,7 +61,7 @@ export function Refusal({ error, doc, heading = "Not simulated", onGoTo, onShowP
     said = (
       <>
         {messages.map((m, i) => <p key={i}>{m}</p>)}
-        {error.code === "no_current_build" && (
+        {error.code === "no_current_build" && onTryAgain && (
           <div>
             <Button size="sm" onClick={onTryAgain}>Try again</Button>
           </div>

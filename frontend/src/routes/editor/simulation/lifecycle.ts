@@ -4,6 +4,7 @@
 // decided it, from the server's per-step summary in run order.
 import { RUN_STATUS } from "../../../lib/runStatus";
 import type { Phase, StepSummary } from "../../../lib/simulations";
+import type { NodeType } from "../../../lib/workflows";
 import type { SimulationSession } from "./useSimulation";
 
 /** Every run's words (the runs design §5.5), but a simulation the server refused, which is "Not simulated", and one
@@ -14,7 +15,10 @@ export const STATUS: Record<Phase, string> = {
   refused: "Not simulated",
 };
 
-/** Whether the editor's draft run is a live one: one step that only reads, run for real, never a simulation. Said by
+/** Whether a step only reads: an action whose node type declares no side effect. Any other action may change something. */
+export const onlyReads = (type: NodeType | undefined): boolean => type !== undefined && type.kind === "action" && type.side_effect === "none";
+
+/** Whether the editor's draft run is a live one: one step, run for real, never a simulation. Said by
  * the server's request once it answered, before that by the request the editor froze. */
 export function isLive({ local, state }: Pick<SimulationSession, "local" | "state">): boolean {
   if (state) return state.request.mode === "live";
