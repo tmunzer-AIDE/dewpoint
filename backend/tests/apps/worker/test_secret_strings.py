@@ -51,6 +51,18 @@ def test_a_basic_values_user_and_password_are_secrets_decoded() -> None:
     assert set(short) == {"Basic dTpwdw==", "dTpwdw==", "u:pw"}
 
 
+def test_a_basic_values_user_is_the_secret_when_no_real_password_follows() -> None:
+    """Some APIs take their key as the user, with an empty or one-character password."""
+    assert set(secret_strings({"auth_value": "Basic c2tfa2V5XzEyMzQ1Og=="})) == {
+        "Basic c2tfa2V5XzEyMzQ1Og==",
+        "c2tfa2V5XzEyMzQ1Og==",
+        "sk_key_12345:",
+        "sk_key_12345",
+    }
+    assert "sk_key_12345" in secret_strings({"auth_value": "Basic c2tfa2V5XzEyMzQ1Ong="})
+    assert "user" not in secret_strings({"auth_value": "Basic dXNlcjpwYXNzd29yZA=="})  # a name beside a password
+
+
 def test_only_a_scheme_and_one_token_is_split() -> None:
     for whole in ("correct horse battery", "Bearer abc", "a b", TOKEN, f"two words {TOKEN}", f"Bearer {TOKEN} x"):
         assert secret_strings({"password": whole}, minimum=1) == [whole]

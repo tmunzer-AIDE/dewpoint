@@ -336,12 +336,15 @@ class DbConnections:
 
 def _basic_parts(token: str) -> list[str]:
     """What a `Basic` token carries, as typed: `user:password`, and the password when it's long enough to be a secret
-    by itself. Nothing of a token that isn't base64 of text."""
+    by itself, else the user (an API key sent as the user, with no password). Nothing of a token that isn't base64 of
+    text."""
     try:
         pair = base64.b64decode(token, validate=True).decode("utf-8")
     except (ValueError, UnicodeDecodeError):
         return []
-    return [part for part in (pair, pair.partition(":")[2]) if len(part) >= MIN_SECRET]
+    user, _, password = pair.partition(":")
+    parts = (pair, password) if len(password) >= MIN_SECRET else (pair, user)  # no real password: the user is the key
+    return [part for part in parts if len(part) >= MIN_SECRET]
 
 
 def secret_strings(secret: Mapping[str, Any], minimum: int = MIN_SECRET) -> list[str]:
