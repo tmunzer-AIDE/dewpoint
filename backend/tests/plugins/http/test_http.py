@@ -176,6 +176,13 @@ def test_a_path_under_the_base_url_is_taken(path: str) -> None:
         "/a%2f..%2fb",
         "/a%5c..%5cb",
         "/a\\..\\b",
+        "/a/..;/b",  # a path parameter on a dot segment, which some servers drop before resolving it
+        "/..;a=b/x",
+        "/.;/x",
+        "/a/;x/b",
+        "/a/..%3b/b",
+        "/a/..%3B",
+        "/a/%252e%252e/b",  # decoded twice, it's ..
         "/a?x=1",
         "/a#frag",
         "/a b",
@@ -340,6 +347,12 @@ async def test_a_steps_header_cant_be_the_connections_authentication_header(name
         ("text/plain", b'{"a": 1}', "text/plain", '{"a": 1}'),  # JSON only when the answer says so
         ("text/html; charset=ISO-8859-1", b"caf\xe9", "text/html", "café"),
         ("text/plain; charset=nope", b"caf\xc3\xa9", "text/plain", "café"),
+        # Only the web's ordinary charsets are decoded as named: any other codec Python knows is read as UTF-8.
+        ("text/plain; charset=punycode", b"abc-", "text/plain", "abc-"),
+        ("text/plain; charset=unicode_escape", b"\\u00e9", "text/plain", "\\u00e9"),
+        ("text/plain; charset=utf-7", b"+AOk-", "text/plain", "+AOk-"),
+        ("text/plain; charset=idna", b"xn--caf-dma", "text/plain", "xn--caf-dma"),
+        ("text/plain; charset=latin1", b"caf\xe9", "text/plain", "café"),
         ("text/plain", b"caf\xe9\x00!", "text/plain", "caf\ufffd\ufffd!"),  # decoded leniently, no NUL kept
         ("application/octet-stream", b"\xff\xfe", "application/octet-stream", "\ufffd\ufffd"),
         (None, b"plain", None, "plain"),

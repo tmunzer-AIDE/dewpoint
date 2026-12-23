@@ -20,6 +20,7 @@ else its text, null when empty. A 2xx whose body is over 1 MiB fails the step. A
 status, and never quotes the answer's body, which could hold anything. A read retries a 408, 425, 5xx or a lost
 answer; a write then ends `outcome_unknown`. A read follows at most 3 redirects to the same origin; a write none."""
 
+import codecs
 import json
 import math
 import re
@@ -56,9 +57,12 @@ QUERY_MAX, HEADERS_MAX, LIST_MAX = 100, 50, 100
 HOST = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?){0,126}"
 PORT = r"(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})"
 SEGMENT = r"[A-Za-z0-9._~!$&'()*+,;=:@-]+"
+# A segment that is `.` or `..` once its path parameters (`;…`) are dropped, or that is only parameters: a server
+# that drops them would resolve it above the base URL.
+DOTTED = r"/(\.{1,2}(;[^/]*)?|;[^/]*)(/|$)"
 # The base URL as the API checks it, the manifest's JSON Schema: no user, query or fragment, no percent-encoding and
-# no `.` or `..` segment in its path. A schema pattern's `$` takes a final newline: `not` refuses any.
-BASE_URL = rf"^(?!.*/\.{{1,2}}(/|$))https?://{HOST}(:{PORT})?(/{SEGMENT})*/?$"
+# no such segment in its path. A schema pattern's `$` takes a final newline: `not` refuses any.
+BASE_URL = rf"^(?!.*{DOTTED})https?://{HOST}(:{PORT})?(/{SEGMENT})*/?$"
 NO_NEWLINE: dict[str, Any] = {"not": {"type": "string", "pattern": "\n"}}
 NAME = r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}"  # an RFC 9110 header name
 
@@ -73,11 +77,17 @@ HEADER_NAME = rf"^(?!(?:{'|'.join(_any_case(n) for n in sorted(REFUSED_HEADERS))
 HEADER_NAME_RE = re.compile(HEADER_NAME)
 HEADER_VALUE = r"^[^\x00-\x08\x0a-\x1f\x7f]*$"  # one line, no control character but a tab
 HEADER_VALUE_RE = re.compile(HEADER_VALUE)
-PATH_REFUSED = re.compile(r"[?#\\\x00-\x20\x7f]|%2[eE]|%5[cC]|%2[fF]")
+# An encoded `.`, `/`, `\`, `;` or `%` is refused: the last would be decoded a second time by some servers.
+PATH_REFUSED = re.compile(r"[?#\\\x00-\x20\x7f]|%2[eEfF5]|%5[cC]|%3[bB]")
 # The same rule for a path written in the graph, which the API checks from the schema alone.
-PATH_PATTERN = r"^(?!.*(%2[eEfF]|%5[cC]))(?!.*/\.{1,2}(/|$))(/[^?#\\\x00-\x20\x7f/]+)*/?$"
+PATH_PATTERN = rf"^(?!.*(%2[eEfF5]|%5[cC]|%3[bB]))(?!.*{DOTTED})(/[^?#\\\x00-\x20\x7f/]+)*/?$"
 JSON_TYPES = re.compile(r"application/(?:[a-z0-9!#$&^_.+-]+\+)?json")
 CHARSET = re.compile(r"""charset\s*=\s*"?([A-Za-z0-9._:-]{1,40})""", re.IGNORECASE)
+# The charsets an answer's text is decoded with, by Python's own name for each. Any other name is read as UTF-8:
+# Python also knows codecs that aren't text encodings, and some take far longer than the bytes they read.
+CHARSETS = frozenset(
+    {"utf-8", "ascii", "iso8859-1", "iso8859-15", "cp1252", "utf-16", "shift_jis", "euc_jp", "gb18030", "big5"}
+)
 
 
 class HttpConfig(BaseModel):
@@ -157,8 +167,10 @@ class _Request(BaseModel):
         if not value.startswith("/") or PATH_REFUSED.search(value):
             raise ValueError("a path starts with / and has no query, fragment, backslash, space or encoded / or .")
         *parts, last = unquote(value).split("/")[1:]
-        if last in (".", "..") or any(part in ("", ".", "..") for part in parts):
+        if any(part == "" for part in parts) or any(p.split(";", 1)[0] in (".", "..") for p in (*parts, last)):
             raise ValueError("a path has no empty, . or .. segment")
+        if any(p.startswith(";") for p in (*parts, last)):
+            raise ValueError("a path has no segment that is only parameters")
         return value
 
     @field_validator("query", check_fields=False)
@@ -260,12 +272,16 @@ def _body(answer: HttpResponse, media: str | None) -> JsonValue:
             pass
         else:
             return parsed
-    found = CHARSET.search(answer.header("content-type") or "")
+    return raw.decode(_charset(answer.header("content-type") or ""), errors="replace").replace("\x00", "\ufffd")
+
+
+def _charset(content_type: str) -> str:
+    found = CHARSET.search(content_type)
     try:
-        text = raw.decode(found.group(1) if found else "utf-8", errors="replace")
-    except (LookupError, ValueError):
-        text = raw.decode("utf-8", errors="replace")
-    return text.replace("\x00", "\ufffd")
+        name = codecs.lookup(found.group(1)).name if found else "utf-8"
+    except LookupError:
+        return "utf-8"
+    return name if name in CHARSETS else "utf-8"
 
 
 def _not_json(name: str) -> Any:
