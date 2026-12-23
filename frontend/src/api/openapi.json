@@ -7924,7 +7924,7 @@
     },
     "/api/v1/node-types": {
       "get": {
-        "description": "The editor's palette: the registered node types. A raw Response\nskips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's\nreview of #60), off the event loop as the compression is: the catalog runs to megabytes.",
+        "description": "The editor's palette: the registered node types. A raw Response skips FastAPI's response model, so each row is\nchecked against NodeTypeOut here, as /trigger-types does, off the event loop as the compression is: the catalog\nruns to megabytes.",
         "operationId": "node_types_api_v1_node_types_get",
         "responses": {
           "200": {

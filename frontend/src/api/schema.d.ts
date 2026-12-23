@@ -398,9 +398,9 @@ export interface paths {
         };
         /**
          * Node Types
-         * @description The editor's palette: the registered node types. A raw Response
-         *     skips FastAPI's response model, so each row is checked against NodeTypeOut here, as /trigger-types does (the owner's
-         *     review of #60), off the event loop as the compression is: the catalog runs to megabytes.
+         * @description The editor's palette: the registered node types. A raw Response skips FastAPI's response model, so each row is
+         *     checked against NodeTypeOut here, as /trigger-types does, off the event loop as the compression is: the catalog
+         *     runs to megabytes.
          */
         get: operations["node_types_api_v1_node_types_get"];
         put?: never;
