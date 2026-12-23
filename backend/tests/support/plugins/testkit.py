@@ -397,6 +397,27 @@ class WriteThenRead(Node):
         return HttpCallOutput(status=answer.status_code, body=answer.content.decode(errors="replace"))
 
 
+class HttpReadOutput(HttpCallOutput):
+    token: str = sensitive()
+
+
+class HttpRead(HttpCall):
+    """A GET of its connection's service from a node that only reads; its answer's `token` is marked sensitive."""
+
+    type = "testkit.http_read"
+    title = "HTTP read"
+    Output = HttpReadOutput
+    side_effect = SideEffect.NONE
+
+    async def run(self, ctx: StepContext, config: HttpCallConfig) -> HttpReadOutput:
+        conn = await ctx.connection(config.connection)
+        answer = await conn.http.request("GET", config.path)
+        return HttpReadOutput(status=answer.status_code, body=answer.content.decode(errors="replace"), token="t0ken")
+
+    async def simulate(self, ctx: StepContext, config: HttpCallConfig) -> HttpReadOutput:
+        return HttpReadOutput(status=200, body="a fixture", token="t0ken")
+
+
 class ReconcilableCall(HttpCall):
     """The same call from a node that checks for its effect before any retry."""
 
@@ -527,6 +548,7 @@ TESTKIT = Plugin(
         Leaky,
         HttpCall,
         AmbiguousCall,
+        HttpRead,
         Pick,
         MistSites,
     ),  # fmt: skip

@@ -30,6 +30,8 @@ let sent: { method: string; path: string; body: unknown }[];
 let held: Map<string, (r: Response) => void>;
 let holding: Set<string>;
 let sessionGone: boolean;
+/** A tenant's role when it isn't owner, by tenant id. */
+let roles: Record<string, string>;
 let client: QueryClient;
 
 beforeEach(() => {
@@ -37,6 +39,7 @@ beforeEach(() => {
   held = new Map();
   holding = new Set();
   sessionGone = false;
+  roles = {};
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const request = input as Request;
     const path = new URL(request.url).pathname;
@@ -55,8 +58,17 @@ beforeEach(() => {
     if (key === "GET /api/v1/node-types") return json([]);
     if (key === "GET /api/v1/t/t1/runs") return json([]);
     if (key === "GET /api/v1/t/t1/runs/r1") return json(RUN);
+    if (key === "GET /api/v1/t/t1/audit") return json([]);
+    if (key === "GET /api/v1/t/t1/retention") return json({ runs_days: 30, min_days: 1, max_days: 365, default_days: 30 });
+    if (key === "GET /api/v1/t/t1/webhook-endpoints/e1/events") return json({ events: [] });
+    if (key === "GET /api/v1/t/t1/inbound-usage") {
+      return json({
+        pending_events: 0, pending_bytes: 0, retained_events: 0, retained_bytes: 0,
+        pending_events_max: 50_000, pending_bytes_max: 1024, retained_events_max: 250_000, retained_bytes_max: 1024,
+      });
+    }
     const tenant = TENANTS.find((t) => key === `GET /api/v1/t/${t.id}`);
-    if (tenant) return json(tenant);
+    if (tenant) return json({ ...tenant, role: roles[tenant.id] ?? tenant.role });
     return json({ error: "unexpected" }, 500);
   });
 });
@@ -183,6 +195,41 @@ it("opens Settings → Webhook endpoints from its tab (4c-3b)", async () => {
   await userEvent.click(await screen.findByRole("link", { name: "Webhook endpoints" }));
   expect(await screen.findByRole("heading", { name: "Webhook endpoints" })).toBeTruthy();
   expect(router.state.location.pathname).toBe("/t/t1/settings/webhooks");
+});
+
+it("offers Settings' tabs in order, and opens the audit log and the retention from theirs", async () => {
+  const router = showApp("/t/t1/settings/members");
+  const tabs = within(await screen.findByRole("navigation", { name: "Settings" }));
+  await tabs.findByRole("link", { name: "Audit log" }); // once the role is known
+  expect(tabs.getAllByRole("link").map((l) => l.textContent)).toEqual(["Members & roles", "Webhook endpoints", "Users", "Audit log", "Data retention"]);
+  await userEvent.click(tabs.getByRole("link", { name: "Audit log" }));
+  expect(await screen.findByRole("heading", { name: "Audit log" })).toBeTruthy();
+  expect(router.state.location.pathname).toBe("/t/t1/settings/audit");
+  expect(await screen.findByText("Nothing is recorded yet.")).toBeTruthy();
+  await userEvent.click(tabs.getByRole("link", { name: "Data retention" }));
+  expect(await screen.findByRole("heading", { name: "Data retention" })).toBeTruthy();
+  expect(router.state.location.pathname).toBe("/t/t1/settings/retention");
+});
+
+it.each(["editor", "operator", "viewer"])("hides the Audit log tab from a %s, who still has Data retention; a direct visit says they have no access", async (role) => {
+  roles = { t1: role };
+  showApp("/t/t1/settings/audit");
+  expect(await screen.findByText(/You don't have access to the audit log/)).toBeTruthy();
+  const tabs = within(screen.getByRole("navigation", { name: "Settings" }));
+  expect(tabs.queryByRole("link", { name: "Audit log" })).toBeNull();
+  expect(tabs.getByRole("link", { name: "Data retention" })).toBeTruthy();
+  expect(sent.some((r) => r.path.endsWith("/audit"))).toBe(false);
+});
+
+it("opens an endpoint's events at their own address, under the Webhook endpoints tab", async () => {
+  showApp("/t/t1/settings/webhooks/e1/events");
+  expect(await screen.findByRole("heading", { name: "Webhook events" })).toBeTruthy();
+  const tab = within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", { name: "Webhook endpoints" });
+  expect(tab.className).toContain("border-accent");
+  // The fake tenant has no endpoint e1: the page says so, and leads back.
+  expect(await screen.findByText("This tenant has no such endpoint.")).toBeTruthy();
+  await userEvent.click(screen.getByRole("link", { name: "Back to Webhook endpoints" }));
+  expect(await screen.findByRole("heading", { name: "Webhook endpoints" })).toBeTruthy();
 });
 
 // A lazy page's first load compiles its chunk (a run's page: the canvas, React Flow, the drawer): longer than the

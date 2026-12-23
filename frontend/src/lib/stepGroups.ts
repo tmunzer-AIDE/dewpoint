@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The groups a plugin puts its steps in (4f-2, the Mist step design §4.1, §5.1): `x-group` at a config's root, a
 // display annotation outside the contract hash. The add-step picker shows a plugin's groups instead of its steps (Mist's
-// 85 resources, not its 294 steps); the drawer names a step's group under its title.
+// resources, not each of its steps); the drawer names a step's group under its title.
 import type { NodeType } from "./workflows";
 
 export type GroupKey = { plugin: string; title: string };

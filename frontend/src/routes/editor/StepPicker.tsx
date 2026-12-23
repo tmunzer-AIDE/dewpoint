@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Choosing a step's type (`A`, and every "+"): a native modal dialog around cmdk, as the palette (D23). Mid-edge, only types that
 // continue the flow (4b ruling 10). A plugin's steps in groups show as their groups (4f-2, the Mist step design §5.1:
-// Mist as its 85 resources, not its 294 steps); a group chosen lists its steps, and Back (or Backspace in the empty
+// Mist as its resources, not each of its steps); a group chosen lists its steps, and Back (or Backspace in the empty
 // search) returns. What's shown is filtered here, not by cmdk: a group, and a grouped step, match by their own rules.
 import { useQuery } from "@tanstack/react-query";
 import { Command, defaultFilter } from "cmdk";

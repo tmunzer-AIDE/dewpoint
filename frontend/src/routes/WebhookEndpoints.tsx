@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Settings → Webhook endpoints (D11; 4c-3b; the Endpoints, EndpointNew, EndpointOther, ReadOnly and NarrowForms
 // boards): where other systems send events, each with its sender, how it proves itself, the workflows it starts, its
-// waiting events and its path. Every member reads; editors and above make, change, turn off and rotate (trigger.manage),
-// and the API decides every write. An endpoint is turned off, never deleted. A secret is shown once, when it's made or
+// waiting events and its path, and a link to the events it received. Every member reads; editors and above make,
+// change, turn off and rotate (trigger.manage), and the API decides every write. An endpoint is turned off, never deleted. A secret is shown once, when it's made or
 // rotated, and never kept by the page.
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useRef, useState } from "react";
-import { Button } from "../components/Button";
+import { Button, LINK_BUTTON } from "../components/Button";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { LoadError } from "../components/LoadError";
 import { Switch } from "../components/Switch";
@@ -147,6 +147,12 @@ export function WebhookEndpointsPage({ tenantId }: { tenantId: string }) {
   const detailsButton = (e: Endpoint) => (
     <Button size="sm" aria-label={`${e.name}, details`} aria-expanded={open === e.id} data-back={`endpoint:${e.id}`} onClick={() => setOpen(open === e.id ? null : e.id)}>Details</Button>
   );
+  /** To the endpoint's events: what it received and what became of each. */
+  const eventsLink = (e: Endpoint) => (
+    <Link to="/t/$tenantId/settings/webhooks/$endpointId/events" params={{ tenantId, endpointId: e.id }} aria-label={`${e.name}, events`} className={LINK_BUTTON}>
+      Events
+    </Link>
+  );
   const editingOne = list.find((e) => e.id === editing);
   return (
     <div className="flex flex-col gap-3">
@@ -242,7 +248,7 @@ export function WebhookEndpointsPage({ tenantId }: { tenantId: string }) {
                     <Td className="font-mono text-small">{e.pending_events}</Td>
                     <Td>{onSwitch(e)}</Td>
                     <Td className="font-mono text-small">{short(e.path)}</Td>
-                    <Td className="text-right">{detailsButton(e)}</Td>
+                    <Td className="text-right whitespace-nowrap"><span className="inline-flex gap-2">{eventsLink(e)}{detailsButton(e)}</span></Td>
                   </tr>
                   {open === e.id && (
                     <tr>
@@ -269,6 +275,7 @@ export function WebhookEndpointsPage({ tenantId }: { tenantId: string }) {
                 </dl>
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" onClick={() => void copy(e.path)}>Copy the path</Button>
+                  {eventsLink(e)}
                   {detailsButton(e)}
                 </div>
                 {open === e.id && details(e)}

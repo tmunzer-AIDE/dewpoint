@@ -14,6 +14,17 @@ export const STATUS: Record<Phase, string> = {
   refused: "Not simulated",
 };
 
+/** Whether the editor's draft run is a live one: one step that only reads, run for real, never a simulation. Said by
+ * the server's request once it answered, before that by the request the editor froze. */
+export function isLive({ local, state }: Pick<SimulationSession, "local" | "state">): boolean {
+  if (state) return state.request.mode === "live";
+  if (local.kind === "idle") return false;
+  return (local.kind === "admitted" ? local.request.mode : local.frozen.body.mode) === "live";
+}
+
+/** A status in words: a live step the server refused is "Not run", never "Not simulated". */
+export const statusWord = (phase: Phase, live: boolean) => (live && phase === "refused" ? "Not run" : STATUS[phase]);
+
 /** The time of day an instant was, to the second, as the person's clock says it. */
 export const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB");
 
@@ -42,16 +53,17 @@ export function endedWhat(phase: Phase, steps: Pick<StepSummary, "key" | "status
   return STATUS[phase].toLowerCase();
 }
 
-const LOST =
-  "It isn't known whether the simulation started: its answer was lost. Checking sends the same request again: while the " +
+const lost = (what: string) =>
+  `It isn't known whether the ${what} started: its answer was lost. Checking sends the same request again: while the ` +
   "first request is still kept, it can't start a second time.";
 
 /** Where a simulation is, in a sentence (§7.2; the Lifecycle and Running boards); null once its status says it all. */
 export function lineOf(session: SimulationSession): string | null {
   const { local, state, phase } = session;
-  if (local.kind === "submitting") return "Sending the simulation…";
-  if (local.kind === "unknown") return LOST;
-  if (local.kind === "admitted" && state === null) return "Reading the simulation…";
+  const what = isLive(session) ? "live step run" : "simulation";
+  if (local.kind === "submitting") return `Sending the ${what}…`;
+  if (local.kind === "unknown") return lost(what);
+  if (local.kind === "admitted" && state === null) return `Reading the ${what}…`;
   if (phase === "queued") return "Waiting for a free run slot.";
   if (phase === "starting") return "Its run is being started.";
   if (phase === "running") {
@@ -59,7 +71,7 @@ export function lineOf(session: SimulationSession): string | null {
     return session.steps ? `${ended} of ${of} steps ended.` : "Running.";
   }
   if (phase === "cancel_requested") return "Cancel requested. It's shown as cancelled once the server confirms it.";
-  if (phase === "dead") return "The simulation couldn't be started. Nothing ran.";
-  if (phase === "refused") return state?.request.reason ?? "The simulation was refused.";
+  if (phase === "dead") return `The ${what} couldn't be started. Nothing ran.`;
+  if (phase === "refused") return state?.request.reason ?? `The ${what} was refused.`;
   return null;
 }

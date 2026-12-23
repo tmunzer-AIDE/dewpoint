@@ -23,3 +23,16 @@ def test_a_path_segments_raw_and_decoded_forms_are_secrets() -> None:
 def test_short_parts_alone_arent_secrets() -> None:
     found = secret_strings({"url": "https://hooks.example.com/in/abc?k=xyz"})
     assert found == ["https://hooks.example.com/in/abc?k=xyz"]
+
+
+def test_a_header_values_token_is_a_secret_without_its_scheme() -> None:
+    """A connection's header value written with its scheme (`Bearer <token>`): an answer may repeat the token alone."""
+    assert secret_strings({"auth_value": f"Bearer {TOKEN}"}) == [f"Bearer {TOKEN}", TOKEN]
+    assert secret_strings({"auth_value": "Basic dXNlcjpwYXNzd29yZA=="}) == [
+        "Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA==",
+    ]  # fmt: skip
+
+
+def test_only_a_scheme_and_one_long_token_is_split() -> None:
+    for whole in ("correct horse battery", "Bearer short", "a b", TOKEN, f"two words {TOKEN}", f"Bearer {TOKEN} x"):
+        assert secret_strings({"password": whole}, minimum=1) == [whole]

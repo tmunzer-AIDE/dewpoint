@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The operation-policy map (plugins-3 D28, D24, D14): one generated file with an entry for every operation of the
 vendored OAS. Only reviewed operations are allowed (D28 a), each to its curated node and the any-endpoint node of its
-method; the owner's held operations, every unreviewed one and every deprecated one reach nothing; the always-refused
-routes are denied whatever a review says."""
+method (a device utility and an action to their own nodes only: test_utility_reviews, test_actions); the owner's held
+operations, every unreviewed one and every deprecated one reach nothing; the always-refused routes are denied whatever
+a review says."""
 
 import json
 import re
@@ -31,9 +32,11 @@ def test_every_operation_has_one_entry_with_its_method_and_path() -> None:
 
 def test_only_the_reviewed_operations_are_allowed() -> None:
     entries = policy.load().entries
-    allowed = {op for op, e in entries.items() if e.state == "allowed" and e.utility is None}
+    allowed = {op for op, e in entries.items() if e.state == "allowed" and e.generic}
     assert allowed == set(CURATED)
     assert {op for op, e in entries.items() if e.utility is not None} == {u.operation for u in reviews.UTILITIES}
+    own = {op for op, e in entries.items() if e.state == "allowed" and e.utility is None and not e.generic}
+    assert own == {a.operation for a in reviews.ACTIONS}
     for op_id in allowed:
         e = entries[op_id]
         generic = "mist.api.read" if e.method == "GET" else "mist.api.write"
@@ -49,9 +52,9 @@ def test_only_the_reviewed_operations_are_allowed() -> None:
     [("GET", "none"), ("PUT", "idempotent"), ("DELETE", "idempotent"), ("POST", "ambiguous")],
 )
 def test_side_effects_follow_the_method_with_their_evidence(method: str, kind: str) -> None:
-    """A curated operation's (a utility's is reviewed on its own: test_utility_reviews)."""
-    found = [e for e in policy.load().entries.values()
-             if e.state == "allowed" and e.method == method and e.utility is None]  # fmt: skip
+    """A curated operation's (a utility's and an action's are reviewed on their own: test_utility_reviews,
+    test_actions)."""
+    found = [e for e in policy.load().entries.values() if e.state == "allowed" and e.method == method and e.generic]
     assert found and {e.side_effect for e in found} == {kind}
     assert {e.evidence for e in found} == {reviews.EVIDENCE[kind]}
 

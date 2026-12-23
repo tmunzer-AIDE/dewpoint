@@ -44,7 +44,7 @@ GONE = {admission.UPLOAD_EXPIRED}
 INPUT_NOT_RETAINED = "input_not_retained"
 REQUEST_NOT_RETAINED = "request_not_retained"  # an exact retry's request, past its retention cutoff
 DRAFT_RUN = "draft_run"
-DRAFT_RUN_MESSAGE = "This run simulated a draft: simulate the draft again."
+DRAFT_RUN_MESSAGE = "This run was of a draft: run the draft again from the editor."
 
 
 class CsvIn(BaseModel):
@@ -329,7 +329,7 @@ async def rerun(
 
 
 async def _of_a_draft(db: AsyncSession, old: RunRequest | None, run: Run | None) -> bool:
-    """Whether the request, or the run (a sub-run's tree's root), simulated a draft."""
+    """Whether the request, or the run (a sub-run's tree's root), ran a draft."""
     if old is not None:
         return old.draft_snapshot_id is not None
     if run is None:

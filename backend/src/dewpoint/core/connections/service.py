@@ -31,7 +31,7 @@ class UnknownTypeError(ValueError): ...
 
 
 class SecretRequiredError(ValueError):
-    """The edit moves the connection to another host: its secret must be written again (the 3a-2 review's finding 1)."""
+    """The edit moves the connection to another host: its secret must be written again."""
 
 
 async def declared(s: AsyncSession, key: str) -> DeclaredType:
@@ -83,6 +83,19 @@ async def create_connection(
     return conn
 
 
+async def _stores_a_secret(s: AsyncSession, keyring: Keyring, conn: Connection) -> bool:
+    """Whether the stored secret holds any value: false only when it reads as an object whose every field is empty
+    (a type whose secret is optional, written without one). One that can't be read counts as a secret."""
+    try:
+        raw = await keyring.decrypt(
+            s, tenant_id=conn.tenant_id, purpose=PURPOSE, context=str(conn.id), blob=conn.secret_ct or b""
+        )
+        stored = json.loads(raw)
+    except (InvalidTag, ValueError):
+        return True
+    return not isinstance(stored, dict) or any(value not in ("", None) for value in stored.values())
+
+
 async def update_connection(
     s: AsyncSession,
     keyring: Keyring,
@@ -103,6 +116,7 @@ async def update_connection(
         and field is not None
         and kind.secret_schema.get("properties")
         and new_config.get(field) != (conn.config or {}).get(field)
+        and await _stores_a_secret(s, keyring, conn)  # one that stores none has nothing to follow
     ):
         raise SecretRequiredError()  # the stored secret never follows a host the person who wrote it didn't choose
     changed: list[str] = []

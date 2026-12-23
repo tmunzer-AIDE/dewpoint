@@ -4,14 +4,18 @@
 // can't run alone says why, in the server's words, and offers the workflow's simulation instead. A draft with problems
 // is read once they're fixed, as admission reads it. "◌ Simulate step" saves first; when the save moved the draft, the
 // contract is read again and shown before anything is sent: a new revision is never paired with an older contract.
+// Under it, only for an action whose node type declares no side effect (it reads), "Run step against Mist…" runs the
+// step for real with the same values, once a dialog has said what will happen; any other step shows nothing there.
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button } from "../../../components/Button";
 import { ApiError } from "../../../lib/client";
+import { connectionTypesQuery, connectionsQuery } from "../../../lib/connections";
 import { sameId } from "../../../lib/graph";
 import { freeze, seedContractQuery, type Frozen, type StepSummary } from "../../../lib/simulations";
 import type { GraphDoc, GraphNode, NodeType } from "../../../lib/workflows";
 import { LatestResult } from "./LatestResult";
+import { LiveStepDialog, targetOf, type LiveValue } from "./LiveStepDialog";
 import { Refusal } from "./Refusal";
 import { SeedField } from "./SeedField";
 import { collect, initialOf, titleOf, type SeedInput } from "./seeds";
@@ -36,8 +40,8 @@ export interface TestTabProps {
   iteration?: { key: string; n: number } | null; // the iteration the Simulation panel's "Open" asked for
 }
 
-const missingWords = (n: number) => `Not simulated: ${n} ${n === 1 ? "value is" : "values are"} missing.`;
-const unreadWords = (n: number) => `Not simulated: ${n} ${n === 1 ? "value isn't" : "values aren't"} valid JSON.`;
+const missingWords = (not: string, n: number) => `${not}: ${n} ${n === 1 ? "value is" : "values are"} missing.`;
+const unreadWords = (not: string, n: number) => `${not}: ${n} ${n === 1 ? "value isn't" : "values aren't"} valid JSON.`;
 
 export function TestTab(props: TestTabProps) {
   const { tenantId, workflowId, node, doc, types, revision, session, blocked, onSave, onStart, onSimulateWorkflow, onGoTo, onShowProblems, attemptsOf } = props;
@@ -47,6 +51,14 @@ export function TestTab(props: TestTabProps) {
   const [inputs, setInputs] = useState<Record<string, SeedInput>>({});
   const [checked, setChecked] = useState<{ missing: string[]; problems: Record<string, string> } | null>(null);
   const [moved, setMoved] = useState<{ to: number; before: Set<string> } | null>(null); // a save moved the draft
+  const [tried, setTried] = useState<"simulate" | "live">("simulate"); // which button the values were last checked for
+  // A live run asked for, held until its dialog is confirmed: nothing is sent before.
+  const [asking, setAsking] = useState<{ revision: number; values: Record<string, unknown>; absent: string[] } | null>(null);
+  // Only an action whose node type declares no side effect runs for real from here: it reads.
+  const type = types.get(node.type);
+  const reads = type !== undefined && type.kind === "action" && type.side_effect === "none";
+  const connections = useQuery({ ...connectionsQuery(tenantId), enabled: reads });
+  const kinds = useQuery({ ...connectionTypesQuery(), enabled: reads });
   if (contract.isPending) return <p className="text-small text-muted">Reading the values it reads…</p>;
   if (contract.isError) {
     const e = contract.error;
@@ -82,6 +94,8 @@ export function TestTab(props: TestTabProps) {
   const tested = session.state?.request.target_step_id ?? sending;
   const mine = typeof tested === "string" && sameId(tested, node.id);
   const refused = local.kind === "refused" && local.frozen.body.target && sameId(local.frozen.body.target.step_id, node.id) ? local.error : null;
+  const refusedLive = local.kind === "refused" && local.frozen.body.mode === "live";
+  const not = (live: boolean) => (live ? "Not run" : "Not simulated");
   const seedProblems = refused && Array.isArray((refused.body as { problems?: unknown } | null)?.problems)
     ? ((refused.body as { problems: { pointer: string; message: string }[] }).problems)
     : null;  // prettier-ignore
@@ -92,19 +106,43 @@ export function TestTab(props: TestTabProps) {
   const missing = checked ? checked.missing.filter((p) => p in checked.problems).length : 0;
   const unread = checked ? Object.keys(checked.problems).length - missing : 0;
 
-  async function simulate() {
+  /** The edits saved and the values read, for either button: null when something stops it, which is then shown. */
+  async function ready(how: "simulate" | "live") {
     setChecked(null);
+    setTried(how);
     const saved = await onSave();
-    if (saved === null) return;
+    if (saved === null) return null;
     if (saved !== c.draft_revision) {
       setMoved({ to: saved, before: pointers });
-      return;
+      return null;
     }
     const out = collect(c, inputs, node.key);
-    if ("problems" in out) return setChecked(out);
+    if ("problems" in out) {
+      setChecked(out);
+      return null;
+    }
     setMoved(null);
-    onStart(freeze(saved, { target: { step_id: node.id, values: out.values, absent: out.absent } }));
+    return { revision: saved, values: out.values, absent: out.absent };
   }
+
+  async function simulate() {
+    const got = await ready("simulate");
+    if (got) onStart(freeze(got.revision, { target: { step_id: node.id, values: got.values, absent: got.absent } }));
+  }
+
+  /** The live run is only asked here: the dialog says what will happen, and its confirm sends it. */
+  async function askLive() {
+    const got = await ready("live");
+    if (got) setAsking(got);
+  }
+
+  const target = type && reads ? targetOf(type, kinds.data) : null;
+  const liveValues: LiveValue[] = asking
+    ? c.entries.filter((e) => e.pointer in asking.values || asking.absent.includes(e.pointer)).map((e) => ({
+        title: titleOf(e.pointer, doc, types, node.id), pointer: e.pointer, sensitive: e.sensitive,
+        value: e.sensitive ? undefined : asking.values[e.pointer], absent: asking.absent.includes(e.pointer),
+      }))
+    : [];  // prettier-ignore
 
   return (
     <>
@@ -114,20 +152,20 @@ export function TestTab(props: TestTabProps) {
       </p>
       {moved && moved.to === c.draft_revision && (
         <p role="status" className="text-small">
-          {`Saving moved the draft to revision ${moved.to}${added > 0 ? `, and ${node.key} now reads ${added === 1 ? "one more value" : `${added} more values`}` : ""}. Check the values, then simulate.`}
+          {`Saving moved the draft to revision ${moved.to}${added > 0 ? `, and ${node.key} now reads ${added === 1 ? "one more value" : `${added} more values`}` : ""}. Check the values, then ${tried === "live" ? "run it" : "simulate"}.`}
         </p>
       )}
       {refused && !seedProblems && (
-        <Refusal error={refused} doc={doc} onGoTo={onGoTo} onShowProblems={onShowProblems} onTryAgain={() => void session.checkAgain()} />
+        <Refusal error={refused} doc={doc} heading={not(refusedLive)} onGoTo={onGoTo} onShowProblems={onShowProblems} onTryAgain={() => void session.checkAgain()} />
       )}
       {seedProblems && seedProblems.some((p) => !pointers.has(p.pointer)) && (
         <div className="flex flex-col gap-1 text-small">
-          <p className="font-semibold">Not simulated</p>
+          <p className="font-semibold">{not(refusedLive)}</p>
           {seedProblems.filter((p) => !pointers.has(p.pointer)).map((p) => <p key={p.pointer}>{`${p.pointer}: ${p.message}`}</p>)}
         </div>
       )}
       {(missing > 0 || unread > 0) && (
-        <p role="alert" className="text-small text-danger">{missing > 0 ? missingWords(missing) : unreadWords(unread)}</p>
+        <p role="alert" className="text-small text-danger">{missing > 0 ? missingWords(not(tried === "live"), missing) : unreadWords(not(tried === "live"), unread)}</p>
       )}
       <section aria-labelledby="test-values" className="flex flex-col gap-4">
         <div className="flex items-baseline justify-between gap-3">
@@ -149,7 +187,27 @@ export function TestTab(props: TestTabProps) {
       <div className="flex flex-col items-start gap-1.5">
         <Button variant="simulate" size="md" disabled={blocked} onClick={() => void simulate()}>◌ Simulate step</Button>
         <p className="text-small text-muted">{`Each value is checked against what ${node.key} reads.`}</p>
+        {type && reads && (
+          <>
+            <Button variant="live-outline" size="md" disabled={blocked} onClick={() => void askLive()}>
+              {target ? `Run step against ${target}…` : "Run step live…"}
+            </Button>
+            <p className="text-small text-muted">{`Runs ${node.key} for real with the same values. It only reads.`}</p>
+          </>
+        )}
       </div>
+      {type && reads && (
+        <LiveStepDialog
+          open={asking !== null} node={node} type={type} target={target} connections={connections.data} kinds={kinds.data} values={liveValues}
+          onCancel={() => setAsking(null)}
+          onConfirm={() => {
+            if (asking === null) return;
+            const { revision, values, absent } = asking;
+            setAsking(null);
+            onStart(freeze(revision, { target: { step_id: node.id, values, absent }, mode: "live" }));
+          }}
+        />
+      )}
       {mine && <StepResult session={session} stepKey={node.key} attemptsOf={attemptsOf} />}
       {latest}
     </>

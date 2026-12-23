@@ -436,7 +436,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Audit */
+        /**
+         * List Audit
+         * @description `action` keeps the entries of exactly that action. An actor who was removed from the tenant is still named:
+         *     the account exists. One whose account is gone has a null `actor_email`.
+         */
         get: operations["list_audit_api_v1_t__tenant_id__audit_get"];
         put?: never;
         post?: never;
@@ -618,7 +622,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Retention */
+        /**
+         * Get Retention
+         * @description The tenant's retention in days, with the bounds a new value must stay within and the default.
+         */
         get: operations["get_retention_api_v1_t__tenant_id__retention_get"];
         /** Set Retention */
         put: operations["set_retention_api_v1_t__tenant_id__retention_put"];
@@ -1184,7 +1191,11 @@ export interface paths {
          */
         get: operations["mine_api_v1_t__tenant_id__workflows__workflow_id__draft_simulations_get"];
         put?: never;
-        /** Simulate */
+        /**
+         * Simulate
+         * @description A run of the draft at the revision `If-Match` names: a simulation of it, or of one step; or, with `mode`
+         *     `live`, one step that only reads, run for real (`connection.use` too).
+         */
         post: operations["simulate_api_v1_t__tenant_id__workflows__workflow_id__draft_simulations_post"];
         delete?: never;
         options?: never;
@@ -1630,6 +1641,31 @@ export interface components {
             role: "owner" | "admin" | "editor" | "operator" | "viewer";
         };
         /**
+         * AuditEntryOut
+         * @description One entry of the tenant's audit log. `actor_email` is null when nobody acted (the system) or when the actor's
+         *     account no longer exists.
+         */
+        AuditEntryOut: {
+            /** Action */
+            action: string;
+            /** Actor Email */
+            actor_email: string | null;
+            /** Actor Id */
+            actor_id: string | null;
+            /** At */
+            at: string;
+            /** Details */
+            details: {
+                [key: string]: unknown;
+            };
+            /** Seq */
+            seq: number;
+            /** Target Id */
+            target_id: string;
+            /** Target Type */
+            target_type: string;
+        };
+        /**
          * Binding
          * @description One id of the exporting tenant's (a connection, a workflow), as a placeholder an import binds or leaves.
          */
@@ -1710,6 +1746,11 @@ export interface components {
              */
             cancel: "cancelled" | "requested";
             request: components["schemas"]["RequestOut"];
+        };
+        /** CancelledPendingOut */
+        CancelledPendingOut: {
+            /** Cancelled */
+            cancelled: number;
         };
         /** CodeIn */
         CodeIn: {
@@ -2480,6 +2521,64 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /**
+         * InboundEventOut
+         * @description A webhook event's metadata: never its payload.
+         */
+        InboundEventOut: {
+            /** Attempts */
+            attempts: number;
+            /** Ended At */
+            ended_at: string | null;
+            /** Endpoint Id */
+            endpoint_id: string;
+            /** Id */
+            id: string;
+            /** Key Version */
+            key_version: number;
+            /** Next Attempt At */
+            next_attempt_at: string | null;
+            /** Reason */
+            reason: string | null;
+            /** Received At */
+            received_at: string | null;
+            /** Request Count */
+            request_count: number | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "matched" | "unmatched" | "cancelled" | "dead";
+        };
+        /** InboundEventsOut */
+        InboundEventsOut: {
+            /** Events */
+            events: components["schemas"]["InboundEventOut"][];
+        };
+        /**
+         * InboundUsageOut
+         * @description The tenant's waiting and kept webhook events, against their maxima.
+         */
+        InboundUsageOut: {
+            /** Pending Bytes */
+            pending_bytes: number;
+            /** Pending Bytes Max */
+            pending_bytes_max: number;
+            /** Pending Events */
+            pending_events: number;
+            /** Pending Events Max */
+            pending_events_max: number;
+            /** Retained Bytes */
+            retained_bytes: number;
+            /** Retained Bytes Max */
+            retained_bytes_max: number;
+            /** Retained Events */
+            retained_events: number;
+            /** Retained Events Max */
+            retained_events_max: number;
+        };
         /** InputOptionsIn */
         InputOptionsIn: {
             /** Expected Version Id */
@@ -2805,6 +2904,25 @@ export interface components {
         };
         /** RetentionIn */
         RetentionIn: {
+            /** Runs Days */
+            runs_days: number;
+        };
+        /**
+         * RetentionOut
+         * @description The tenant's retention, with the platform's bounds and default for the page that sets it.
+         */
+        RetentionOut: {
+            /** Default Days */
+            default_days: number;
+            /** Max Days */
+            max_days: number;
+            /** Min Days */
+            min_days: number;
+            /** Runs Days */
+            runs_days: number;
+        };
+        /** RetentionSetOut */
+        RetentionSetOut: {
             /** Runs Days */
             runs_days: number;
         };
@@ -3500,12 +3618,19 @@ export interface components {
             input?: {
                 [key: string]: unknown;
             };
+            /**
+             * Mode
+             * @default simulate
+             * @enum {string}
+             */
+            mode?: "simulate" | "live";
             target?: components["schemas"]["TargetIn"] | null;
         };
         /**
          * SimulationOut
-         * @description A draft simulation's request (B8; the simulation design §6.3): frozen on its draft snapshot, at the revision it
-         *     was admitted at, with the step it runs alone (S2) and what admission reported without refusing. Never its input.
+         * @description A draft run's request: frozen on its draft snapshot, at the revision it was admitted at, with the step it runs
+         *     alone and what admission reported without refusing. `live` only for one step that reads, run for real. Never its
+         *     input.
          */
         SimulationOut: {
             /** Admission Checks */
@@ -3520,9 +3645,9 @@ export interface components {
             id: string;
             /**
              * Mode
-             * @constant
+             * @enum {string}
              */
-            mode: "simulate";
+            mode: "simulate" | "live";
             /** Queued At */
             queued_at: string | null;
             /** Reason */
@@ -3697,8 +3822,9 @@ export interface components {
         };
         /**
          * StepSummaryOut
-         * @description A step of the draft a simulation ran (B8; the simulation design §6.6): its instances' final attempts counted by
-         *     status and by the port they took, a single instance's final attempt, and where its data came from (§7.4).
+         * @description A step of the draft a draft run ran: its instances' final attempts counted by status and by the port they took,
+         *     a single instance's final attempt, and where its data came from. A step run live says `sent` or
+         *     `may_have_been_sent` for its request, null when there's nothing to say; a simulated one is never null.
          */
         StepSummaryOut: {
             /** Final */
@@ -3709,11 +3835,8 @@ export interface components {
             instances: number;
             /** Key */
             key: string;
-            /**
-             * Origin
-             * @enum {string}
-             */
-            origin: "evaluated" | "evaluated_not_waited" | "fixture_not_sent" | "skipped" | "not_started" | "cancelled" | "didnt_run" | "not_recorded" | "not_reached_yet";
+            /** Origin */
+            origin: ("sent" | "may_have_been_sent" | "evaluated" | "evaluated_not_waited" | "fixture_not_sent" | "skipped" | "not_started" | "cancelled" | "didnt_run" | "not_recorded" | "not_reached_yet") | null;
             /** Ports */
             ports: {
                 [key: string]: number;
@@ -4806,6 +4929,7 @@ export interface operations {
             query?: {
                 before_seq?: number | null;
                 limit?: number;
+                action?: string | null;
             };
             header?: never;
             path: {
@@ -4821,9 +4945,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["AuditEntryOut"][];
                 };
             };
             /** @description Validation Error */
@@ -5050,9 +5172,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["InboundEventsOut"];
                 };
             };
             /** @description Validation Error */
@@ -5084,9 +5204,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["InboundEventOut"];
                 };
             };
             /** @description Validation Error */
@@ -5117,9 +5235,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["InboundUsageOut"];
                 };
             };
             /** @description Validation Error */
@@ -5318,9 +5434,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: number;
-                    };
+                    "application/json": components["schemas"]["RetentionOut"];
                 };
             };
             /** @description Validation Error */
@@ -5355,9 +5469,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: number;
-                    };
+                    "application/json": components["schemas"]["RetentionSetOut"];
                 };
             };
             /** @description Validation Error */
@@ -6034,9 +6146,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CancelledPendingOut"];
                 };
             };
             /** @description Validation Error */
@@ -6070,9 +6180,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["InboundEventsOut"];
                 };
             };
             /** @description Validation Error */

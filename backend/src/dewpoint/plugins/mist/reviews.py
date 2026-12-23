@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The reviewed Mist operations (plugins-3 D28, D24, D14, D27): the curated operations and the node each is reached by,
-the device utilities and their reviews, the operations the owner holds back, and the evidence for each side effect.
+the device utilities and their reviews, the actions and their nodes, the operations the owner holds back, and the
+evidence for each side effect.
 `make_map()` turns them and the vendored OAS into the operation-policy map, `data/policy.json`; `python -m
 dewpoint.plugins.mist.reviews` writes it, and a test refuses drift. Every operation nobody reviewed is held (D28 a),
 reads included."""
@@ -23,6 +24,7 @@ CURATED: tuple[tuple[str, str], ...] = (
     ("listOrgSiteGroups", "mist.org_sitegroups.list"),
     ("searchOrgDevices", "mist.org_devices.search"),
     ("getOrgInventory", "mist.org_inventory.list"),
+    ("listOrgAvailableDeviceVersions", "mist.org_device_versions.list"),
     ("listOrgWlans", "mist.org_wlans.list"),
     ("getOrgWLAN", "mist.org_wlans.get"),
     ("createOrgWlan", "mist.org_wlans.create"),
@@ -200,6 +202,7 @@ CURATED: tuple[tuple[str, str], ...] = (
     ("getSiteDevice", "mist.site_devices.get"),
     ("updateSiteDevice", "mist.site_devices.update"),
     ("restartSiteDevice", "mist.site_devices.restart"),
+    ("listSiteAvailableDeviceVersions", "mist.site_device_versions.list"),
     ("listSiteWlans", "mist.site_wlans.list"),
     ("getSiteWlan", "mist.site_wlans.get"),
     ("createSiteWlan", "mist.site_wlans.create"),
@@ -435,8 +438,6 @@ KINDS = {"diagnostic": ("mist.diagnose", "idempotent"), "disruptive": ("mist.wri
 # Held back for the owner (D24): unavailable to every node. The deprecated audit-log list (`listOrgAuditLogsLegacy`),
 # which the appendix also holds, is denied as every deprecated operation is.
 HELD: dict[str, str] = {
-    "addOrgInventory": "claims devices into the org (activation codes)",
-    "updateOrgInventoryAssignment": "assigns and unassigns devices, and can delete inventory records",
     "deauthSiteWirelessClientsConnectedToARogue": "a radio action against clients",
     "deleteOrgPskList": "an empty list deletes every org PSK",
     "updateOrgMultiplePsks": "a bulk form; the single-object node covers it",
@@ -446,7 +447,6 @@ HELD: dict[str, str] = {
     "deleteOrgMarvisClient": "deletes Marvis client stats",
     "uploadSiteMxEdgeSupportFiles": "a support upload",
     "upgradeSiteMxEdges": "a firmware upgrade",
-    "upgradeDevice": "a firmware upgrade",
     # The device utilities D27 holds back (the ZTP password's is always refused, which is stricter):
     "createSiteDeviceShellSession": "an interactive shell (D27)",
     "getSiteDeviceConfigCmd": "the full CLI configuration, which may hold secrets (D27)",
@@ -461,6 +461,33 @@ HELD: dict[str, str] = {
     "runSiteSrxTopCommand": "streams through a separate JWT URL whose protocol is undocumented (D27)",
     "clearSiteDevicePolicyHitCount": "streams through a separate JWT URL whose protocol is undocumented (D27)",
 }
+
+
+@dataclass(frozen=True)
+class Action:
+    operation: str
+    nodes: tuple[str, ...]
+    evidence: str
+    reads: tuple[str, ...] = ()  # what its nodes read besides a site-scope operation's own site check and picker
+
+
+# The actions: writes that change devices rather than a configuration object, each reviewed to its own nodes only,
+# never to `mist.api.write` (which would send any body the description accepts), and each `ambiguous` whatever its
+# method, so a step is never retried once its request was sent. An update's merge read is never made for one. The
+# inventory assignment has a node for `assign` and one for `unassign`, each sending its own `op`: the description's
+# other values (`delete`, `downgrade_to_jsi`, `upgrade_to_mist`) have no node, so nothing sends them.
+ACTIONS: tuple[Action, ...] = (
+    Action("upgradeDevice", ("mist.site_devices.upgrade",),
+           "A POST that starts or schedules one device's firmware upgrade (Utilities Upgrade); its 200 answers the "
+           "upgrade's status. What a second request does to an upgrade under way isn't documented."),
+    Action("addOrgInventory", ("mist.org_inventory.claim",),
+           "A POST that claims the codes' devices into the org; its 200 lists the codes added, duplicated and in "
+           "error. Whether a claim sent again answers as duplicated for every device isn't verified."),
+    Action("updateOrgInventoryAssignment", ("mist.org_inventory.assign", "mist.org_inventory.unassign"),
+           "A PUT that moves devices rather than setting fields: sent again later it moves back a device assigned "
+           "elsewhere since, and with `no_reassign` it answers an error for a device its first request assigned.",
+           reads=("getSiteInfo", "listOrgSites")),  # an assign's site, checked and picked
+)  # fmt: skip
 
 # Each side effect's evidence (D16): the HTTP method alone is no evidence, so each kind cites what it rests on.
 EVIDENCE: dict[str, str] = {
@@ -490,21 +517,23 @@ def make_map() -> dict[str, Any]:
     ops = oas.operations()
     curated = dict(CURATED)
     utilities = {u.operation: u for u in UTILITIES}
+    actions = {a.operation: a for a in ACTIONS}
     problems: list[str] = []
-    nodes = [*curated.values(), *(u.node for u in UTILITIES)]
+    nodes = [*curated.values(), *(u.node for u in UTILITIES), *(n for a in ACTIONS for n in a.nodes)]
     if (
         len(curated) != len(CURATED)
         or len(utilities) != len(UTILITIES)
+        or len(actions) != len(ACTIONS)
         or len(set(nodes)) != len(nodes)
-        or (set(curated) & set(utilities))
+        or len({*curated, *utilities, *actions}) != len(curated) + len(utilities) + len(actions)
     ):
         problems.append("a duplicate review or node type")
-    problems += [f"{op_id}: no such operation" for op_id in [*curated, *utilities] if op_id not in ops]
+    problems += [f"{op_id}: no such operation" for op_id in [*curated, *utilities, *actions] if op_id not in ops]
     problems += [f"{op_id}: no such operation" for op_id in HELD if op_id not in ops]
     entries: dict[str, dict[str, Any]] = {}
     for op_id, op in sorted(ops.items()):
         entry: dict[str, Any] = {"method": op.method, "path": op.path}
-        reviewed = op_id in curated or op_id in utilities
+        reviewed = op_id in curated or op_id in utilities or op_id in actions
         if op.deprecated:
             entry |= {"state": "denied", "reason": "deprecated"}
         elif policy.refused(op.path):
@@ -517,6 +546,20 @@ def make_map() -> dict[str, Any]:
                 problems += found
                 continue
             entry |= _utility_entry(utilities[op_id])
+        elif op_id in actions:
+            scope = policy.scope_of(op.path)
+            own = actions[op_id].nodes
+            if scope not in ("org", "site") or op.method == "GET" or not own or policy.GENERIC_NODES & set(own):
+                problems.append(f"{op_id}: not an action (a write under the org or a site, with nodes of its own)")
+                continue
+            entry |= {
+                "state": "allowed",
+                "nodes": list(own),  # never mist.api.write
+                "capability": "mist.write",
+                "scope": scope,
+                "side_effect": "ambiguous",
+                "evidence": actions[op_id].evidence,
+            }
         elif reviewed:
             scope, side_effect = policy.scope_of(op.path), SIDE_EFFECTS.get(op.method)
             if scope is None or side_effect is None:
@@ -536,7 +579,7 @@ def make_map() -> dict[str, Any]:
         if reviewed and entry["state"] != "allowed":
             problems.append(f"{op_id}: reviewed, but {entry['state']} ({entry['reason']})")
         entries[op_id] = entry
-    problems += _reads(entries)
+    problems += _reads(entries, actions)
     if problems:
         raise ReviewError(problems)
     return {"version": policy.VERSION, "oas_sha256": oas.SHA256, "operations": entries}
@@ -617,9 +660,10 @@ def _utility_entry(u: Utility) -> dict[str, Any]:
     }
 
 
-def _reads(entries: dict[str, dict[str, Any]]) -> list[str]:
+def _reads(entries: dict[str, dict[str, Any]], actions: Mapping[str, Action]) -> list[str]:
     """Each allowed operation's reads: its site check (a site-scope operation can't be allowed without it), the
-    same-path GET an update merges into, and the lists its pickers read; every one allowed itself."""
+    same-path GET an update merges into (never an action's), the lists its pickers read, and an action's own; every
+    one allowed itself."""
     doc, ops = oas.document(), oas.operations()
     allowed = {op_id for op_id, e in entries.items() if e["state"] == "allowed"}
     lists = {ops[o].path: o for o in sorted(allowed) if routing.is_list(doc, ops[o])}
@@ -632,8 +676,11 @@ def _reads(entries: dict[str, dict[str, Any]]) -> list[str]:
             if routing.SITE_CHECK not in allowed:
                 problems.append(f"{op_id}: its site check reads {routing.SITE_CHECK}, which isn't allowed")
             reads.add(routing.SITE_CHECK)
-        if op.method == "PUT" and op.path in gets:
+        if op.method == "PUT" and op.path in gets and op_id not in actions:
             reads.add(gets[op.path])
+        if op_id in actions:
+            problems += [f"{op_id}: reads {r}, which isn't allowed" for r in actions[op_id].reads if r not in allowed]
+            reads.update(actions[op_id].reads)
         if "utility" in entry:
             if DEVICE_CHECK not in allowed:
                 problems.append(f"{op_id}: its device check reads {DEVICE_CHECK}, which isn't allowed")

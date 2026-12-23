@@ -134,3 +134,23 @@ it("links its run to the run's page when it's given one (the runs design §5.1)"
   expect(screen.getByRole("link", { name: "run 7c1e9a40" }).getAttribute("href")).toBe(`/runs/${ID}`);
   expect(screen.getByText(/^Ended: /).textContent).toMatch(/ · draft revision 14 · run 7c1e9a40$/);
 });
+
+describe("the panel for a live step run", () => {
+  it("is named and chipped live, never simulated, and offers no Simulate again", () => {
+    const live = { ...request("started"), mode: "live" as const, target_step_id: "id-get" };
+    const state: SimulationState = { request: live, run: run("succeeded", "2026-10-15T10:42:19Z"), cancel_requested: false, read_back: "kept", input: null, seeds: {} };
+    show(session({ local: { kind: "admitted", frozen: null, request: live, latest: true }, state, phase: "succeeded", busy: false }));
+    expect(screen.getByRole("heading", { name: "Live step run" })).toBeTruthy();
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.queryByText("Simulated")).toBeNull();
+    expect(screen.getByText(/^Your latest live step run of this workflow, started /)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "◌ Simulate again" })).toBeNull();
+  });
+
+  it("cancels it as a run", () => {
+    const live = { ...request("started"), mode: "live" as const, target_step_id: "id-get" };
+    const state: SimulationState = { request: live, run: run("running"), cancel_requested: false, read_back: "kept", input: null, seeds: {} };
+    show(session({ local: { kind: "admitted", frozen: null, request: live, latest: false }, state, phase: "running" }));
+    expect(screen.getByRole("button", { name: "Cancel the run" })).toBeTruthy();
+  });
+});

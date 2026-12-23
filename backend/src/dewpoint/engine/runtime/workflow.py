@@ -87,6 +87,7 @@ with workflow.unsafe.imports_passed_through():
     )
 
 
+READ_ONLY = "none"  # a manifest's side_effect: the node changes nothing
 HANDLED = ("failed", DEADLINE_EXCEEDED)  # the ends that run a failure handler (a cancel is no failure)
 WHERE_FRAMES = 8  # the innermost frames a bug's log names, as the activities' (apps.worker.logs)
 
@@ -249,11 +250,10 @@ class RunGraph(Execution):
         return await self._finish(end, outputs, ended)
 
     def _target_refused(self, start: RunInput, program: Program) -> Failure | None:
-        """A single-step run's guards (S2; the simulation design §5.4), as admission checks them: it simulates, its
-        target is a step of the version that may run alone, and its seeds are values and absences by pointer (read
-        before the run's own failures are caught: a malformed one would fail its workflow task on every retry)."""
-        if start.mode != SIMULATE:
-            return Failure(SEEDED_LIVE_REFUSED, "A single step runs only as a simulation.")
+        """A single-step run's guards, as admission checks them: its target is a step of the version that may run
+        alone, and its seeds are values and absences by pointer (read before the run's own failures are caught: a
+        malformed one would fail its workflow task on every retry). It simulates, unless its step is an action whose
+        node type declares no side effect: only a step that reads runs live alone, whatever admitted the run."""
         if not well_formed(start.trigger):
             return Failure(TARGET_INVALID, "The step's values aren't given as values and absences by pointer.")
         try:
@@ -262,6 +262,8 @@ class RunGraph(Execution):
             step = None
         if step is None or not is_target(step.ref, step.control):
             return Failure(TARGET_INVALID, "This step isn't one that can run alone.")
+        if start.mode != SIMULATE and (step.control or program.manifests[step.ref].get("side_effect") != READ_ONLY):
+            return Failure(SEEDED_LIVE_REFUSED, "Only a step that reads runs live alone: this one is simulated.")
         return None
 
     def _fresh(self, program: Program, target: uuid.UUID | None = None) -> None:

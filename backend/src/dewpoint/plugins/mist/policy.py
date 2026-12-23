@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The operation-policy map (plugins-3 D28): one generated file, the single source for every node that reaches Mist,
 with an entry per operation of the vendored OAS: `allowed` (to the nodes it names, with its capability, scope class
-and side effect, and the evidence for it), `held` or `denied` (with the reason). Every Mist node checks it at run
-time; a curated node exists only for an allowed operation. The account and authentication routes D14 lists are
-refused whatever the map says (`refused`)."""
+and side effect, and the evidence for it; a device utility and an action to their own nodes only), `held` or `denied`
+(with the reason). Every Mist node checks it at run time; a curated node exists only for an allowed operation. The
+account and authentication routes D14 lists are refused whatever the map says (`refused`)."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -95,6 +95,11 @@ class Entry:
     reason: str | None = None
     reads: tuple[str, ...] = ()  # the other operations its node may read first: a site check, a merge, a picker
     utility: UtilityReview | None = None
+
+    @property
+    def generic(self) -> bool:
+        """Whether an any-endpoint node reaches it too: a curated operation, never a device utility or an action."""
+        return bool(GENERIC_NODES & set(self.nodes))
 
 
 _ALLOWED_KEYS = frozenset(

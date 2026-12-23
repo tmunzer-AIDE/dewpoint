@@ -46,7 +46,7 @@ def plugin(*kinds: ConnectionType) -> Plugin:
 
 
 def test_the_sdk_is_0_8_0() -> None:
-    assert SDK_VERSION == "0.8.0"
+    assert SDK_VERSION == "0.9.0"
 
 
 def test_a_body_field_is_data() -> None:

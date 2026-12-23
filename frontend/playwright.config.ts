@@ -11,5 +11,12 @@ export default defineConfig({
       dependencies: ["foundations"],
       use: { ...devices["Desktop Chrome"], storageState: "test-results/admin-state.json" },
     },
+    // After every workflows spec: it makes a webhook endpoint, and triggers.spec starts from a tenant with none.
+    {
+      name: "settings",
+      testMatch: /settings\.spec\.ts/,
+      dependencies: ["workflows"],
+      use: { ...devices["Desktop Chrome"], storageState: "test-results/admin-state.json" },
+    },
   ],
 });

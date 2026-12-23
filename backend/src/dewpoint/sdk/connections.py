@@ -24,6 +24,14 @@ PATH_RE = re.compile(r"^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,63}){1,16}$")  # segme
 
 
 FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Header names nobody but the runtime's client chooses, in lower case: what frames, routes or encodes a request, and
+# the headers some servers read as the method itself. A connection can't name one as its credentials' header
+# (`ConfigHeaderAuth`), and a node that takes header names from a workflow refuses them.
+REFUSED_HEADERS = frozenset({
+    "content-length", "transfer-encoding", "host", "connection", "upgrade", "te", "trailer", "keep-alive",
+    "proxy-authorization", "proxy-connection", "accept-encoding",
+    "x-http-method-override", "x-http-method", "x-method-override",
+})  # fmt: skip
 # A mail address the runtime and plugins accept (plugins-3 D20): an ASCII dot-atom local part of at most 64 characters
 # at a domain of two or more labels, at most 254 characters in all (RFC 5321 §4.5.3.1, RFC 5322 §3.4.1); no quoted
 # local part, no address literal, no SMTPUTF8, and no `=?` (a header would decode an RFC 2047 encoded word into names
@@ -81,6 +89,31 @@ class BodyField:
 
     field: str
     secret: str
+
+
+@dataclass(frozen=True)
+class ConfigHeaderAuth:
+    """Optional credentials the runtime sends as one header: its name is the `header` config field's value, its value
+    the `secret` secret field's, whole. A connection that sets neither sends no credentials; one that sets only one,
+    or names a header of `REFUSED_HEADERS`, is unusable. The plugin never holds the value."""
+
+    header: str
+    secret: str
+
+
+def config_header_problems(name: str, auth: Any, config_schema: Any, secret_schema: Any) -> list[str]:
+    """A config header's declaration, as data (the SDK checks its own manifest, the catalog a received one): it names
+    a config field and a secret field."""
+    if not isinstance(auth, Mapping) or set(auth) != {"kind", "header", "secret"} or auth["kind"] != "config_header":
+        return [f"{name}: auth must be {{kind: config_header, header: a config field, secret: a secret field}}"]
+    config = config_schema.get("properties", {}) if isinstance(config_schema, Mapping) else {}
+    secret = secret_schema.get("properties", {}) if isinstance(secret_schema, Mapping) else {}
+    out: list[str] = []
+    if not isinstance(auth["header"], str) or auth["header"] not in config:
+        out.append(f"{name}: auth header field {auth['header']!r} isn't a config field")
+    if not isinstance(auth["secret"], str) or auth["secret"] not in secret:
+        out.append(f"{name}: auth secret field {auth['secret']!r} isn't a secret field")
+    return out
 
 
 def body_field_problems(name: str, auth: Any, secret_schema: Any, *, stream: bool, verify: bool) -> list[str]:
@@ -231,7 +264,7 @@ class ConnectionType:
     label: str
     Config: type[BaseModel]
     Secret: type[BaseModel]
-    auth: HeaderAuth | BodyField | None = None
+    auth: HeaderAuth | BodyField | ConfigHeaderAuth | None = None
     host: HostMap | UrlField | SecretUrl | None = None
     rate_scopes: tuple[RateScope, ...] = field(default=())
     verify: Verify | None = None
@@ -323,6 +356,10 @@ class ConnectionType:
             secret_schema = self.Secret.model_json_schema(mode="validation")
             return body_field_problems(name, _auth_manifest(self.auth), secret_schema, stream=self.stream is not None,
                                        verify=self.verify is not None)  # fmt: skip
+        if isinstance(self.auth, ConfigHeaderAuth):
+            return config_header_problems(name, _auth_manifest(self.auth),
+                                          self.Config.model_json_schema(mode="validation"),
+                                          self.Secret.model_json_schema(mode="validation"))  # fmt: skip
         out: list[str] = []
         if not HEADER_RE.fullmatch(self.auth.header):
             out.append(f"{name}: auth header {self.auth.header!r} must be a header name")
@@ -413,9 +450,11 @@ class ConnectionType:
         }
 
 
-def _auth_manifest(auth: HeaderAuth | BodyField) -> dict[str, Any]:
+def _auth_manifest(auth: HeaderAuth | BodyField | ConfigHeaderAuth) -> dict[str, Any]:
     if isinstance(auth, BodyField):
         return {"kind": "body_field", "field": auth.field, "secret": auth.secret}
+    if isinstance(auth, ConfigHeaderAuth):
+        return {"kind": "config_header", "header": auth.header, "secret": auth.secret}
     return {"kind": "header", "header": auth.header, "template": auth.template}
 
 

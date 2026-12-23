@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A single-step run (S2; the simulation design §5.3–5.4): one step of a version runs alone, simulated, with the values
-it reads given by pointer. Nothing else is instantiated, no declared output is evaluated and no failure handler runs;
-the run binds `run` itself; a read the seeds don't cover fails `seed_missing`; a live start, or a target that can't
-run alone, is refused before anything runs."""
+"""A single-step run: one step of a version runs alone, simulated, with the values it reads given by pointer. Nothing
+else is instantiated, no declared output is evaluated and no failure handler runs; the run binds `run` itself; a read
+the seeds don't cover fails `seed_missing`; a target that can't run alone is refused before anything runs, and so is a
+live start of any step but an action that only reads."""
 
 import asyncio
 import uuid
@@ -86,12 +86,29 @@ async def test_an_absent_seed_leaves_its_container_in_place(env: WorkflowEnviron
     assert row.output_preview == {"tagged": 0}
 
 
-async def test_a_live_single_step_is_refused_before_anything_runs(env: WorkflowEnvironment) -> None:
+@pytest.mark.parametrize(
+    ("ref", "config"),
+    [(FAIL_N, {"failures": 0}), (TRANSFORM, {"fields": {"x": 1}})],
+    ids=["a node that may write", "a control step"],
+)
+async def test_a_live_single_step_that_doesnt_only_read_is_refused_before_anything_runs(
+    env: WorkflowEnvironment, ref: str, config: dict[str, Any]
+) -> None:
+    """Whatever admitted it: only an action whose node type declares no side effect runs live alone."""
     store = MemoryStore()
-    g = graph().node("b", ECHO, {"value": 1})
+    g = graph().node("b", ref, config)
     result, run_id = await alone(env, store, g, "b", {"values": {}, "absent": []}, mode="live")
     assert (result.status, result.error["code"]) == ("failed", "seeded_live_refused")
     assert store.steps(run_id) == []
+
+
+async def test_a_live_single_step_that_only_reads_runs_for_real(env: WorkflowEnvironment) -> None:
+    store = MemoryStore()
+    g = graph().node("a", ECHO, {"value": 1}).node("b", ECHO, {"value": ref("steps.a.output.value")}).edge("a", "b")
+    result, run_id = await alone(env, store, g, "b", {"values": {"/steps/a/output/value": 5}, "absent": []}, "live")
+    assert (result.status, result.outputs) == ("succeeded", None)
+    [row] = store.steps(run_id)
+    assert (row.node_key, row.status, row.outcome, row.input_preview) == ("b", "succeeded", "applied", {"value": 5})
 
 
 async def test_a_target_that_cant_run_alone_is_refused(env: WorkflowEnvironment) -> None:

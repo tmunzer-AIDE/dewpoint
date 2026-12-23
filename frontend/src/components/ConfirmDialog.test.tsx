@@ -106,3 +106,13 @@ it("asks as an alert dialog when told, its words its description (a live run's c
   expect(document.getElementById(dialog.getAttribute("aria-describedby")!)!.textContent).toBe("It stops at its next step.");
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Keep it running" }));
 });
+
+it("confirms a real call to another system in live orange", () => {
+  render(
+    <ConfirmDialog open tone="live" title="Run get_site against Mist" confirmLabel="Run step" onConfirm={vi.fn()} onCancel={vi.fn()}>
+      This makes a real request.
+    </ConfirmDialog>,
+  );
+  expect(screen.getByRole("button", { name: "Run step" }).className).toMatch(/\bbg-live\b/);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
+});

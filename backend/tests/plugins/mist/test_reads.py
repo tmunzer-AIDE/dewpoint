@@ -28,7 +28,8 @@ def test_each_allowed_operation_lists_the_reads_it_makes() -> None:
             assert e.reads == ()
             continue
         assert all(entries[r].state == "allowed" for r in e.reads), op_id
-        assert ("getSiteInfo" in e.reads) == (e.scope == "site"), op_id
+        assigns = op_id == "updateOrgInventoryAssignment"  # an org operation whose body names a site (test_actions)
+        assert ("getSiteInfo" in e.reads) == (e.scope == "site" or assigns), op_id
     assert entries["updateOrgWlan"].reads == ("getOrgWLAN", "listOrgWlans")  # its merge, its picker
     assert entries["getSiteDevice"].reads == ("getSiteInfo", "listOrgSites")
     assert entries["listOrgWlans"].reads == ()

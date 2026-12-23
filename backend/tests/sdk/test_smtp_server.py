@@ -61,7 +61,7 @@ def plugin(*kinds: ConnectionType) -> Plugin:
 
 
 def test_the_sdk_is_0_8_0_or_later() -> None:
-    assert SDK_VERSION == "0.8.0"
+    assert SDK_VERSION == "0.9.0"
 
 
 def test_an_smtp_type_is_data() -> None:

@@ -610,8 +610,9 @@ class StartFormOut(_Answer):
 
 
 class SimulationOut(_Answer):
-    """A draft simulation's request (B8; the simulation design §6.3): frozen on its draft snapshot, at the revision it
-    was admitted at, with the step it runs alone (S2) and what admission reported without refusing. Never its input."""
+    """A draft run's request: frozen on its draft snapshot, at the revision it was admitted at, with the step it runs
+    alone and what admission reported without refusing. `live` only for one step that reads, run for real. Never its
+    input."""
 
     id: str
     workflow_id: str
@@ -619,7 +620,7 @@ class SimulationOut(_Answer):
     draft_snapshot_id: str
     draft_revision: int
     target_step_id: str | None
-    mode: Literal["simulate"]
+    mode: Literal["simulate", "live"]
     source: str
     status: Literal["queued", "starting", "started", "cancelled", "refused", "dead"]
     reason: str | None
@@ -671,16 +672,17 @@ class SimulationStateOut(_Answer):
 
 
 class StepSummaryOut(_Answer):
-    """A step of the draft a simulation ran (B8; the simulation design §6.6): its instances' final attempts counted by
-    status and by the port they took, a single instance's final attempt, and where its data came from (§7.4)."""
+    """A step of the draft a draft run ran: its instances' final attempts counted by status and by the port they took,
+    a single instance's final attempt, and where its data came from. A step run live says `sent` or
+    `may_have_been_sent` for its request, null when there's nothing to say; a simulated one is never null."""
 
     step_id: str
     key: str
     type: str
     origin: Literal[
-        "evaluated", "evaluated_not_waited", "fixture_not_sent", "skipped", "not_started", "cancelled", "didnt_run",
-        "not_recorded", "not_reached_yet",
-    ]  # fmt: skip
+        "sent", "may_have_been_sent", "evaluated", "evaluated_not_waited", "fixture_not_sent", "skipped",
+        "not_started", "cancelled", "didnt_run", "not_recorded", "not_reached_yet",
+    ] | None  # fmt: skip
     instances: int
     statuses: dict[str, int]
     ports: dict[str, int]
@@ -1001,3 +1003,70 @@ class RunInputOut(_Answer):
     input: dict[str, Any] | None
     seeds: dict[str, Any] | None
     names: dict[str, str]
+
+
+class AuditEntryOut(_Answer):
+    """One entry of the tenant's audit log. `actor_email` is null when nobody acted (the system) or when the actor's
+    account no longer exists."""
+
+    seq: int
+    at: str
+    actor_id: str | None
+    actor_email: str | None
+    action: str
+    target_type: str
+    target_id: str
+    details: dict[str, Any]
+
+
+class RetentionOut(_Answer):
+    """The tenant's retention, with the platform's bounds and default for the page that sets it."""
+
+    runs_days: int
+    min_days: int
+    max_days: int
+    default_days: int
+
+
+class RetentionSetOut(_Answer):
+    runs_days: int
+
+
+InboundEventStatus = Literal["pending", "matched", "unmatched", "cancelled", "dead"]
+
+
+class InboundEventOut(_Answer):
+    """A webhook event's metadata: never its payload."""
+
+    id: str
+    endpoint_id: str
+    status: InboundEventStatus
+    reason: str | None
+    attempts: int
+    next_attempt_at: str | None
+    request_count: int | None  # the runs it asked for, once matched
+    size_bytes: int
+    key_version: int
+    received_at: str | None
+    ended_at: str | None
+
+
+class InboundEventsOut(_Answer):
+    events: list[InboundEventOut]  # the newest 100
+
+
+class CancelledPendingOut(_Answer):
+    cancelled: int
+
+
+class InboundUsageOut(_Answer):
+    """The tenant's waiting and kept webhook events, against their maxima."""
+
+    pending_events: int
+    pending_bytes: int
+    retained_events: int
+    retained_bytes: int
+    pending_events_max: int
+    pending_bytes_max: int
+    retained_events_max: int
+    retained_bytes_max: int

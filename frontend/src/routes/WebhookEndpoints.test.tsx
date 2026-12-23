@@ -52,11 +52,18 @@ describe("Settings → Webhook endpoints", () => {
   it("lists each endpoint's sender, proof, workflows, waiting events, state and path, as the Endpoints board does", async () => {
     api("editor");
     await show();
-    await vi.waitFor(() => expect(within(table()).getAllByRole("row")[1]!.textContent).toBe("Mist prodMistA token20/hooks/e1Details"));
+    await vi.waitFor(() => expect(within(table()).getAllByRole("row")[1]!.textContent).toBe("Mist prodMistA token20/hooks/e1EventsDetails"));
     const rows = within(table()).getAllByRole("row").map((r) => r.textContent);
-    expect(rows[2]).toBe("TicketingAnother senderAn HMAC signature02/hooks/e2Details");
+    expect(rows[2]).toBe("TicketingAnother senderAn HMAC signature02/hooks/e2EventsDetails");
     expect(within(table()).getByRole("switch", { name: "Mist lab" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.getByText(/An endpoint is turned off rather than deleted/)).toBeTruthy();
+  });
+
+  it("links each endpoint to the events it received", async () => {
+    api("viewer");
+    await show();
+    const link = await within(table()).findByRole("link", { name: "Ticketing, events" });
+    expect(link.getAttribute("href")).toBe("/t/t1/settings/webhooks/e2/events");
   });
 
   it("shows an endpoint's details: the workflows it starts, with their topics, and its path", async () => {

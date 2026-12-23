@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dewpoint.core.config import Settings
 from dewpoint.core.connections import service as connections
 from dewpoint.core.http import TenantContext
+from dewpoint.core.models.connections import Connection
 from dewpoint.core.models.workflows import Workflow, WorkflowVersion
 from dewpoint.core.plugins import registry
 from dewpoint.core.runs import samples
@@ -383,6 +384,38 @@ def frozen(checked: Checked, workflow_id: uuid.UUID, *, version_id: uuid.UUID | 
             engine_abi=ENGINE_ABI,
         ),
     )
+
+
+def reads_only(checked: Checked, step_id: uuid.UUID) -> bool:
+    """Whether a checked draft's step is an action whose node type declares no side effect: the only kind of step a
+    draft runs for real."""
+    if checked.graph is None or checked.context is None:
+        return False
+    node = next((n for n in checked.graph.nodes if n.id == step_id), None)
+    spec = checked.context.catalog.get(node.type) if node is not None else None
+    return spec is not None and spec.kind == "action" and spec.side_effect == "none"
+
+
+_CONNECTION_FAILING = "The connection `{name}` failed its last check: verify it on the Connections page first."
+
+
+async def step_connection_problems(
+    s: AsyncSession, tenant_id: uuid.UUID, checked: Checked, step_id: uuid.UUID
+) -> list[str]:
+    """Why a checked draft's step can't open the connections it names, in sentences: one that isn't the tenant's or
+    isn't of the type its field needs, or one whose last check failed. None when they're all usable. The connections
+    are locked FOR SHARE until the transaction ends, as publish locks them."""
+    if checked.result is None:
+        return []
+    sites = tuple(c for c in checked.result.connections if c[0] == str(step_id))
+    problems = [d.message for d in await _connection_errors(s, tenant_id, sites)]
+    failing = await s.execute(
+        select(Connection.name)
+        .where(Connection.tenant_id == tenant_id, Connection.id.in_({named for _, _, named, _ in sites}))
+        .where(Connection.status == "error")
+        .order_by(Connection.name)
+    )
+    return problems + [_CONNECTION_FAILING.format(name=name) for name in failing.scalars()]
 
 
 @dataclass(frozen=True)

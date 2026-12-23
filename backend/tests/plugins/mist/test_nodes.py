@@ -12,6 +12,7 @@ import pytest
 from dewpoint.engine.graph.validate import ValidationContext, validate
 from dewpoint.engine.registry.catalog import Catalog, spec_from_manifest, validate_plugin_manifest
 from dewpoint.plugins.mist import PLUGIN, policy
+from dewpoint.plugins.mist.actions import MistAction
 from dewpoint.plugins.mist.nodes import MistOperation
 from dewpoint.plugins.mist.schemas import SCHEMA_LIST, SCHEMA_MAP, SCHEMA_ONE
 from dewpoint.plugins.mist.utilities import MistUtility
@@ -55,10 +56,10 @@ async def run(type_: str, config: dict[str, Any], script: Any, attempt: int = 1)
 
 def test_every_allowed_operation_has_its_node_and_no_other() -> None:
     entries = policy.load().entries
-    curated = {e.nodes[0]: op for op, e in entries.items() if e.state == "allowed" and e.utility is None}
+    curated = {e.nodes[0]: op for op, e in entries.items() if e.state == "allowed" and e.generic}
     generated = {
-        n.type: n for n in PLUGIN.nodes if issubclass(n, MistOperation) and not issubclass(n, MistUtility)
-    }  # a utility's: test_utilities
+        n.type: n for n in PLUGIN.nodes if issubclass(n, MistOperation) and not issubclass(n, MistUtility | MistAction)
+    }  # a utility's: test_utilities; an action's: test_actions
     assert set(generated) == set(curated)
     for type_, n in generated.items():
         e = entries[curated[type_]]

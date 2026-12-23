@@ -52,7 +52,7 @@ def test_the_display_metadata_moves_no_contract_hash() -> None:
 def test_every_step_names_its_group() -> None:
     groups = {ref: config["x-group"] for ref, config in CONFIGS.items()}
     assert {g["plugin"] for g in groups.values()} == {"Mist"}
-    assert len({g["title"] for g in groups.values()}) == 85
+    assert len({g["title"] for g in groups.values()}) == 87
     assert groups["mist.site_settings.update@1"]["title"] == "Site settings"
     assert groups["mist.org_wlans.create@1"]["title"] == "Org WLANs"
     assert groups["mist.org_wlan_templates.list@1"]["title"] == "Org WLAN templates"
@@ -65,7 +65,7 @@ def test_each_step_of_a_resource_shares_its_group() -> None:
     by_resource: dict[str, set[str]] = {}
     for ref, config in CONFIGS.items():
         by_resource.setdefault(ref.split(".")[1], set()).add(config["x-group"]["title"])
-    assert len(by_resource) == 85
+    assert len(by_resource) == 87
     assert all(len(titles) == 1 for titles in by_resource.values())
 
 
@@ -73,8 +73,8 @@ def test_every_options_field_names_its_list() -> None:
     """4f-3 spec §4.4: the list a field's choices come from, in words, on the field's own entry and nowhere else."""
     marked = {(ref, f): p["x-list"] for ref, c in CONFIGS.items() for f, p in c["properties"].items() if "x-list" in p}
     assert set(marked) == {(ref, f) for ref, n in NODES.items() for f in n.get("options", [])}
-    assert len(marked) == 199
-    assert len({ref for ref, _ in marked}) == 199  # one options field on each of 199 of the 294 node types (#142)
+    assert len(marked) == 202
+    assert len({ref for ref, _ in marked}) == 202  # one options field on each of 202 of the 300 node types (#142)
     by_field: dict[str, list[dict[str, str]]] = {}
     for (_, field), listed in marked.items():
         by_field.setdefault(field, []).append(listed)

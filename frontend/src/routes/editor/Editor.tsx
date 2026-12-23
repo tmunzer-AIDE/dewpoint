@@ -43,6 +43,7 @@ import type { Notice } from "./notice";
 import { ProblemsPanel } from "./ProblemsPanel";
 import { SaveState } from "./SaveState";
 import { SimulateDialog } from "./simulation/SimulateDialog";
+import { isLive } from "./simulation/lifecycle";
 import { ResultBar } from "./simulation/ResultBar";
 import { SimulationPanel } from "./simulation/SimulationPanel";
 import { SimulationResult } from "./simulation/SimulationResult";
@@ -581,9 +582,11 @@ function Editor({
       </Toolbar>
       {simulator && simulation.busy && (
         <p id="simulate-busy" className="flex flex-wrap items-center gap-3 border-b border-line bg-surface-2 px-5 py-2.5 text-small">
-          <span className="grow">Your simulation hasn&apos;t ended. Simulate again once it has.</span>
+          <span className="grow">
+            {isLive(simulation) ? "Your live step run hasn't ended. Simulate once it has." : "Your simulation hasn't ended. Simulate again once it has."}
+          </span>
           <Button size="sm" aria-expanded={side?.kind === "simulation"} onClick={() => setSide(side?.kind === "simulation" ? null : { kind: "simulation" })}>
-            Simulation
+            {isLive(simulation) ? "Live step run" : "Simulation"}
           </Button>
         </p>
       )}
@@ -644,6 +647,7 @@ function Editor({
           stale={stale}
           cancelFailed={simulation.cancelFailed}
           target={simulation.state.request.target_step_id ? (findNode(doc, simulation.state.request.target_step_id)?.key ?? simulation.steps?.steps[0]?.key ?? "the step") : null}
+          live={isLive(simulation)}
           hidden={!result.shown}
           onHide={result.hide}
           onShow={result.show}
@@ -690,6 +694,7 @@ function Editor({
             tags: result.shown && simulation.steps?.given === "input" ? [{ text: "input", kind: "given" }] : undefined,
           }}
           results={result.tags}
+          resultsLabel={isLive(simulation) ? "live result" : undefined}
           />
         </div>
         {open && (

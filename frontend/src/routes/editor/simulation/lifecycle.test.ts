@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
 import type { StepSummary } from "../../../lib/simulations";
-import { STATUS, endedWhat, stepsEnded } from "./lifecycle";
+import { STATUS, endedWhat, isLive, lineOf, statusWord, stepsEnded } from "./lifecycle";
+import type { SimulationSession } from "./useSimulation";
 
 const step = (key: string, statuses: Record<string, number>, origin: StepSummary["origin"] = "evaluated"): StepSummary => ({
   step_id: `id-${key}`, key, type: "flow.transform@1", origin, instances: Object.values(statuses).reduce((a, b) => a + b, 0),
@@ -30,5 +31,28 @@ describe("a simulation's lifecycle, in words (§7.2, §7.5; the Lifecycle board)
     expect(endedWhat("cancelled", [])).toBe("cancelled before any step ran");
     expect(endedWhat("deadline_exceeded", steps)).toBe("the run passed its deadline, during report");
     expect(endedWhat("deadline_exceeded", [])).toBe("the run passed its deadline");
+  });
+});
+
+describe("a live step run's lifecycle, in its own words", () => {
+  const frozen = (mode?: "live" | "simulate") => ({ key: "k", revision: 14, body: { target: { step_id: "s", values: {}, absent: [] }, mode } });
+  const sending = (mode?: "live" | "simulate") =>
+    ({ local: { kind: "submitting", frozen: frozen(mode) }, state: null, steps: null, phase: null }) as unknown as SimulationSession;
+
+  it("is live when the request the editor froze, or the one the server answered, says so", () => {
+    expect(isLive(sending("live"))).toBe(true);
+    expect(isLive(sending("simulate"))).toBe(false);
+    expect(isLive(sending())).toBe(false);
+    expect(isLive({ local: { kind: "idle" }, state: null })).toBe(false);
+    const answered = { local: { kind: "submitting", frozen: frozen() }, state: { request: { mode: "live" } } } as unknown as SimulationSession;
+    expect(isLive(answered)).toBe(true);
+  });
+
+  it("never calls it a simulation", () => {
+    expect(lineOf(sending("live"))).toBe("Sending the live step run…");
+    expect(lineOf(sending())).toBe("Sending the simulation…");
+    expect(statusWord("refused", true)).toBe("Not run");
+    expect(statusWord("refused", false)).toBe("Not simulated");
+    expect(statusWord("succeeded", true)).toBe(STATUS.succeeded);
   });
 });

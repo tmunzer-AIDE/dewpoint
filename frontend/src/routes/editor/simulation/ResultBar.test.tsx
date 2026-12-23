@@ -68,3 +68,29 @@ describe("the canvas's bar for a simulation (§7.3; the ResultCanvas and Running
     expect(p.onShow).toHaveBeenCalled();
   });
 });
+
+describe("the canvas's bar for a live step run", () => {
+  it("says while it runs that the step runs live and only reads", () => {
+    render(<ResultBar {...props({ phase: "running", endedAt: null, target: "get_site", live: true })} />);
+    expect(screen.getByText("Running get_site for real · running · it only reads")).toBeTruthy();
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.queryByText(/Simulating|nothing is sent/)).toBeNull();
+  });
+
+  it("labels its result live, never simulated, and opens its panel by its name", async () => {
+    const p = props({ target: "get_site", live: true });
+    render(<ResultBar {...p} />);
+    const bar = screen.getByRole("status");
+    expect(bar.textContent).toContain("Live Live step run: get_site. This step ran for real, not from a fixture. It only reads: nothing was changed.");
+    expect(bar.textContent).not.toMatch(/Simulated|Nothing was sent/);
+    await userEvent.click(screen.getByRole("button", { name: "Live step run" }));
+    expect(p.onPanel).toHaveBeenCalled();
+  });
+
+  it("says a hidden or refused one in its own words", () => {
+    render(<ResultBar {...props({ target: "get_site", live: true, hidden: true })} />);
+    expect(screen.getByText("Live step result hidden · Succeeded · revision 14")).toBeTruthy();
+    render(<ResultBar {...props({ phase: "refused", target: "get_site", live: true })} />);
+    expect(screen.getByText("Not run · nothing ran · revision 14")).toBeTruthy();
+  });
+});

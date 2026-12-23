@@ -65,7 +65,8 @@ class InvalidBody(FatalError):
 
 def routes(node: str) -> list[Route]:
     """The operations the map allows to `node`, whatever their routes: the run refuses the always-refused ones. Never a
-    device utility, which is its own node's only (D27; review L5)."""
+    device utility, which is its own node's only (D27; review L5); nor an action, which the map allows to its own
+    nodes alone (`actions`)."""
     return [
         Route(op_id, e.method, tuple(e.path.split("/")), e.scope or "")
         for op_id, e in sorted(policy.load().entries.items())

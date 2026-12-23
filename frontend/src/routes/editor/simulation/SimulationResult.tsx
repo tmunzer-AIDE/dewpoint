@@ -15,7 +15,8 @@ import { Failure } from "./Failure";
 import { bodyOf, type InstancePages } from "./loopBody";
 import { Iterations } from "./Iterations";
 import { tagsOf } from "./results";
-import { SimBanner } from "./SimBanner";
+import { isLive } from "./lifecycle";
+import { LiveBanner, RanLive, SimBanner } from "./SimBanner";
 import { Refusal } from "./Refusal";
 import { InlineTags } from "./SimTags";
 import { STALE, staleWords, type Changes, type Stale } from "./stale";
@@ -41,6 +42,7 @@ export function SimulationResult({ tenantId, workflowId, session, doc, ran, stal
   }
   if (!state || !phase) return null;
   const ended = ENDED.has(phase);
+  const live = isLive(session);
   const began = phase !== "refused" && phase !== "dead"; // it ran, if only in part
   const request = state.request;
   const pages: InstancePages = {
@@ -62,7 +64,12 @@ export function SimulationResult({ tenantId, workflowId, session, doc, ran, stal
           <strong>Before your edits:</strong> {staleWords(stale, true)}
         </p>
       )}
-      {ended && began && (
+      {ended && began && live && (
+        <LiveBanner>
+          <RanLive stepKey={targetKey ?? undefined} />
+        </LiveBanner>
+      )}
+      {ended && began && !live && (
         <SimBanner>
           {targetKey ? (
             <p><strong>{`Step test: ${targetKey}.`}</strong> Only this step ran. Nothing was sent.</p>
@@ -76,7 +83,11 @@ export function SimulationResult({ tenantId, workflowId, session, doc, ran, stal
       )}
       {request.admission_checks.length > 0 && (
         <Section title="Checks on the server">
-          <p className="text-small text-muted">Found when the simulation was admitted. They didn&apos;t stop it; a live run would meet them.</p>
+          <p className="text-small text-muted">
+            {live
+              ? "Found in the draft when the step was admitted. They didn't stop it; a run of the whole workflow would meet them."
+              : "Found when the simulation was admitted. They didn't stop it; a live run would meet them."}
+          </p>
           <ul className="flex flex-col text-small">
             {request.admission_checks.map((d, i) => {
               const key = d.node ? findNode(doc, d.node)?.key : undefined;
@@ -111,7 +122,7 @@ export function SimulationResult({ tenantId, workflowId, session, doc, ran, stal
                     </Button>
                   )}
                   {goTo(s.step_id, s.key)}
-                  {s.instances === 1 && <Failure final={s.final} max={attemptsOf(s)} />}
+                  {s.instances === 1 && <Failure final={s.final} max={attemptsOf(s)} live={live} />}
                   {expanded && (
                     <div className="basis-full ps-3">
                       <Iterations

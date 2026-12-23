@@ -38,7 +38,7 @@ async function accessibleBothWays(page: Page, screen: string): Promise<void> {
 
 test("a Mist step is found by its resource, and its site's id takes a value or a choice", async ({ page }) => {
   const picker = await openPicker(page, "Mist step");
-  await expect(picker.getByText("Mist: 85 resources, type to find one")).toBeVisible();
+  await expect(picker.getByText("Mist: 87 resources, type to find one")).toBeVisible();
   await accessibleBothWays(page, "picker: Mist's resources");
   await picker.getByRole("combobox").fill("site settings");
   await expect(picker.getByRole("option", { name: /^Site settings/ })).toContainText("2 actions");

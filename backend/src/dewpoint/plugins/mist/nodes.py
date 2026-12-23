@@ -118,15 +118,20 @@ class MistOperation(Node):
         """Whether an update reads the object first: `merge` asked, or by default when it may."""
         return self.method == "PUT" and (mode or ("merge" if self.merge_with else "replace")) == "merge"
 
-    def _checked(self, config: Any) -> tuple[dict[str, Any], Any, list[str]]:
-        """The config's values once nothing in them stops the request, and the map still allows the operation."""
-        values: dict[str, Any] = dict(config.root)
+    def _body(self, values: Mapping[str, Any]) -> tuple[Any, list[str]]:
+        """The body the config asks for and an update's fields to clear, once an update's don't contradict."""
         body, clear = values.get("body"), list(values.get("clear", ()))
         if self.method == "PUT":
             if set(body or {}) & set(clear):
                 raise ConflictingChange()
             if not body and not clear:
                 raise NothingToChange()
+        return body, clear
+
+    def _checked(self, config: Any) -> tuple[dict[str, Any], Any, list[str]]:
+        """The config's values once nothing in them stops the request, and the map still allows the operation."""
+        values: dict[str, Any] = dict(config.root)
+        body, clear = self._body(values)
         found = policy.load()
         if found.allowed(self.operation, self.type) is None:
             raise OperationUnavailable()
@@ -404,14 +409,15 @@ def _widget(op: oas.Operation, config: Mapping[str, Any]) -> str | None:
 
 
 def build() -> tuple[type[Node], ...]:
-    """Every allowed operation's curated node, in the map's order; a device utility's node is its own (`utilities`)."""
+    """Every allowed operation's curated node, in the map's order; a device utility's and an action's nodes are their
+    own (`utilities`, `actions`)."""
     doc, ops, entries = oas.document(), oas.operations(), policy.load().entries
     by_path = {(e.method, e.path): op_id for op_id, e in entries.items() if e.state == "allowed"}
     lists = {e.path: op_id for op_id, e in sorted(entries.items()) if e.state == "allowed"
              and routing.is_list(doc, ops[op_id])}  # fmt: skip
     out: list[type[Node]] = []
     for op_id, entry in sorted(entries.items()):
-        if entry.state != "allowed" or entry.side_effect is None or entry.utility is not None:
+        if entry.state != "allowed" or entry.side_effect is None or entry.utility is not None or not entry.generic:
             continue
         op, type_ = ops[op_id], entry.nodes[0]
         answer = oas.answer(doc, op)

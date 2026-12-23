@@ -36,6 +36,7 @@ private ranges included.
 | Syslog | the receiver | 6514 (TLS), 514 (UDP), or the port set |
 | PagerDuty | `events.pagerduty.com` (US) or `events.eu.pagerduty.com` (EU) | 443 |
 | ServiceNow | the instance's host | 443 |
+| HTTP API | the base URL's host | the base URL's port (443, or 80 for `http://`, when none is written) |
 
 ## Notes per connection type
 
@@ -74,6 +75,28 @@ The user needs the roles to create, update and resolve incidents (`itil` or `sn_
 write an incident's `correlation_id`. Verifying the connection reads one incident and reports `invalid_key` (401),
 `no_table_access` (403), `unexpected_answer`, `unexpected_status` or `unreachable`.
 
+**HTTP API.** A general connection for an API that has no connection type of its own. It names a base URL
+(`https://`, a lowercase host name or IPv4 address, an optional port and path, with no user, query or fragment) and,
+optionally, one authentication header: the header's name is stored with the connection, its value is the secret.
+For a bearer token, name the header `Authorization` and enter `Bearer <token>` as the value; for an API key, name
+the header the API expects (`X-API-Key`) and enter the key. The name can't be a header the client sets itself
+(`Host`, `Content-Length`, `Transfer-Encoding`, `Connection` and the like) nor a method-override header. A
+connection with neither a header nor a value sends no credentials; one with only one of the two is refused at its
+first use. A `http://` base URL works only to an address on the allowlist below. There is no verify: no request
+proves an unknown API accepted the credentials, so a wrong header fails at the first step (`http.unauthorized`).
+Changing the base URL asks for the header's value again, so a stored value never follows to a host its writer did
+not choose; a connection without authentication stores none, and its base URL changes without one.
+
+Two steps use it. "HTTP GET" reads: a 408, 425, 429, 5xx or a lost answer is retried, and it follows up to 3
+redirects to the same host and port. "HTTP request" sends a POST, PUT, PATCH or DELETE with an optional JSON body
+of at most 1 MiB: once it may have arrived it is never retried, and ends `outcome_unknown` (after a 4xx too, with
+the 4xx's code). A step's path is added to the base URL's path and can't leave it. Headers written in a step are
+stored with the workflow in the clear: a secret belongs in the connection's header. The step's output is the
+answer's status, content type and body (parsed when the answer says it's JSON, else text); other response headers
+aren't kept. An answer over 1 MiB fails the step (`http.response_too_large`). A 4xx fails with a code that names
+the status (`http.not_found`, `http.unauthorized`, `http.forbidden`, …, `http.refused` for the others) and never
+shows the answer's body.
+
 ## The allowlist
 
 An allowlist entry lets plugins reach a private network. Run the commands as a database login of the
@@ -109,6 +132,7 @@ tenant, so connections that share a credential share a budget.
 | `email.server` | SMTP server | 5 | 1 a second |
 | `pagerduty.integration` | integration key | 20 | 100 a minute |
 | `servicenow.key` | API key on an instance | 10 | 2 a second |
+| `http.base_url` | HTTP API base URL | 5 | 1 a second |
 
 Syslog has none.
 

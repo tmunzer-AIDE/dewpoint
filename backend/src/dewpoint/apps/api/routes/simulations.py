@@ -1,12 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Simulating a workflow's draft (B8; the simulation design §6.3): `POST …/draft/simulations` admits a request frozen
-on a snapshot of the draft at the revision `If-Match` names, under an `Idempotency-Key`, always `simulate` and
-`manual`, and the dispatcher starts it as any run. `{input}` simulates the workflow; `{target}` a step alone with the
-values it reads (S2). It needs `workflow.edit` and `run.start`; cancelling is the run's own route (`run.cancel`)."""
+"""Running a workflow's draft: `POST …/draft/simulations` admits a request frozen on a snapshot of the draft at the
+revision `If-Match` names, under an `Idempotency-Key`, always `manual`, and the dispatcher starts it as any run.
+`{input}` simulates the workflow; `{target}` a step alone with the values it reads. It needs `workflow.edit` and
+`run.start`; cancelling is the run's own route (`run.cancel`).
+
+`mode` is `simulate` unless given: nothing is sent. `{target, mode: "live"}` runs that one step for real, and is taken
+only for an action whose node type declares no side effect (it reads), from a caller who also has `connection.use`,
+when every connection the step names exists and works. A live run of a whole draft, or of a step that may change
+something, is refused."""
 
 import asyncio
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -35,7 +40,7 @@ from dewpoint.apps.api.routes.run_requests import (
 from dewpoint.apps.api.routes.runs import _step, read_back
 from dewpoint.apps.api.routes.workflows import _get, _revision
 from dewpoint.apps.forms import csv_form, form_fields, held_manifests
-from dewpoint.core.authz.permissions import P
+from dewpoint.core.authz.permissions import ROLE_PERMISSIONS, P
 from dewpoint.core.config import Settings
 from dewpoint.core.crypto.keys import KeySource
 from dewpoint.core.http import TenantContext, get_db, get_settings_dep, require
@@ -63,6 +68,7 @@ class SimulateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     input: dict[str, Any] = Field(default_factory=dict)  # the workflow's, as its draft's trigger schema takes it
     target: TargetIn | None = None
+    mode: Literal["simulate", "live"] = "simulate"  # live: the target step really runs; only a step that reads
 
     @model_validator(mode="after")
     def _one(self) -> "SimulateIn":
@@ -93,13 +99,19 @@ async def simulate(
     keys: KeySource = Depends(get_keys),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict[str, object]:
+    """A run of the draft at the revision `If-Match` names: a simulation of it, or of one step; or, with `mode`
+    `live`, one step that only reads, run for real (`connection.use` too)."""
     revision = _revision(if_match)
     target = body.target
+    live = body.mode == "live"
+    if live and P.CONNECTION_USE not in ROLE_PERMISSIONS[ctx.role]:  # a live step opens the connections it names
+        raise HTTPException(403, detail={"error": "forbidden"})
     simulation = admission.Simulation(
         revision,
         target.step_id if target else None,
         dict(target.values) if target else {},
         tuple(target.absent) if target else (),
+        live,
     )
     try:
         admitted = await admission.admit_draft(db, keys, ctx, workflow_id=workflow_id, idempotency_key=key,
@@ -117,7 +129,8 @@ async def simulate(
         problems = [{"code": p.code, "pointer": p.pointer, "message": p.message} for p in e.problems]
         raise HTTPException(422, detail={"error": e.reason, "problems": problems}) from None
     except admission.AdmissionRefusedError as e:
-        refused = INVALID | {admission.TARGET_INVALID, admission.CSV_NOT_SIMULATED}
+        refused = INVALID | {admission.TARGET_INVALID, admission.CSV_NOT_SIMULATED, admission.LIVE_STEP_REQUIRED,
+                             admission.LIVE_STEP_NOT_READ_ONLY}  # fmt: skip
         status = 503 if e.reason in UNAVAILABLE else 422 if e.reason in refused else 409
         raise HTTPException(status, detail={"error": e.reason, "messages": e.messages}) from None
     except Exception as e:
@@ -244,7 +257,7 @@ async def simulation_steps(
     summarized = await step_summary.summarize(
         db, None if run is None else run.id, await _steps_of(db, r),
         ended=r.ended_at is not None if run is None else run.status != "running",
-        error_code=None if run is None else run.error_code,
+        error_code=None if run is None else run.error_code, live=r.mode == "live",
     )  # fmt: skip
     return {
         "given": "input" if r.target_step_id is None else "seeded",

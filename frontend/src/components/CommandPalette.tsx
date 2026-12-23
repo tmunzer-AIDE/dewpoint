@@ -7,7 +7,7 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import { Command } from "cmdk";
 import { useEffect, useRef, useState } from "react";
 import { client, ok } from "../lib/client";
-import { canEdit, workflowsQuery } from "../lib/workflows";
+import { canAdmin, canEdit, workflowsQuery } from "../lib/workflows";
 
 // The selected option never takes focus (the search field keeps it), so it carries its own 3:1 outline (WCAG 1.4.11).
 export const PALETTE_ITEM =
@@ -136,6 +136,27 @@ export function CommandPalette() {
                     }
                   >
                     Webhook endpoints
+                  </Command.Item>
+                )}
+                {/* Only for a role that can read it: the page would tell anyone else they have no access. */}
+                {params.tenantId && canAdmin(tenants.data?.find((t) => t.id === params.tenantId)?.role) && (
+                  <Command.Item
+                    value="Audit log"
+                    className={PALETTE_ITEM}
+                    onSelect={() => go(() => navigate({ to: "/t/$tenantId/settings/audit", params: { tenantId: params.tenantId! } }))}
+                  >
+                    Audit log
+                  </Command.Item>
+                )}
+                {params.tenantId && (
+                  <Command.Item
+                    value="Data retention"
+                    className={PALETTE_ITEM}
+                    onSelect={() =>
+                      go(() => navigate({ to: "/t/$tenantId/settings/retention", params: { tenantId: params.tenantId! } }))
+                    }
+                  >
+                    Data retention
                   </Command.Item>
                 )}
                 <Command.Item value="Security" className={PALETTE_ITEM} onSelect={() => go(() => navigate({ to: "/account/security" }))}>

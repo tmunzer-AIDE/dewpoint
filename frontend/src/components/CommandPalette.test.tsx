@@ -29,6 +29,8 @@ async function renderAt(path: string) {
       validateSearch: (s: Record<string, unknown>) => (s.new === true || s.new === "true" ? { new: true } : {}),
     }),
     createRoute({ getParentRoute: () => root, path: "/t/$tenantId/workflows/$workflowId", component: page("editor page") }),
+    createRoute({ getParentRoute: () => root, path: "/t/$tenantId/settings/audit", component: page("audit page") }),
+    createRoute({ getParentRoute: () => root, path: "/t/$tenantId/settings/retention", component: page("retention page") }),
   ];
   const router = createRouter({ routeTree: root.addChildren(routes), history: createMemoryHistory({ initialEntries: [path] }) });
   render(
@@ -149,4 +151,21 @@ it("goes to a tenant's webhook endpoints (4c-3b)", async () => {
   fireEvent.keyDown(document, { key: "k", metaKey: true });
   await userEvent.click(await screen.findByRole("option", { name: "Webhook endpoints" }));
   expect(router.state.location.pathname).toBe("/t/t1/settings/webhooks");
+});
+
+it("goes to a tenant's audit log and its data retention", async () => {
+  const router = await renderAt("/t/t1/connections");
+  fireEvent.keyDown(document, { key: "k", metaKey: true });
+  await userEvent.click(await screen.findByRole("option", { name: "Audit log" }));
+  expect(router.state.location.pathname).toBe("/t/t1/settings/audit");
+  fireEvent.keyDown(document, { key: "k", metaKey: true });
+  await userEvent.click(await screen.findByRole("option", { name: "Data retention" }));
+  expect(router.state.location.pathname).toBe("/t/t1/settings/retention");
+});
+
+it("offers the audit log only to an admin or owner of the tenant; the retention to every role", async () => {
+  await renderAt("/t/t2/connections"); // an editor there
+  fireEvent.keyDown(document, { key: "k", metaKey: true });
+  expect(await screen.findByRole("option", { name: "Data retention" })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: "Audit log" })).toBeNull();
 });
