@@ -161,7 +161,7 @@ class DbRunStore:
             found = await claims.fetch(
                 s, cipher, uuid.UUID(tenant_id), run_id=uuid.UUID(run_id), claim_id=uuid.UUID(claim_id)
             )
-        return StoredClaim(found.value, found.sensitive_pointers)
+        return StoredClaim(found.value)
 
     async def read_level(self, tenant_id: str, run_id: str, claim_ids: Sequence[str], room: int) -> Level:
         """These claims, read in groups bounded by bytes, each checked first: the handles they nest, and the values
@@ -175,7 +175,7 @@ class DbRunStore:
                 for claim_id, stored in group.items():
                     level.nested.update(h.id for _, h in handles_in(stored.value))
                     if level.kept_bytes + stored.size <= room:
-                        level.kept[str(claim_id)] = StoredClaim(stored.value, stored.sensitive_pointers)
+                        level.kept[str(claim_id)] = StoredClaim(stored.value)
                         level.kept_bytes += stored.size
         return level
 

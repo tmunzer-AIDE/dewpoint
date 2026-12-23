@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Handles (engine 2b spec §3.2): `ClaimRef(id, pointer)`, a claim and a JSON pointer into its value, serialized under
-a reserved marker key.
+"""Handles: `ClaimRef(id, pointer)`, a claim (a value too large for the workflow to hold, stored encrypted) and a JSON
+pointer into its value, serialized under a reserved marker key.
 
-A handle carries no taint and asserts nothing: authority comes only from the stored row, checked where the claim is
-resolved, in an activity (§3.3). It's bounded: its pointer is at most POINTER_MAX bytes, encoded, so its encoding is at
-most HANDLE_MAX; a reference that would make a longer one derives a new claim instead. Data from outside never crosses
-into a run as a handle: admission and the activity boundary refuse a value that holds the marker anywhere."""
+A handle asserts nothing: authority comes only from the stored row, checked where the claim is resolved, in an
+activity. It's bounded: its pointer is at most POINTER_MAX bytes, encoded, so its encoding is at most HANDLE_MAX; a
+reference that would make a longer one derives a new claim instead. Data from outside never crosses into a run as a
+handle: admission and the activity boundary refuse a value that holds the marker anywhere."""
 
 import json
 import uuid
@@ -14,11 +14,11 @@ from dataclasses import dataclass
 from typing import Any
 
 MARKER = "$claim"
-CLAIM_UNAVAILABLE = "claim_unavailable"  # every refusal to read a claim (§3.3): as core.claims.service's
+CLAIM_UNAVAILABLE = "claim_unavailable"  # every refusal to read a claim: as core.claims.service's
 RESERVED = "A value holds the key `$claim`, which only Dewpoint writes: it marks a handle."
 MISSING: Any = object()  # what a pointer that addresses nothing reads: a reference's default then applies
 POINTER = "pointer"
-POINTER_MAX = 256  # bytes, as JSON (spec §15: provisional)
+POINTER_MAX = 256  # bytes, as JSON
 
 
 def pointer_bytes(pointer: str) -> int:
@@ -70,7 +70,7 @@ class ClaimRef:
         return ClaimRef(self.id, self.pointer + "".join("/" + escape(t) for t in path))
 
     def too_long(self) -> bool:
-        """Past POINTER_MAX: the reference derives a new claim of what it addresses instead (§3.2)."""
+        """Past POINTER_MAX: the reference derives a new claim of what it addresses instead."""
         return pointer_bytes(self.pointer) > POINTER_MAX
 
 
@@ -134,14 +134,7 @@ class InputTooDeepError(Exception):
 
 @dataclass(frozen=True)
 class StoredClaim:
-    value: Any
-    sensitive_pointers: tuple[str, ...]  # the tainted pointers inside the value; "" is all of it
-
-
-@dataclass(frozen=True)
-class Resolved:
-    value: Any  # plain: every handle inside it resolved; MISSING when the pointer addresses nothing
-    tainted: bool
+    value: Any  # as stored: it may hold handles to claims made before it
 
 
 type Fetch = Callable[[str], Awaitable[StoredClaim]]
@@ -157,20 +150,10 @@ def _step(value: Any, part: str) -> tuple[Any, bool]:
     return MISSING, False
 
 
-def _overlaps(sensitive: tuple[str, ...], path: list[str]) -> bool:
-    """Whether a part at `path` lies in a sensitive pointer's subtree or holds one."""
-    for pointer in sensitive:
-        mark = tokens(pointer)
-        shorter = min(len(mark), len(path))
-        if mark[:shorter] == path[:shorter]:
-            return True
-    return False
-
-
-async def resolve(ref: ClaimRef, fetch: Fetch, depth: int = 0, level: int = 1, bound: int | None = None) -> Resolved:
-    """What `ref` addresses, read through nested claims, with every handle inside it resolved (§3.3). Tainted when
-    any part it read was: the part lies in or holds one of its claim's sensitive pointers, or a nested claim it read
-    is tainted (§3.6). `fetch` reads a whole claim, and does the checks: the tenant, and the owner or a grant."""
+async def resolve(ref: ClaimRef, fetch: Fetch, depth: int = 0, level: int = 1, bound: int | None = None) -> Any:
+    """What `ref` addresses, read through nested claims, with every handle inside it resolved: plain, or MISSING when
+    the pointer addresses nothing. `fetch` reads a whole claim, and does the checks: the tenant, and the owner or a
+    grant."""
     if depth > NESTING_MAX:
         raise NestingError("Claims nested too deep.")
     stored = await fetch(ref.id)
@@ -178,57 +161,32 @@ async def resolve(ref: ClaimRef, fetch: Fetch, depth: int = 0, level: int = 1, b
     for i, part in enumerate(path):
         nested = ClaimRef.of(value)
         if nested is not None:  # the pointer goes on inside a claim nested here
-            inner = await resolve(nested.extend(*path[i:]), fetch, depth + 1, level, bound)
-            return Resolved(inner.value, inner.tainted or _overlaps(stored.sensitive_pointers, path[:i]))
+            return await resolve(nested.extend(*path[i:]), fetch, depth + 1, level, bound)
         value, found = _step(value, part)
         if not found:
-            return Resolved(MISSING, _overlaps(stored.sensitive_pointers, path[: i + 1]))
-    plain, inner_tainted = await _plain(value, fetch, depth, level, bound)
-    return Resolved(plain, inner_tainted or _overlaps(stored.sensitive_pointers, path))
+            return MISSING
+    return await _plain(value, fetch, depth, level, bound)
 
 
-async def _plain(value: Any, fetch: Fetch, depth: int, level: int = 1, bound: int | None = None) -> tuple[Any, bool]:
-    """`value` with every handle in it resolved, and whether any of them was tainted. `level`: where `value` sits in
-    the value being built, the root the first; given a `bound`, an object or array past it is refused before it's
-    read (a handle's value sits where the handle does)."""
+async def _plain(value: Any, fetch: Fetch, depth: int, level: int = 1, bound: int | None = None) -> Any:
+    """`value` with every handle in it resolved. `level`: where `value` sits in the value being built, the root the
+    first; given a `bound`, an object or array past it is refused before it's read (a handle's value sits where the
+    handle does)."""
     nested = ClaimRef.of(value)
     if nested is not None:
-        inner = await resolve(nested, fetch, depth + 1, level, bound)
-        return inner.value, inner.tainted
+        return await resolve(nested, fetch, depth + 1, level, bound)
     if bound is not None and isinstance(value, dict | list) and level > bound:
         raise InputTooDeepError(f"The value nests deeper than {bound} levels.")
     if isinstance(value, dict):
-        out, tainted = {}, False
-        for key, child in value.items():
-            out[key], t = await _plain(child, fetch, depth, level + 1, bound)
-            tainted = tainted or t
-        return out, tainted
+        return {key: await _plain(child, fetch, depth, level + 1, bound) for key, child in value.items()}
     if isinstance(value, list):
-        items, tainted = [], False
-        for child in value:
-            item, t = await _plain(child, fetch, depth, level + 1, bound)
-            items.append(item)
-            tainted = tainted or t
-        return items, tainted
-    return value, False
-
-
-def _held(sensitive: tuple[str, ...], path: list[str]) -> bool:
-    """Whether a sensitive pointer holds the part at `path`: it is sensitive whole."""
-    return any(path[: len(mark)] == mark for mark in (tokens(p) for p in sensitive) if len(mark) <= len(path))
-
-
-def _rebased(sensitive: tuple[str, ...], path: list[str]) -> tuple[str, ...]:
-    """The sensitive pointers of a claim, as they apply to its part at `path`."""
-    if _held(sensitive, path):
-        return ("",)
-    marks = (tokens(p) for p in sensitive)
-    return tuple(sorted("".join("/" + escape(t) for t in m[len(path) :]) for m in marks if m[: len(path)] == path))
+        return [await _plain(child, fetch, depth, level + 1, bound) for child in value]
+    return value
 
 
 async def part(ref: ClaimRef, fetch: Fetch, depth: int = 0) -> StoredClaim | None:
-    """What `ref` addresses as it's stored: its nested handles kept, and its claim's sensitive pointers re-based onto
-    it (all of it, when one holds it). None when the pointer addresses nothing. A derived claim copies it (§3.2)."""
+    """What `ref` addresses as it's stored, its nested handles kept. None when the pointer addresses nothing. A
+    derived claim copies it."""
     if depth > NESTING_MAX:
         raise NestingError("Claims nested too deep.")
     stored = await fetch(ref.id)
@@ -236,23 +194,19 @@ async def part(ref: ClaimRef, fetch: Fetch, depth: int = 0) -> StoredClaim | Non
     for i, token in enumerate(path):
         nested = ClaimRef.of(value)
         if nested is not None:  # the pointer goes on inside a claim nested here
-            inner = await part(nested.extend(*path[i:]), fetch, depth + 1)
-            if inner is not None and _held(stored.sensitive_pointers, path[:i]):
-                return StoredClaim(inner.value, ("",))
-            return inner
+            return await part(nested.extend(*path[i:]), fetch, depth + 1)
         value, found = _step(value, token)
         if not found:
             return None
-    return StoredClaim(value, _rebased(stored.sensitive_pointers, path))
+    return StoredClaim(value)
 
 
-async def resolve_value(value: Any, fetch: Fetch, *, max_depth: int | None = None) -> Resolved:
-    """`value` with every handle in it resolved, and whether any of them was tainted. A handle that addresses nothing
-    drops its key from the map holding it, and is MISSING as a whole value. Given `max_depth`, the value built is
-    bounded to that many levels of objects and arrays across every claim, `InputTooDeepError` past it; none, and it
-    resolves whatever the depth (a step's config, a loop's items, a failure's strings: issue #88)."""
-    plain, tainted = await _plain(value, fetch, 0, 1, max_depth)
-    return Resolved(_present(plain), tainted)
+async def resolve_value(value: Any, fetch: Fetch, *, max_depth: int | None = None) -> Any:
+    """`value` with every handle in it resolved. A handle that addresses nothing drops its key from the map holding
+    it, and is MISSING as a whole value. Given `max_depth`, the value built is bounded to that many levels of objects
+    and arrays across every claim, `InputTooDeepError` past it; none, and it resolves whatever the depth (a step's
+    config, a loop's items, a failure's strings)."""
+    return _present(await _plain(value, fetch, 0, 1, max_depth))
 
 
 def _present(value: Any) -> Any:

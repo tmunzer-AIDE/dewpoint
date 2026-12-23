@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // A simulation refused at admission, in the Simulation panel (4d-1c; the simulation design §7.7; the Refusals board):
 // in the server's words, never a catalogue of the client's. A draft's problems ("Fix N problems first", each with Go to,
-// and the Problems panel); a declassifying draft without the permission; the deployment's gate;
+// and the Problems panel); the deployment's gate;
 // no current build (Try again: a refusal is never recorded, so the same request can be sent again);
 // a step test's values by their pointer; the draft changed elsewhere. Nothing ran. The Test tab shows a draft's problems
 // before anything is tried, without "Not simulated" (`heading` null).
@@ -9,8 +9,6 @@ import { Button } from "../../../components/Button";
 import type { ApiError } from "../../../lib/client";
 import { findNode } from "../../../lib/graph";
 import type { Diagnostic, GraphDoc } from "../../../lib/workflows";
-
-const DECLASSIFY = "declassify.forbidden";
 
 export function Refusal({ error, doc, heading = "Not simulated", onGoTo, onShowProblems, onTryAgain }: {
   error: ApiError; doc: GraphDoc; heading?: string | null; onGoTo: (stepId: string) => void; onShowProblems: () => void;
@@ -27,9 +25,7 @@ export function Refusal({ error, doc, heading = "Not simulated", onGoTo, onShowP
   let said;
   if (error.code === "invalid") {
     const errors = (body.diagnostics ?? []).filter((d) => d.severity === "error");
-    said = errors.every((d) => d.code === DECLASSIFY) ? (
-      errors.map((d, i) => <p key={i}>{d.message}</p>)
-    ) : (
+    said = (
       <>
         <p>{`Fix ${errors.length} ${errors.length === 1 ? "problem" : "problems"} first: a draft with problems isn't simulated.`}</p>
         <ul aria-label="Problems" className="flex flex-col">

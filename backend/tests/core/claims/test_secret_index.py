@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A run tree's secret index (engine 2b spec §3.7): every string of 4 characters or more found in a tainted claim of
-the tree, in one encrypted row with a version. Admission seeds it; each tainted claim extends it, one extension at a
+"""A run tree's secret index: every string of 4 characters or more the tree treats as a secret, in one encrypted row
+with a version. Admission seeds it; a step's activity extends it, one extension at a
 time; past its bounds an extension is refused, permanently, and nothing changes."""
 
 import asyncio

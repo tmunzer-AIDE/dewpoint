@@ -226,22 +226,6 @@ class ExpressionOut(_Answer):
     reason: str | None
 
 
-class TaintSiteOut(_Answer):
-    node: str | None  # null for a workflow output
-    field: str
-
-
-class DeclassifiedOut(_Answer):
-    node: str
-    field: str
-    reveals: str
-
-
-class TaintOut(_Answer):
-    sites: list[TaintSiteOut]
-    declassified: list[DeclassifiedOut]
-
-
 class ScheduleBreakOut(_Answer):
     """A live schedule the draft, published, would make fail at every firing (4c-3a ruling 7): why, by its stored
     input's shape, in the draft's own words; never what the input holds."""
@@ -259,7 +243,6 @@ class ValidationOut(_Answer):
     valid: bool
     diagnostics: list[DiagnosticOut]
     expressions: list[ExpressionOut]
-    taint: TaintOut
     conditional_steps: list[str]  # the steps that may not run, by id (4c-2a ruling 3; ledger ruling 70's badge)
     schedule_breaks: list[ScheduleBreakOut]  # the live schedules it would break, published, the oldest first
 

@@ -95,7 +95,7 @@ def nested(store: MemoryStore, run_id: str) -> Any:
     """A handle to claims nested past NESTING_MAX, each owned by `run_id`."""
     handle: Any = "deepest"
     for _ in range(NESTING_MAX + 2):
-        handle = store.claim({"in": handle}, owner=run_id, tainted=False)
+        handle = store.claim({"in": handle}, owner=run_id)
     return handle
 
 
@@ -140,7 +140,7 @@ async def test_a_bug_before_the_node_runs_is_an_internal_error_never_a_store_out
     def broken(config: Any, schema: Any) -> list[str]:
         raise RuntimeError("finding the config's secrets broke")
 
-    monkeypatch.setattr(activities, "config_secrets", broken)
+    monkeypatch.setattr(activities, "marked_strings", broken)
     store = MemoryStore()
     g = graph(code=ref("steps.p.error.code", default=""))
     g.node("p", "testkit.ambiguous_send@1", {"outcome": "sent"}, on_error="continue")

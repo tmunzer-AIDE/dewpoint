@@ -91,11 +91,11 @@ function locate(root: HTMLElement, { pointer, kind }: FocusRequest): HTMLElement
 }
 
 export function StepDrawer({
-  node, type, tenantId, workflowId, revision, steps, openDeclassify, ports, problems, expressions, editable, adds, actions, note, focusField,
+  node, type, tenantId, workflowId, revision, steps, ports, problems, expressions, editable, adds, actions, note, focusField,
   test, testAt, result, onAdd, onDelete, onConnectPort, onPlace, onNudge, onClose,
 }: {
   node: GraphNode; type: NodeType | undefined; tenantId: string; workflowId: string; revision: number | null;
-  steps: { id: string; key: string; title: string | null }[]; openDeclassify?: () => void; ports: string[];
+  steps: { id: string; key: string; title: string | null }[]; ports: string[];
   problems: Diagnostic[] | null; expressions: Expression[]; editable: boolean; adds: { label: string; action: ItemAction }[];
   actions: DrawerActions; note: string | null; focusField: { pointer: string; kind?: UnappliedKind; n: number } | null;
   test?: ReactNode; // the Test tab, for editors (4d-1c, §7.6), even on a step with nothing to set up
@@ -192,7 +192,7 @@ export function StepDrawer({
       });
   }, []);
   const unexplained = expressions.filter((x) => !explained.has(x.field));
-  const drawer = { ...actions, node, type, editable, tenantId, workflowId, revision, steps, openDeclassify, problems: mine, expressions, explains };
+  const drawer = { ...actions, node, type, editable, tenantId, workflowId, revision, steps, problems: mine, expressions, explains };
   return (
     <DrawerContext.Provider value={drawer}>
       <aside

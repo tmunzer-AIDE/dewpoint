@@ -10,7 +10,8 @@ that node, matched by method and path (the most specific template wins), and
   connection's org's;
 - each path value matches its parameter's description and is a plain segment, then encoded; the query names only the
   operation's parameters, each value checked; the body is checked against the operation's request body;
-- the answer is undeclared, so the run claims it whole, tainted.
+- the answer is undeclared: nothing in it is marked sensitive, so the run shows it as it is, less any text that
+  repeats a secret the run knows.
 
 The config's `path` lists the paths its version may reach, so a version never widens: publish checks a literal path,
 and the run checks a computed one, before the map is read again."""

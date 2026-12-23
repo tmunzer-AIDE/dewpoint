@@ -1038,9 +1038,6 @@ CREATE TABLE public.draft_snapshots (
     output_schema jsonb NOT NULL,
     vars_schema jsonb NOT NULL,
     expressions jsonb DEFAULT '[]'::jsonb NOT NULL,
-    tainted_sites jsonb DEFAULT '[]'::jsonb NOT NULL,
-    output_taint jsonb,
-    declassified jsonb DEFAULT '[]'::jsonb NOT NULL,
     closure_version_ids uuid[] NOT NULL,
     closure_workflow_ids uuid[] NOT NULL,
     closure_node_refs text[] NOT NULL,
@@ -1329,12 +1326,11 @@ CREATE TABLE public.run_inputs (
     tenant_id uuid NOT NULL,
     owner_run_id uuid NOT NULL,
     root_run_id uuid NOT NULL,
-    sensitive_pointers jsonb NOT NULL,
     ciphertext bytea NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     pointer text,
     role character varying(16) DEFAULT 'claim'::character varying NOT NULL,
-    CONSTRAINT run_inputs_role CHECK (((((role)::text = 'claim'::text) AND (pointer IS NOT NULL)) OR (((role)::text = ANY (ARRAY[('envelope'::character varying)::text, ('csv'::character varying)::text, ('names'::character varying)::text])) AND (pointer IS NULL))))
+    CONSTRAINT run_inputs_role CHECK (((((role)::text = 'claim'::text) AND (pointer IS NOT NULL)) OR (((role)::text = ANY ((ARRAY['envelope'::character varying, 'csv'::character varying, 'names'::character varying, 'marks'::character varying])::text[])) AND (pointer IS NULL))))
 );
 
 ALTER TABLE ONLY public.run_inputs FORCE ROW LEVEL SECURITY;
@@ -1648,14 +1644,13 @@ CREATE TABLE public.step_outputs (
     tenant_id uuid NOT NULL,
     owner_run_id uuid NOT NULL,
     root_run_id uuid NOT NULL,
-    sensitive_pointers jsonb NOT NULL,
     ciphertext bytea NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     kind character varying(16) NOT NULL,
     step_id uuid,
     iteration_key text,
     attempt integer,
-    CONSTRAINT step_outputs_kind CHECK (((kind)::text = ANY ((ARRAY['output'::character varying, 'cel'::character varying, 'derived'::character varying, 'filter'::character varying, 'spill'::character varying])::text[])))
+    CONSTRAINT step_outputs_kind CHECK (((kind)::text = ANY (ARRAY[('output'::character varying)::text, ('cel'::character varying)::text, ('derived'::character varying)::text, ('filter'::character varying)::text, ('spill'::character varying)::text])))
 );
 
 ALTER TABLE ONLY public.step_outputs FORCE ROW LEVEL SECURITY;
@@ -1949,9 +1944,7 @@ CREATE TABLE public.workflow_versions (
     graph_hash character varying(64) NOT NULL,
     version_hash character varying(64) NOT NULL,
     published_by uuid,
-    published_at timestamp with time zone DEFAULT now() NOT NULL,
-    tainted_sites jsonb DEFAULT '[]'::jsonb NOT NULL,
-    output_taint jsonb
+    published_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 ALTER TABLE ONLY public.workflow_versions FORCE ROW LEVEL SECURITY;
@@ -2654,6 +2647,12 @@ CREATE UNIQUE INDEX run_inputs_one_csv ON public.run_inputs USING btree (owner_r
 --
 
 CREATE UNIQUE INDEX run_inputs_one_envelope ON public.run_inputs USING btree (owner_run_id) WHERE ((role)::text = 'envelope'::text);
+
+--
+-- Name: run_inputs_one_marks; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX run_inputs_one_marks ON public.run_inputs USING btree (owner_run_id) WHERE ((role)::text = 'marks'::text);
 
 --
 -- Name: run_inputs_one_names; Type: INDEX; Schema: public; Owner: -

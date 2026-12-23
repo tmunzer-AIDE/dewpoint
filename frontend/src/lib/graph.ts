@@ -148,7 +148,7 @@ export function insertBeforeEntry(doc: GraphDoc, entryId: string, type: NodeType
   };
 }
 
-/** A step removed with its edges and its declassify entries; with exactly one edge in and one out, its predecessor
+/** A step removed with its edges; with exactly one edge in and one out, its predecessor
  * now leads to its successor (`healed`, 4b ruling 12). References to it elsewhere stay: the validator reports them. */
 export function deleteNode(doc: GraphDoc, id: string): { doc: GraphDoc; healed: GraphEdge | null } {
   const inbound = edgesOf(doc).filter((e) => sameId(e.to.node, id));
@@ -162,10 +162,7 @@ export function deleteNode(doc: GraphDoc, id: string): { doc: GraphDoc; healed: 
       edges.push(candidate);
     }
   }
-  const settings = doc.settings?.declassify
-    ? { ...doc.settings, declassify: doc.settings.declassify.filter((d) => !sameId(d.node, id)) }
-    : doc.settings;
-  return { doc: { ...doc, nodes: nodesOf(doc).filter((n) => !sameId(n.id, id)), edges, ...(settings ? { settings } : {}) }, healed };
+  return { doc: { ...doc, nodes: nodesOf(doc).filter((n) => !sameId(n.id, id)), edges }, healed };
 }
 
 export function deleteEdge(doc: GraphDoc, edge: GraphEdge): GraphDoc {

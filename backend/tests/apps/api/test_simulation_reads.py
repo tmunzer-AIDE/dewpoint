@@ -12,7 +12,7 @@ from sqlalchemy import text
 from tests.apps.api.test_run_requests_api import as_role, keyed_app
 from tests.apps.dispatcher.support import begin, workers
 from tests.apps.test_admission import TOKEN, TOKEN_GRAPH, current
-from tests.apps.test_admission_drafts import STEPS_GRAPH, drafted, simulate
+from tests.apps.test_admission_drafts import SENSITIVE_READ, STEPS_GRAPH, drafted, simulate
 from tests.apps.test_workflow_ops import create, save
 from tests.support.graphs import nid
 
@@ -95,8 +95,14 @@ async def test_a_step_tests_seeds_are_read_back_redacted(
                               values={"/steps/a/output/value": 5})).request  # fmt: skip
     viewer = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "viewer")
     state = (await viewer.get(simulations(ctx, wf, request.id))).json()
-    assert state["seeds"] == {"values": {"/steps/a/output/value": "[redacted]"}, "absent": []}  # an echo's: tainted
+    assert state["seeds"] == {"values": {"/steps/a/output/value": 5}, "absent": []}  # an echo's: nothing marks it
     assert state["input"] is None
+    reads = await create(api_sessionmaker, ctx, SENSITIVE_READ, name="reads")
+    request = (await simulate(api_sessionmaker, ctx, reads, api_settings, key="s2", target=nid("t"),
+                              values={"/trigger/token": TOKEN})).request  # fmt: skip
+    answer = await viewer.get(simulations(ctx, reads, request.id))
+    assert answer.json()["seeds"] == {"values": {"/trigger/token": "[redacted]"}, "absent": []}  # the sensitive input
+    assert (answer.json()["read_back"], answer.json()["input"]) == ("kept", None) and TOKEN not in answer.text
 
 
 async def test_another_workflows_or_a_published_runs_request_is_not_a_simulation_of_this_one(
@@ -135,3 +141,21 @@ async def test_an_input_that_doesnt_open_is_said_unreadable_never_read_as_absent
     state = answer.json()
     assert (state["read_back"], state["input"], state["seeds"]) == ("unreadable", None, None)
     assert state["request"]["id"] == str(request.id)
+
+
+async def test_an_input_whose_marks_record_is_missing_is_said_unreadable_never_shown_unredacted(
+    keyed_app, ready, owner_sessionmaker, api_sessionmaker, api_settings
+) -> None:
+    """The envelope opens, but nothing says where it is sensitive: the state answers, and shows nothing of it."""
+    ctx, wf = ready
+    request = (await simulate(api_sessionmaker, ctx, wf, api_settings, input={"token": TOKEN, "site": "a"})).request
+    async with owner_sessionmaker() as s, s.begin():
+        gone = await s.execute(text("delete from run_inputs where owner_run_id = :r and role = 'marks'"),
+                               {"r": request.id})  # fmt: skip
+    assert gone.rowcount == 1
+    viewer = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "viewer")
+    answer = await viewer.get(simulations(ctx, wf, request.id))
+    assert answer.status_code == 200, answer.text
+    state = answer.json()
+    assert (state["read_back"], state["input"], state["seeds"]) == ("unreadable", None, None)
+    assert TOKEN not in answer.text

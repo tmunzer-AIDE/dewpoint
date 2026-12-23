@@ -64,7 +64,7 @@ async def read(store: MemoryStore, run_id: str, value: Any) -> Any:
     async def fetch(claim_id: str) -> Any:
         return await store.fetch(TENANT, run_id, claim_id)
 
-    return (await resolve_value(value, fetch)).value
+    return await resolve_value(value, fetch)
 
 
 def measured(histories: list[WorkflowHistory]) -> dict[str, int]:

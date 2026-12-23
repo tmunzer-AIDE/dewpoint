@@ -12,8 +12,9 @@ The caller opens the transaction under the tenant's scope (`tenant_scope`), and 
 activity's server-built workflow id names (§3.3). Pointers and nested handles are the engine's (`engine.handles`):
 this module stores and returns whole values.
 
-A request's trigger envelope sits in `run_inputs` too (revision 7, §7.1), and is never a claim: no claim read and no
-grant ever serves it, and only `read_envelope`, following its request, opens it."""
+A request's trigger envelope sits in `run_inputs` too, and is never a claim: no claim read and no grant ever serves
+it, and only `read_envelope`, following its request, opens it. A value a schema marks sensitive stays in the envelope:
+the request's marks record says where, and reading the input back redacts it there."""
 
 import json
 import uuid
@@ -54,7 +55,6 @@ class ClaimConflictError(Exception):
 class NewClaim:
     id: uuid.UUID
     value: Any  # JSON; it may hold handles to claims made before it
-    sensitive_pointers: tuple[str, ...]  # the tainted pointers inside the value; "" is all of it
     owner_run_id: uuid.UUID
     root_run_id: uuid.UUID
 
@@ -62,7 +62,6 @@ class NewClaim:
 @dataclass(frozen=True)
 class Stored:
     value: Any
-    sensitive_pointers: tuple[str, ...]
     size: int = 0  # its ciphertext's bytes, where a grouped read knows them (`fetch_groups`)
 
 
@@ -79,7 +78,6 @@ async def _write(
         "tenant_id": tenant_id,
         "owner_run_id": new.owner_run_id,
         "root_run_id": new.root_run_id,
-        "sensitive_pointers": list(new.sensitive_pointers),
         "ciphertext": await cipher.seal(str(tenant_id), str(new.id), plain),
         **extra,
     }
@@ -122,12 +120,10 @@ async def _row(s: AsyncSession, claim_id: uuid.UUID) -> Any:
     """A claim's row, never an envelope's: a handle that names an envelope is refused as any unreadable claim is, and
     a grant that reaches one grants nothing (revision 7)."""
     claims = (
-        select(InputClaim.owner_run_id, InputClaim.sensitive_pointers, InputClaim.ciphertext).where(
+        select(InputClaim.owner_run_id, InputClaim.ciphertext).where(
             InputClaim.id == claim_id, InputClaim.role == "claim"
         ),
-        select(OutputClaim.owner_run_id, OutputClaim.sensitive_pointers, OutputClaim.ciphertext).where(
-            OutputClaim.id == claim_id
-        ),
+        select(OutputClaim.owner_run_id, OutputClaim.ciphertext).where(OutputClaim.id == claim_id),
     )
     for query in claims:
         found = (await s.execute(query)).first()
@@ -146,7 +142,7 @@ async def _may_read(s: AsyncSession, claim_id: uuid.UUID, run_id: uuid.UUID, own
 async def fetch(
     s: AsyncSession, cipher: ClaimCipher, tenant_id: uuid.UUID, *, run_id: uuid.UUID, claim_id: uuid.UUID
 ) -> Stored:
-    """A claim's whole value and its sensitive pointers, for `run_id`, its owner or a run it was granted to."""
+    """A claim's whole value, for `run_id`, its owner or a run it was granted to."""
     row = await _row(s, claim_id)
     if row is None or not await _may_read(s, claim_id, run_id, row.owner_run_id):
         raise ClaimUnavailableError("A claim this run may not read, or that doesn't exist.")
@@ -154,7 +150,7 @@ async def fetch(
         plain = await cipher.open(str(tenant_id), str(claim_id), row.ciphertext)
     except ClaimUnreadableError as e:
         raise ClaimUnavailableError("A claim that doesn't open under its tenant.") from e
-    return Stored(json.loads(plain), tuple(row.sensitive_pointers))
+    return Stored(json.loads(plain))
 
 
 GRANTS_PER_STATEMENT = 1_000  # 5 arguments a grant: a loop's 10,000 claimed outputs take 10 statements
@@ -212,10 +208,8 @@ async def fetch_groups(
     if any(c not in readable for c in claim_ids):
         raise ClaimUnavailableError("A claim this run may not read, or that doesn't exist.")
     for group in _groups(readable):
-        outputs = select(OutputClaim.id, OutputClaim.sensitive_pointers, OutputClaim.ciphertext).where(
-            OutputClaim.id.in_(group)
-        )
-        inputs = select(InputClaim.id, InputClaim.sensitive_pointers, InputClaim.ciphertext).where(
+        outputs = select(OutputClaim.id, OutputClaim.ciphertext).where(OutputClaim.id.in_(group))
+        inputs = select(InputClaim.id, InputClaim.ciphertext).where(
             InputClaim.id.in_(group), InputClaim.role == "claim"
         )
         rows = {row.id: row for row in await s.execute(outputs)}
@@ -226,8 +220,7 @@ async def fetch_groups(
                 plain = await cipher.open(str(tenant_id), str(claim_id), rows[claim_id].ciphertext)
             except ClaimUnreadableError as e:
                 raise ClaimUnavailableError("A claim that doesn't open under its tenant.") from e
-            out[claim_id] = Stored(json.loads(plain), tuple(rows[claim_id].sensitive_pointers),
-                                   readable[claim_id].size)  # fmt: skip
+            out[claim_id] = Stored(json.loads(plain), readable[claim_id].size)
         del rows
         yield out
 
@@ -259,14 +252,13 @@ async def write_envelope(
     s: AsyncSession, cipher: ClaimCipher, tenant_id: uuid.UUID, *, request_id: uuid.UUID, envelope: Any
 ) -> uuid.UUID:
     """A request's trigger envelope, encrypted as a claim is and owned by the request (whose id is its run's), and its
-    id, for the request row. It holds no tainted pointer: every sensitive value is a claim it holds by handle."""
+    id, for the request row."""
     envelope_id = uuid.uuid4()
     row = {
         "id": envelope_id,
         "tenant_id": tenant_id,
         "owner_run_id": request_id,
         "root_run_id": request_id,
-        "sensitive_pointers": [],
         "ciphertext": await cipher.seal(str(tenant_id), str(envelope_id), _plain(envelope)),
         "role": "envelope",
         "pointer": None,
@@ -305,7 +297,6 @@ async def _write_record(
         "tenant_id": tenant_id,
         "owner_run_id": request_id,
         "root_run_id": request_id,
-        "sensitive_pointers": [],
         "ciphertext": await cipher.seal(str(tenant_id), str(record_id), _plain(record)),
         "role": role,
         "pointer": None,
@@ -358,6 +349,29 @@ async def read_names_record(
     return await _read_record(s, cipher, tenant_id, request_id, "names") or {}
 
 
+async def write_marks_record(
+    s: AsyncSession, cipher: ClaimCipher, tenant_id: uuid.UUID, *, request_id: uuid.UUID, marks: list[str]
+) -> None:
+    """Where a request's input is sensitive: the JSON pointers of the parts its schema marked `x-sensitive` when it was
+    admitted, encrypted as a claim is and owned by the request. Reading the input back redacts them. Like its CSV
+    record, never a claim."""
+    await _write_record(s, cipher, tenant_id, request_id, "marks", marks)
+
+
+async def read_marks_record(
+    s: AsyncSession, cipher: ClaimCipher, tenant_id: uuid.UUID, *, request_id: uuid.UUID
+) -> list[str] | None:
+    """A request's sensitive pointers, in the caller's tenant; None for a request that has no such record: its input
+    can't be shown."""
+    row = (
+        await s.execute(select(InputClaim).where(InputClaim.owner_run_id == request_id, InputClaim.role == "marks"))
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    marks: list[str] = json.loads(await cipher.open(str(tenant_id), str(row.id), row.ciphertext))
+    return marks
+
+
 async def read_request_claim(
     s: AsyncSession, cipher: ClaimCipher, tenant_id: uuid.UUID, *, request_id: uuid.UUID, claim_id: uuid.UUID
 ) -> Stored:
@@ -365,7 +379,7 @@ async def read_request_claim(
     owned by the request, never its envelope; nothing else is read. Raises ClaimUnavailableError, as `fetch` does."""
     found = (
         await s.execute(
-            select(InputClaim.sensitive_pointers, InputClaim.ciphertext).where(
+            select(InputClaim.ciphertext).where(
                 InputClaim.id == claim_id, InputClaim.owner_run_id == request_id, InputClaim.role == "claim"
             )
         )
@@ -376,4 +390,4 @@ async def read_request_claim(
         plain = await cipher.open(str(tenant_id), str(claim_id), found.ciphertext)
     except ClaimUnreadableError as e:
         raise ClaimUnavailableError("A claim that doesn't open under its tenant.") from e
-    return Stored(json.loads(plain), tuple(found.sensitive_pointers))
+    return Stored(json.loads(plain))

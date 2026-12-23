@@ -138,7 +138,7 @@ async def admit(
     run_id = uuid.uuid4()
     schema = (version.graph.get("settings") or {}).get("input_schema", {"type": "object"})
     try:
-        envelope = await claim_input(
+        envelope, _ = await claim_input(
             s, keys or _NO_KEYS, tenant_id=tenant_id, run_id=run_id, root_run_id=run_id, schema=schema,
             value=trigger or {},
         )  # fmt: skip

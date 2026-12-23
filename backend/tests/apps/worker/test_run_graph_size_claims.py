@@ -68,6 +68,5 @@ async def test_a_cel_result_past_64_kib_is_claimed(env: WorkflowEnvironment) -> 
     assert result.status == "succeeded", result.error
     claimed = ClaimRef.of(result.outputs["r"])
     assert claimed is not None
-    held = store.claims[claimed.id]
-    assert (held.value, held.sensitive_pointers) == (["abcdefghij"] * 8_000, ())
+    assert store.claims[claimed.id].value == ["abcdefghij"] * 8_000
     assert await largest_payload(handle) < 65_536

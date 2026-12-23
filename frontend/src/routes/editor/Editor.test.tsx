@@ -93,7 +93,7 @@ beforeEach(() => {
     [`GET ${BASE}`, () => json(WORKFLOW)],
     [`PUT ${BASE}/draft`, () =>
       json({ draft_revision: 2, unpublished_changes: true, graph_hash: "h2", active_version_id: null, active_version_number: null })],
-    [`POST ${BASE}/validate`, () => json({ draft_revision: 1, valid: true, diagnostics: [], expressions: [], taint: { sites: [], declassified: [] } })],
+    [`POST ${BASE}/validate`, () => json({ draft_revision: 1, valid: true, diagnostics: [], expressions: [] })],
   ]);
   answers.set(`GET ${BASE}/versions`, () => json([]));
   answers.set(`POST ${BASE}/publish`, () => json({ version_id: "v1", number: 1, warnings: [] }, 201));
@@ -591,9 +591,9 @@ it("asks before Reload discards the version a conflict kept", async () => {
   expect(screen.queryByRole("button", { name: "transform" })).toBeNull();
 });
 
-const valid = (revision: number) => ({ draft_revision: revision, valid: true, diagnostics: [], expressions: [], taint: { sites: [], declassified: [] } });
+const valid = (revision: number) => ({ draft_revision: revision, valid: true, diagnostics: [], expressions: [] });
 const invalid = (revision: number, node: string | null) => ({
-  draft_revision: revision, valid: false, expressions: [], taint: { sites: [], declassified: [] },
+  draft_revision: revision, valid: false, expressions: [],
   diagnostics: [{ code: "config.invalid", message: "fields needs at least one entry", node, field: "/fields", fix: null, severity: "error" }],
 });  // prettier-ignore
 const checks = () => sent.filter((r) => r.path.endsWith("/validate")).length;
@@ -1429,49 +1429,42 @@ it("discards a deleted step's edits not applied, and says so", async () => {
   expect(screen.queryByRole("button", { name: /edits? not applied/ })).toBeNull();
 });
 
-/** A switch whose case b leads to a transform; `declassify`, the workflow's declassify entries, when given. */
-const switched = (declassify?: { node: string; field: string }[]) => ({
+/** A switch whose case b leads to a transform. */
+const switched = () => ({
   graph_format: 1,
   nodes: [
     { id: "id-pick", key: "pick", type: "flow.switch@1", config: { cases: [{ port: "a", when: formula("true") }, { port: "b", when: formula("false") }] }, position: { x: 0, y: 140 } },
     { id: "id-transform", key: "transform", type: "flow.transform@1", position: { x: 0, y: 280 } },
   ],
   edges: [{ from: { node: "id-pick", port: "b" }, to: { node: "id-transform" } }],
-  ...(declassify ? { settings: { declassify } } : {}),
 });  // prettier-ignore
 
-async function openSwitch(declassify?: { node: string; field: string }[]) {
+async function openSwitch() {
   answers.set("GET /api/v1/node-types", () => json([...TYPES, SWITCH]));
-  answers.set(`GET ${BASE}`, () => json({ ...WORKFLOW, draft: switched(declassify) }));
+  answers.set(`GET ${BASE}`, () => json({ ...WORKFLOW, draft: switched() }));
   await show();
   await userEvent.click(screen.getByRole("button", { name: "pick" }));
 }
 
-const declassifyOf = () => drawn.at(-1)!.doc.settings?.declassify;
-const drawerNote = () => within(screen.getByRole("complementary", { name: "pick" })).queryByRole("status")?.textContent ?? null;
 const undoInDrawer = async () => {
   await userEvent.click(screen.getByRole("heading", { name: "pick" }));
   await userEvent.keyboard("{Control>}z{/Control}");
 };
 
-it("moves a case's declassify entry with the case, in the move's undo step", async () => {
-  await openSwitch([{ node: "id-pick", field: "/cases/0/when" }]); // a's decision
+it("moves a case in one undo step", async () => {
+  await openSwitch();
   await userEvent.click(screen.getByRole("button", { name: "Move down: Cases, item 1" }));
   expect(stepConfig("pick")).toEqual({ cases: [{ port: "b", when: formula("false") }, { port: "a", when: formula("true") }] });
-  expect(declassifyOf()).toEqual([{ node: "id-pick", field: "/cases/1/when" }]); // still a's, never b's
-  expect(drawerNote()).toBeNull(); // followed: nothing to say
   await undoInDrawer();
-  expect(drawn.at(-1)!.doc).toEqual(switched([{ node: "id-pick", field: "/cases/0/when" }]));
-  await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}"); // redone: the entry follows a again
-  expect(declassifyOf()).toEqual([{ node: "id-pick", field: "/cases/1/when" }]);
+  expect(drawn.at(-1)!.doc).toEqual(switched());
+  await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}"); // redone
+  expect(stepConfig("pick")).toEqual({ cases: [{ port: "b", when: formula("false") }, { port: "a", when: formula("true") }] });
 });
 
-it("removes a declassify entry that named no case when a case is added where it points", async () => {
-  await openSwitch([{ node: "id-pick", field: "/cases/2/when" }]); // past the end: stale, a draft from before the fix
+it("adds a case with a port no other case has", async () => {
+  await openSwitch();
   await userEvent.click(screen.getByRole("button", { name: "Add to Cases" }));
   expect(stepConfig("pick")).toEqual({ cases: [{ port: "a", when: formula("true") }, { port: "b", when: formula("false") }, { port: "case_1" }] });
-  expect(declassifyOf()).toEqual([]); // never the new case's
-  expect(drawerNote()).toContain("Removed 1 declassify entry");
 });
 
 it("gives focus to the drawer's heading when an undo draws afresh the part it was in (the review)", async () => {
@@ -1486,92 +1479,23 @@ it("gives focus to the drawer's heading when an undo draws afresh the part it wa
   await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "pick" })));
 });
 
-it("says a declassify entry's removal, beyond the drawer", async () => {
-  const said: string[] = [];
-  const stop = onAnnounce((m) => said.push(m));
-  await openSwitch([{ node: "id-pick", field: "/cases/0/when" }]);
-  await userEvent.click(screen.getByRole("button", { name: "Remove: Cases, item 1" }));
-  stop();
-  expect(said).toContain(
-    "pick: Removed 1 declassify entry: the list item it named is gone, or was changed in an edit of the whole list. That " +
-      "decision is no longer declassified; Undo puts the entry back.",
-  );
-});
-
-/** a's decision declassified, and a JSON edit changing it typed into the cases: Escape applies it as it closes the
- * drawer, as Close does (#73), so its entry goes with the drawer closed. */
-async function closeOnChangedCase() {
-  await openSwitch([{ node: "id-pick", field: "/cases/0/when" }]);
-  await userEvent.click(within(screen.getByRole("group", { name: "Cases" })).getAllByRole("button", { name: "Edit as JSON" })[0]!);
-  await userEvent.clear(screen.getByLabelText("Cases"));
-  await userEvent.paste(JSON.stringify([{ port: "a", when: formula("trigger.n > 1") }, { port: "b", when: formula("false") }]));
-  await userEvent.keyboard("{Escape}");
-  expect(screen.queryByRole("complementary", { name: "pick" })).toBeNull();
-  expect(declassifyOf()).toEqual([]);
-}
-const removedOnScreen =
-  "pick: Removed 1 declassify entry: the list item it named is gone, or was changed in an edit of the whole list. That " +
-  "decision is no longer declassified; Undo puts the entry back.";
-
-it("shows a declassify entry's removal with its drawer closed: an edit applied as Escape closed it", async () => {
-  answers.set(`GET ${BASE}/export`, () => json({ format: "dewpoint.workflow", format_version: 1, name: "Nightly", graph: {}, bindings: [] }));
-  await closeOnChangedCase();
-  expect(screen.getByText(removedOnScreen).closest(".sr-only")).toBeNull(); // on the screen, not only said
-  await userEvent.click(screen.getByRole("button", { name: "Export" }));
-  await vi.waitFor(() => expect(downloads).toHaveLength(1));
-  expect(declassifyOf()).toEqual([]);
-  expect(screen.getByText(removedOnScreen).closest(".sr-only")).toBeNull(); // still there after the export
-  await userEvent.keyboard("{Control>}z{/Control}");
-  expect(declassifyOf()).toEqual([{ node: "id-pick", field: "/cases/0/when" }]);
-  expect(screen.queryByText(removedOnScreen)).toBeNull();
-});
-
-it("keeps showing a declassify entry's removal through a publication after it", async () => {
-  await closeOnChangedCase();
-  await confirmPublish(1); // it clears the notices when it starts
-  await screen.findByText("Saved · published as v1", {}, { timeout: 3000 });
-  expect(declassifyOf()).toEqual([]);
-  expect(screen.getByText(removedOnScreen).closest(".sr-only")).toBeNull();
-});
-
-it("never says the draft's removed declassify entries in a version's drawer", async () => {
-  answers.set(`GET ${BASE}/versions`, () => json([version(1, true)]));
-  answers.set(`GET ${BASE}/versions/v1`, () => json({ ...version(1, true), graph: switched(), expressions: [] }));
-  await openSwitch([{ node: "id-pick", field: "/cases/0/when" }]);
-  await userEvent.click(screen.getByRole("button", { name: "Remove: Cases, item 1" }));
-  expect(drawerNote()).toContain("Removed 1 declassify entry"); // the draft's drawer
-  await userEvent.click(screen.getByRole("button", { name: "Versions" }));
-  await userEvent.click(await screen.findByRole("button", { name: "View version 1" }));
-  await screen.findByText("Viewing version 1, read only. The draft is unchanged.");
-  await userEvent.click(screen.getByRole("button", { name: "pick" }));
-  expect(drawerNote()).toBeNull(); // the version's drawer: nothing was removed from it
-});
-
-it("removes a removed case's declassify entry, says so in the drawer, and an undo brings both back", async () => {
-  await openSwitch([{ node: "id-pick", field: "/cases/0/when" }, { node: "id-pick", field: "/cases/1/when" }]);
+it("removes a case, and an undo brings it back", async () => {
+  await openSwitch();
   await userEvent.click(screen.getByRole("button", { name: "Remove: Cases, item 1" })); // a, which has no edge
   expect(stepConfig("pick")).toEqual({ cases: [{ port: "b", when: formula("false") }] });
-  expect(declassifyOf()).toEqual([{ node: "id-pick", field: "/cases/0/when" }]); // b's, never a's on b
-  expect(drawerNote()).toBe(
-    "Removed 1 declassify entry: the list item it named is gone, or was changed in an edit of the whole list. That " +
-      "decision is no longer declassified; Undo puts the entry back.",
-  );
   await undoInDrawer();
-  expect(drawn.at(-1)!.doc).toEqual(switched([{ node: "id-pick", field: "/cases/0/when" }, { node: "id-pick", field: "/cases/1/when" }]));
-  expect(drawerNote()).toBeNull();
+  expect(drawn.at(-1)!.doc).toEqual(switched());
 });
 
-it("removes a case with edges and its declassify entry once asked", async () => {
-  await openSwitch([{ node: "id-pick", field: "/cases/1/when" }]); // b's
+it("removes a case with edges once asked", async () => {
+  await openSwitch();
   await userEvent.click(screen.getByRole("button", { name: "Remove: Cases, item 2" }));
   await userEvent.click(within(screen.getByRole("dialog", { name: "Remove a port" })).getByRole("button", { name: "Remove" }));
   expect(stepConfig("pick")).toEqual({ cases: [{ port: "a", when: formula("true") }] });
-  expect(declassifyOf()).toEqual([]);
-  expect(drawerNote()).toContain("Removed 1 declassify entry");
 });
 
-it("follows a case a JSON edit of the cases keeps as it was, and removes, saying so, the entry of one it changed", async () => {
-  await openSwitch([{ node: "id-pick", field: "/cases/0/when" }, { node: "id-pick", field: "/cases/1/when" }]);
+it("writes a JSON edit of the cases that reorders them and changes one", async () => {
+  await openSwitch();
   await userEvent.click(within(screen.getByRole("group", { name: "Cases" })).getAllByRole("button", { name: "Edit as JSON" })[0]!);
   const text = screen.getByLabelText("Cases");
   await userEvent.clear(text);
@@ -1579,8 +1503,6 @@ it("follows a case a JSON edit of the cases keeps as it was, and removes, saying
   await userEvent.paste(JSON.stringify([{ port: "b", when: formula("false") }, { port: "a", when: formula("trigger.n > 1") }]));
   await userEvent.tab();
   expect(stepConfig("pick")).toEqual({ cases: [{ port: "b", when: formula("false") }, { port: "a", when: formula("trigger.n > 1") }] });
-  expect(declassifyOf()).toEqual([{ node: "id-pick", field: "/cases/0/when" }]); // b's; a's changed decision isn't declassified
-  expect(drawerNote()).toContain("Removed 1 declassify entry");
 });
 
 it("renames a case's port in place, its edges following", async () => {
@@ -1809,7 +1731,7 @@ it("disables an open rename when the draft can't change, and never says it renam
 
 /** A check that found these problems. */
 const found = (...diagnostics: { message: string; field: string }[]) => ({
-  draft_revision: 1, valid: false, expressions: [], taint: { sites: [], declassified: [] },
+  draft_revision: 1, valid: false, expressions: [],
   diagnostics: diagnostics.map((d) => ({ code: "config.invalid", node: "id-each", fix: null, severity: "error", ...d })),
 });  // prettier-ignore
 
@@ -2003,90 +1925,14 @@ it("keeps a formula past the limit out of the draft, held and counted, never cut
   expect(screen.getByRole("button", { name: "1 edit not applied" })).toBeTruthy();
 });
 
-// 4c-2b: the steps a check says may not run (ledger ruling 116), and declassifying a decision from the toolbar.
+// The steps a check says may not run.
 it("tells the canvas the steps the current check says may not run", async () => {
   answers.set(`GET ${BASE}`, () => json({ ...WORKFLOW, draft: draftWith("a", "b") }));
   answers.set(`POST ${BASE}/validate`, () =>
-    json({ draft_revision: 1, valid: true, diagnostics: [], expressions: [], conditional_steps: ["id-b"], taint: { sites: [], declassified: [] } }));
+    json({ draft_revision: 1, valid: true, diagnostics: [], expressions: [], conditional_steps: ["id-b"] }));
   await show();
   const canvas = await screen.findByRole("group", { name: "Workflow steps" });
   await vi.waitFor(() => expect(canvas.dataset.conditional).toBe(idKey("id-b")));
-});
-
-it("declassifies a decision from the toolbar's Declassify, and the draft saves the entry", async () => {
-  answers.set(`GET ${BASE}`, () => json({ ...WORKFLOW, draft: draftWith("a") }));
-  answers.set(`POST ${BASE}/validate`, () =>
-    json({
-      // The revision checked: the saved one, 2 once the entry is saved (the PUT's answer).
-      draft_revision: sent.some((r) => r.method === "PUT") ? 2 : 1,
-      valid: false, expressions: [], conditional_steps: [], taint: { sites: [{ node: "id-a", field: "/x" }], declassified: [] },
-      diagnostics: [{ code: "taint.undeclassified", severity: "error", node: "id-a", field: "/x", message: "This decision reads sensitive data, so the branch taken becomes visible.", fix: null }],
-    }));  // prettier-ignore
-  await show();
-  await userEvent.click(await screen.findByRole("button", { name: "Declassify" }));
-  const panel = screen.getByRole("complementary", { name: "Declassify" });
-  await userEvent.click(within(panel).getByLabelText(/may be visible in run history/));
-  await userEvent.click(within(panel).getByRole("button", { name: "Declassify this decision" }));
-  await vi.waitFor(() => expect(sent.find((r) => r.method === "PUT")).toBeTruthy(), { timeout: 3000 });
-  const put = sent.find((r) => r.method === "PUT")!;
-  expect((put.body as GraphDoc).settings?.declassify).toEqual([{ node: "id-a", field: "/x" }]);
-  expect(within(panel).getByText("Declassified · 1")).toBeTruthy();
-  // Checked again after the save: the server still names the decision (the fake does), listed now: none to make.
-  expect(await within(panel).findByText("Needs your decision · 0")).toBeTruthy();
-});
-
-it("offers a switch case's decision again when its entry doesn't name the case's port (#78), and saves the port", async () => {
-  answers.set("GET /api/v1/node-types", () => json([...TYPES, SWITCH]));
-  answers.set(`GET ${BASE}`, () => json({ ...WORKFLOW, draft: switched([{ node: "id-pick", field: "/cases/1/when" }]) }));
-  answers.set(`POST ${BASE}/validate`, () =>
-    json({
-      draft_revision: sent.some((r) => r.method === "PUT") ? 2 : 1,
-      valid: false, expressions: [], conditional_steps: [], taint: { sites: [{ node: "id-pick", field: "/cases/1/when" }], declassified: [] },
-      diagnostics: [
-        { code: "taint.undeclassified", severity: "error", node: "id-pick", field: "/cases/1/when", message: "This decision reads sensitive data, so the port taken becomes visible.", fix: null },
-        { code: "taint.case_declassify", severity: "error", node: null, field: "/settings/declassify/0", message: "This entry doesn't name the case at its place: a switch case's decision is declassified by its port, so a reordered case keeps or loses its own.", fix: "Declassify the case's decision again." },
-      ],
-    }));  // prettier-ignore
-  await show();
-  await userEvent.click(await screen.findByRole("button", { name: "Declassify" }));
-  const panel = screen.getByRole("complementary", { name: "Declassify" });
-  expect(await within(panel).findByText("Needs your decision · 1")).toBeTruthy(); // a draft written before #78
-  await userEvent.click(within(panel).getByLabelText(/may be visible in run history/));
-  await userEvent.click(within(panel).getByRole("button", { name: "Declassify this decision" }));
-  await vi.waitFor(() => expect(sent.find((r) => r.method === "PUT")).toBeTruthy(), { timeout: 3000 });
-  const put = sent.find((r) => r.method === "PUT")!;
-  expect((put.body as GraphDoc).settings?.declassify).toEqual([{ node: "id-pick", field: "/cases/1/when", port: "b" }]);
-});
-
-it("goes back to the toolbar's Declassify when Escape closes its panel (#85)", async () => {
-  answers.set(`GET ${BASE}`, () => json({ ...WORKFLOW, draft: draftWith("a") }));
-  answers.set(`POST ${BASE}/validate`, () =>
-    json({
-      draft_revision: 1, valid: false, expressions: [], conditional_steps: [], taint: { sites: [{ node: "id-a", field: "/x" }], declassified: [] },
-      diagnostics: [{ code: "taint.undeclassified", severity: "error", node: "id-a", field: "/x", message: "This decision reads sensitive data, so the branch taken becomes visible.", fix: null }],
-    }));  // prettier-ignore
-  await show();
-  await userEvent.click(await screen.findByRole("button", { name: "Declassify" }));
-  await screen.findByRole("complementary", { name: "Declassify" });
-  await userEvent.keyboard("{Escape}"); // at once: the panel took focus as it opened
-  expect(screen.queryByRole("complementary", { name: "Declassify" })).toBeNull();
-  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Declassify" })));
-});
-
-it("lands on Versions when Declassify closes after its last entry is removed (the final review)", async () => {
-  answers.set(`GET ${BASE}`, () => json({ ...WORKFLOW, draft: { ...draftWith("a"), settings: { declassify: [{ node: "id-a", field: "/x" }] } } }));
-  answers.set(`POST ${BASE}/validate`, () =>
-    json({
-      draft_revision: sent.some((r) => r.method === "PUT") ? 2 : 1,
-      valid: true, expressions: [], conditional_steps: [], taint: { sites: [], declassified: [] },
-      diagnostics: [{ code: "taint.stale_declassify", severity: "warning", node: null, field: "/settings/declassify/0", message: "This entry declassifies nothing: it isn't a decision that reads sensitive data.", fix: "Remove it." }],
-    }));  // prettier-ignore
-  await show();
-  await userEvent.click(await screen.findByRole("button", { name: "Declassify" }));
-  const panel = screen.getByRole("complementary", { name: "Declassify" });
-  await userEvent.click(within(panel).getByRole("button", { name: /^Remove / }));
-  await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
-  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Versions" })));
 });
 
 describe("the Triggers panel (4c-3b)", () => {

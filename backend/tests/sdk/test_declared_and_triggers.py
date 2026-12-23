@@ -126,7 +126,7 @@ class Generated(Node):
 def test_a_node_declared_by_schema_shows_both_schemas_as_declared() -> None:
     m = node_manifest(Generated)
     assert m["config_schema"] == CONFIG
-    assert m["output_schema"] == OUTPUT  # as declared: an open object stays open, its undeclared keys tainted
+    assert m["output_schema"] == OUTPUT  # as declared: an open object stays open
     assert dump_output(Generated.Output.model_validate({"id": "a", "more": True})) == {"id": "a", "more": True}
 
 

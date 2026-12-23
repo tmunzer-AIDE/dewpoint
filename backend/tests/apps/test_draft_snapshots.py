@@ -14,7 +14,7 @@ from dewpoint.core.http import TenantContext
 from dewpoint.core.models.workflows import DraftSnapshot
 from dewpoint.core.workflows import drafts, service
 from dewpoint.engine import ENGINE_ABI
-from tests.apps.test_workflow_ops import ECHO_GRAPH, actor, create, declassifying_graph, publish, save
+from tests.apps.test_workflow_ops import ECHO_GRAPH, actor, create, publish, save
 from tests.support.graphs import G
 from tests.support.registry import sync_test_plugins
 
@@ -51,7 +51,7 @@ async def test_a_draft_is_frozen_as_its_version_would_be(
     v = (await publish(api_sessionmaker, ctx, wf_id, api_settings)).version
     assert v is not None
     same = ("graph", "node_refs", "engine_abi", "cel_profile", "subflow_version_ids", "input_schema", "output_schema",
-            "vars_schema", "expressions", "tainted_sites", "output_taint",
+            "vars_schema", "expressions",
             "closure_workflow_ids", "closure_node_refs", "closure_cel_profiles", "closure_depth", "graph_hash",
             "version_hash", "connection_ids")  # fmt: skip
     assert {f: getattr(s, f) for f in same} == {f: getattr(v, f) for f in same}
@@ -86,20 +86,6 @@ async def test_another_engine_build_freezes_a_snapshot_of_its_own(
     monkeypatch.setattr(workflow_ops, "ENGINE_ABI", ENGINE_ABI + 1)
     later = await snapshot(api_sessionmaker, ctx, wf_id, api_settings)
     assert later.id != first.id and (later.engine_abi, first.engine_abi) == (ENGINE_ABI + 1, ENGINE_ABI)
-
-
-async def test_a_simulation_refuses_an_undeclassifiable_draft(
-    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings
-) -> None:
-    """Spec §6.3, step 4: what can't run blocks it; `declassify.forbidden` in a simulation's words."""
-    await sync_test_plugins(admin_sessionmaker)
-    editor = await actor(owner_sessionmaker)
-    declassifying = await create(api_sessionmaker, editor, declassifying_graph(), name="d")
-    out = await freeze(api_sessionmaker, editor, declassifying, api_settings)
-    assert out.new is None and [(d.code, d.field) for d in out.blocking] == [
-        ("declassify.forbidden", "/settings/declassify")
-    ]
-    assert out.blocking[0].message.startswith("Simulating a draft that declassifies sensitive data needs")
 
 
 async def test_a_snapshot_is_seen_only_within_its_tenant(

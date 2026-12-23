@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The trigger schema (engine 2b spec §8.1): one pure function of a version's settings, its `input_schema` plus, for a
-version that declares a CSV, `rows` (closed row objects, sensitive columns marked) and `row_count`. Publish types,
-taints and checks every `trigger.*` read against it. `rows` and `row_count` are reserved: publish refuses them as input
+version that declares a CSV, `rows` (closed row objects, sensitive columns marked) and `row_count`. Publish types
+and checks every `trigger.*` read against it. `rows` and `row_count` are reserved: publish refuses them as input
 properties, CSV or not, and a version declaring a CSV can't be a sub-flow's or a failure handler's target, since only a
 CSV upload supplies its rows."""
 
@@ -13,6 +13,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from dewpoint.engine.graph.csv import trigger_schema
+from dewpoint.engine.graph.scope import scope
 from dewpoint.engine.graph.validate import SubflowInfo, ValidationContext, ValidationResult, validate
 from dewpoint.plugins.flow import PLUGIN
 from tests.support.catalog import catalog
@@ -97,11 +98,13 @@ def test_publish_types_the_rows_their_count_and_each_item() -> None:
     assert [c for c, _ in codes(loop(("a", ref("item.mac"))))] == ["ref.conditional"]  # an optional column
 
 
-def test_a_sensitive_column_taints_its_cells_and_nothing_else() -> None:
-    result = check(loop(("a", ref("item.psk")), ("b", ref("item.site")), ("c", cel("trigger.row_count"))))
-    assert result.ok, result.diagnostics
-    # the loop reads the rows whole, so its `items` is tainted (§4.1); their length is public (§4.3)
-    assert {(n, f) for n, f in result.tainted_sites} == {(str(nid("a")), "/value"), (str(nid("l")), "/items")}
+def test_a_sensitive_column_marks_its_cells_and_nothing_else() -> None:
+    g = loop(("a", ref("item.psk")), ("b", ref("item.site")), ("c", cel("trigger.row_count")))
+    assert check(g).ok, check(g).diagnostics
+    read = scope(g.build(), ValidationContext(catalog=CAT), nid("a"), "/value").entries
+    # the rows, and an item, hold the column; the other columns and the rows' count don't
+    assert {e.path for e in read if e.sensitive} == {"trigger", "trigger.rows", "item", "item.psk"}
+    assert {"trigger.note", "trigger.row_count", "item.site", "item.vlan"} <= {e.path for e in read if not e.sensitive}
 
 
 @pytest.mark.parametrize("name", ["rows", "row_count"])
@@ -115,7 +118,7 @@ def test_rows_and_row_count_are_reserved_input_properties(name: str, csv: bool) 
 
 
 def csv_child(declares_csv: bool) -> SubflowInfo:
-    return SubflowInfo(W, V, {"type": "object"}, {"type": "object", "properties": {}}, {}, declares_csv=declares_csv)
+    return SubflowInfo(W, V, {"type": "object"}, {"type": "object", "properties": {}}, declares_csv=declares_csv)
 
 
 def test_a_version_declaring_a_csv_is_no_sub_flows_target() -> None:
@@ -147,7 +150,7 @@ CLOSED = {"properties": {"note": {"type": "string"}}, "additionalProperties": Fa
         ({"propertyNames": {"maxLength": 3}}, "propertyNames"),
         ({"maxProperties": 1}, "maxProperties"),
         ({"dependentRequired": {"rows": ["note"]}}, "dependentRequired"),
-        ({"x-sensitive": True}, "x-sensitive"),  # would taint the count that's public
+        ({"x-sensitive": True}, "x-sensitive"),  # would mark the count, which is public
     ],
 )
 def test_a_csv_needs_an_input_schema_that_cant_refuse_its_rows(root: dict[str, Any], keywords: str) -> None:

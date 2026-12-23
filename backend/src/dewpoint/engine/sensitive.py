@@ -4,15 +4,14 @@
 `patternProperties` schema of its object (no regex runs: over-marking, never a leak), at a tuple's position
 (`prefixItems`); a map whose keys are sensitive (`propertyNames`) is sensitive whole.
 
-The projection redacts with it (`engine.runtime.projection`), and publish checks literals with it (§3.8). Taint and
-claiming (engine 2b spec §3.5, §4.1) go further: a position the schema doesn't declare is sensitive too, since unknown
-counts as sensitive (`engine.taint`)."""
+The projection and the run's input read back redact with it (`engine.runtime.projection`), the strings at those
+positions join the run tree's secret index, and publish checks literals with it. A position the schema doesn't declare
+isn't sensitive."""
 
-import enum
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from dewpoint.engine.handles import escape
+from dewpoint.engine.handles import escape, tokens
 
 SENSITIVE = "x-sensitive"
 SECRET_INDEX_LIMIT = "secret_index_limit"  # noqa: S105 - a code: as core.claims.secret_index's (a test keeps them equal)
@@ -20,15 +19,7 @@ MIN_SECRET = 4  # a secret's characters, at least: shorter values would match or
 _MAX_DEPTH = 64  # a schema that refers to itself ends here
 
 
-class Some(enum.Enum):
-    """A path segment where publish can't tell which part: any element of a list, any value of a map."""
-
-    ITEM = "item"
-    VALUE = "value"
-
-
-ITEM, VALUE = Some.ITEM, Some.VALUE
-Part = str | int | Some
+Part = str | int
 
 
 def resolve(root: Mapping[str, Any], ref: str) -> Any:
@@ -144,18 +135,12 @@ def marked_positions(
 
 
 def _step(branches: list[Mapping[str, Any]], part: Part) -> list[Any]:
-    """The schemas that may govern the part `part` of a value the branches govern: at `ITEM`, any element (`items`
-    and every tuple position); at `VALUE`, any key's value (every property, a pattern, `additionalProperties`)."""
-    if part is Some.ITEM:
-        return _elements(branches)
-    if part is Some.VALUE:
-        return _values(branches)
+    """The schemas that may govern the part `part` of a value the branches govern."""
     return elements(branches, part) if isinstance(part, int) else children(branches, part)
 
 
 def is_marked(schema: Mapping[str, Any], path: tuple[Part, ...], root: Mapping[str, Any] | None = None) -> bool:
-    """Whether the position at `path` lies at or under a part the schema marks sensitive (at `ITEM` or `VALUE`, under
-    any of the parts it may be)."""
+    """Whether the position at `path` lies at or under a part the schema marks sensitive."""
     resolve_in = root if root is not None else schema
     schemas: list[Any] = [schema]
     for depth in range(len(path) + 1):
@@ -222,15 +207,6 @@ def may_hold_marked(schema: Mapping[str, Any], path: tuple[Part, ...], root: Map
     return False
 
 
-def keys_marked(schema: Mapping[str, Any], path: tuple[Part, ...], root: Mapping[str, Any] | None = None) -> bool:
-    """Whether the schema marks the keys of a map written at `path` (`propertyNames`). A map at a marked position, or
-    one whose key's value is marked, doesn't make its keys sensitive: an object of references there writes no
-    literal, its keys included (they're structure)."""
-    resolve_in = root if root is not None else schema
-    branches = [b for s in _schemas_at(schema, path, resolve_in) for b in expand(s, resolve_in)]
-    return keys_sensitive(branches, resolve_in)
-
-
 def marked_positions_at(
     value: Any, schema: Mapping[str, Any], path: tuple[str | int, ...], root: Mapping[str, Any] | None = None
 ) -> list[str]:
@@ -241,3 +217,26 @@ def marked_positions_at(
     out: list[str] = []
     _marked(value, _schemas_at(schema, path, resolve_in), resolve_in, "", out, ())
     return out
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value] if len(value) >= MIN_SECRET else []
+    if isinstance(value, dict):
+        return [t for k, v in value.items() for t in (*_strings(k), *_strings(v))]
+    if isinstance(value, list):
+        return [t for v in value for t in _strings(v)]
+    return []
+
+
+def marked_strings(value: Any, schema: Mapping[str, Any]) -> list[str]:
+    """The strings of MIN_SECRET characters or more, keys included, that `value` holds where `schema` marks it
+    sensitive, sorted: what the run tree's secret index takes, so text that repeats one is masked where a run is
+    shown. A position the schema doesn't declare doesn't count."""
+    out: set[str] = set()
+    for pointer in marked_positions(value, schema):
+        found: Any = value
+        for token in tokens(pointer):
+            found = found[int(token)] if isinstance(found, list) else found[token]
+        out.update(_strings(found))
+    return sorted(out)

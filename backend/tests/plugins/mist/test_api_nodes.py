@@ -2,7 +2,7 @@
 """Any endpoint (plugins-3 D14): `mist.api.read` (GET, no side effect) and `mist.api.write` (any other method, always
 ambiguous) reach only what the policy map allows them, inside the connection's scope: the org the connection's, a
 site checked to be its org's; the always-refused routes refused whatever the map says; path values checked, the query
-and the body checked against the operation's description; the answer undeclared, so tainted whole."""
+and the body checked against the operation's description; the answer undeclared."""
 
 import dataclasses
 import uuid
@@ -12,9 +12,8 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from dewpoint.apps.worker.claims import config_secrets
 from dewpoint.engine.graph.validate import ValidationContext, validate
-from dewpoint.engine.sensitive import marked_positions
+from dewpoint.engine.sensitive import marked_positions, marked_strings
 from dewpoint.plugins.mist import PLUGIN, api, policy, routing
 from dewpoint.plugins.mist.schemas import secret_name
 from dewpoint.sdk import FatalError, Node, SideEffect, node_manifest
@@ -208,32 +207,26 @@ def test_a_generic_writes_secret_named_fields_are_sensitive_at_any_depth(
     found = [d for d in validate(g.build(), ValidationContext(catalog=catalog(PLUGIN))).diagnostics
              if d.code == "sensitive.literal"]  # fmt: skip
     assert [d.field for d in found] == marked
-    assert config_secrets(raw, schema) == sorted({v for v in ("LiteralSecret123", "x1234", "t0k3n-value")
+    assert marked_strings(raw, schema) == sorted({v for v in ("LiteralSecret123", "x1234", "t0k3n-value")
                                                   if v in repr(body)})  # fmt: skip
 
 
 @pytest.mark.parametrize(
     ("body", "refused"),
     [
-        ('{"ssid": "corp", "passphrase": trigger.psk}', False),  # a constant at a plain field writes nothing secret
-        ('{"ssid": trigger.s, "passphrase": "psk-" + trigger.psk}', True),  # a prefix written at the secret one
+        ('{"ssid": "corp", "passphrase": "psk-12345"}', True),  # it reads nothing: a fixed body, secret fields and all
+        ('{"ssid": "corp", "auth": {"type": "psk", "psk": "psk-12345"}}', True),
+        ('{"ssid": "corp", "passphrase": trigger.psk}', False),
+        ('{"ssid": trigger.s, "passphrase": "psk-" + trigger.psk}', False),
         ('{"ssid": "corp", "auth": {"type": "psk", "psk": trigger.psk}}', False),
-        ('{"ssid": "corp", "auth": {"type": "psk", "psk": trigger.psk + "-v2"}}', True),
-        # the fresh review's Medium: an element's place is kept where its index is lost, so a list built by a macro
-        # or a concatenation is checked part by part, as the written list is
+        ('{"ssid": "corp", "auth": {"type": "psk", "psk": trigger.psk + "-v2"}}', False),
         ('{"ssid": "corp", "wlans": trigger.lst.map(x, {"name": "corp-" + x.name, "psk": x.psk})}', False),
         ('{"ssid": "corp", "vlan_ids": [1, 2] + [trigger.n]}', False),
-        ('{"ssid": "corp", "wlans": trigger.lst.map(x, {"name": x.name, "psk": "psk-" + x.psk})}', True),
-        (
-            '{"ssid": "corp", "passphrase": sortedKeys(google.protobuf.Struct{fields: {"s3cr3t-value": trigger.s}})'
-            "[0]}",
-            True,
-        ),  # fmt: skip
     ],
 )
-def test_a_formula_body_is_refused_only_where_its_constant_lands_at_a_secret_field(body: str, refused: bool) -> None:
-    """Issue #79: a body built by a formula is checked part by part, as a written body is: a constant at `ssid` is
-    fine, one carried into `passphrase` or `auth.psk` isn't."""
+def test_a_formula_body_is_refused_only_when_it_reads_no_run_data(body: str, refused: bool) -> None:
+    """A body built by a formula that reads nothing is a fixed value, refused as a written body with a secret field
+    is. One that reads the run publishes, whatever constants it also writes."""
     raw = {"connection": str(uuid.uuid4()), "method": "POST", "path": f"/api/v1/orgs/{ORG}/psks", "body": cel(body)}
     g = G().node("a", "mist.api.write@1", raw)
     secret = {"type": "string", "x-sensitive": True}

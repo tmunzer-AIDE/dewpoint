@@ -31,14 +31,18 @@ READS = (
     .node("e", "testkit.echo@1", {"value": 1})
     .node("f", "flow.transform@1", {"fields": {"k": cel("1 + 1")}})
     .node("g", "flow.transform@1", {"fields": {"k": cel("1 + 1")}})
+    .node("s", "flow.transform@1", {"fields": {"k": ref("trigger.token")}})
     .node("b", "flow.transform@1", {"fields": {
         "m": ref("steps.a.output.n"), "t": ref("trigger.site"), "u": ref("steps.e.output.value"),
         "v": ref("steps.c.output.k"), "w": ref("steps.d.output.k"), "x": ref("steps.f.output.k"),
-        "y": ref("steps.g.output.k"),
+        "y": ref("steps.g.output.k"), "z": ref("steps.s.output.k"),
     }})
-    .edge("a", "b").edge("c", "b").edge("d", "b").edge("e", "b").edge("f", "b").edge("g", "b").data()
-    | {"settings": {"input_schema": {"type": "object", "properties": {"site": {"type": "string"}},
-                                     "required": ["site"]}}}
+    .edge("a", "b").edge("c", "b").edge("d", "b").edge("e", "b").edge("f", "b").edge("g", "b").edge("s", "b").data()
+    | {"settings": {"input_schema": {
+        "type": "object",
+        "properties": {"site": {"type": "string"}, "token": {"type": "string", "x-sensitive": True}},
+        "required": ["site", "token"],
+    }}}
 )  # fmt: skip
 
 
@@ -118,6 +122,7 @@ async def test_each_seed_is_prefilled_from_its_steps_own_faithful_sample_or_type
     ctx, wf = await published(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings, READS)
     await sampled(owner_sessionmaker, ctx, wf, {
         "a": {"n": 2}, "c": {"k": "[redacted]"}, "d": {"k": "two"}, "e": {"value": 1}, "g": {"other": 1},
+        "s": {"k": "shown"},
     })  # fmt: skip
     editor = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
     answer = await editor.get(url(ctx, wf, f"steps/{nid('b')}/seeds"), params={"revision": 1})
@@ -131,13 +136,14 @@ async def test_each_seed_is_prefilled_from_its_steps_own_faithful_sample_or_type
     assert {k: e["prefill"] for k, e in entries.items()} == {
         "/steps/a/output/n": {"state": "prefilled", "value": 2, "reason": None},
         "/trigger/site": {"state": "typed", "value": None, "reason": "not_step_output"},
-        "/steps/e/output/value": {"state": "typed", "value": None, "reason": "sensitive"},  # an echo's: tainted
+        "/steps/e/output/value": {"state": "prefilled", "value": 1, "reason": None},  # an echo's: nothing marks it
+        "/steps/s/output/k": {"state": "typed", "value": None, "reason": "sensitive"},  # the sensitive input, passed on
         "/steps/c/output/k": {"state": "typed", "value": None, "reason": "not_faithful"},
         "/steps/d/output/k": {"state": "typed", "value": None, "reason": "doesnt_fit"},
         "/steps/f/output/k": {"state": "typed", "value": None, "reason": "no_sample"},
         "/steps/g/output/k": {"state": "typed", "value": None, "reason": "not_in_sample"},
     }
-    assert entries["/steps/e/output/value"]["sensitive"] is True
+    assert {k: e["sensitive"] for k, e in entries.items() if e["sensitive"]} == {"/steps/s/output/k": True}
 
 
 async def test_the_seeds_read_validates_the_draft_first_and_says_why_a_step_cant_run_alone(

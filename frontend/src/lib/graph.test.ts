@@ -28,7 +28,7 @@ const doc = (): GraphDoc => ({
     { id: "b", key: "b", type: "vendor.unknown@3", config: { secret_looking: "kept" }, position: { x: 0, y: 140 } },
   ],
   edges: [{ from: { node: "a", port: "out" }, to: { node: "b" } }],
-  settings: { input_schema: { type: "object" }, declassify: [{ node: "b", field: "/x" }] },
+  settings: { input_schema: { type: "object" } },
 });  // prettier-ignore
 
 describe("ports", () => {
@@ -85,14 +85,14 @@ describe("inserting on an edge", () => {
 });
 
 describe("deleting", () => {
-  it("removes the step, its edges and its declassify entries, and heals a chain through it", () => {
+  it("removes the step and its edges, keeps the settings, and heals a chain through it", () => {
     const chain: GraphDoc = { ...doc(), nodes: [...doc().nodes!, { id: "c", key: "c", type: "flow.transform@1" }],
       edges: [...doc().edges!, { from: { node: "b", port: "out" }, to: { node: "c" } }] };  // prettier-ignore
     const { doc: next, healed } = deleteNode(chain, "b");
     expect(next.nodes!.map((n) => n.id)).toEqual(["a", "c"]);
     expect(next.edges!.map(edgeId)).toEqual(["a:out->c"]);
     expect(healed && edgeId(healed)).toBe("a:out->c");
-    expect(next.settings!.declassify).toEqual([]);
+    expect(next.settings).toEqual({ input_schema: { type: "object" } });
   });
 
   it("heals nothing when the step joins or forks", () => {
@@ -159,7 +159,6 @@ describe("step ids by UUID identity", () => {
       { id: B, key: "b", type: "flow.transform@1", position: { x: 0, y: 280 } },
     ],
     edges: [{ from: { node: spell(A), port: "out" }, to: { node: spell(B) } }],
-    settings: { declassify: [{ node: spell(B), field: "/x" }] },
   });
 
   it.each(SPELLINGS)("draws an edge whose ends are spelt %s, its target no entry", (_, spell) => {
@@ -171,10 +170,9 @@ describe("step ids by UUID identity", () => {
     expect(edgeId(d.edges![0]!)).toBe(`${A}:out->${B}`);
   });
 
-  it.each(SPELLINGS)("deletes a step with its edges and declassify entries spelt %s", (_, spell) => {
+  it.each(SPELLINGS)("deletes a step with its edges spelt %s", (_, spell) => {
     const { doc: next } = deleteNode(aliased(spell), B);
     expect(next.edges).toEqual([]);
-    expect(next.settings!.declassify).toEqual([]);
     expect(deleteNode(aliased(spell), spell(A)).doc.nodes!.map((n) => n.key)).toEqual(["b"]);
   });
 

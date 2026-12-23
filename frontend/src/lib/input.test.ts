@@ -113,7 +113,7 @@ describe("the fields' order (#144: stored JSON keeps no key order)", () => {
 });
 
 describe("the draft's settings", () => {
-  const doc: GraphDoc = { graph_format: 1, nodes: [], edges: [], settings: { declassify: [], input_schema: SCHEMA } };
+  const doc: GraphDoc = { graph_format: 1, nodes: [], edges: [], settings: { outputs: {}, input_schema: SCHEMA } };
 
   it("reads the input, an empty object schema when there's none", () => {
     expect(inputOf(doc)).toBe(SCHEMA);
@@ -122,7 +122,7 @@ describe("the draft's settings", () => {
 
   it("sets and removes settings keys, keeping the others", () => {
     const next = setSettings(doc, { input_schema: { type: "object" }, csv: undefined });
-    expect(next.settings).toEqual({ declassify: [], input_schema: { type: "object" } });
+    expect(next.settings).toEqual({ outputs: {}, input_schema: { type: "object" } });
     expect(setSettings({ graph_format: 1 }, { csv: { columns: [] } }).settings).toEqual({ csv: { columns: [] } });
   });
 });

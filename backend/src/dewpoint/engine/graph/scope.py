@@ -6,6 +6,7 @@ it, and the guards a formula needs to read it safely.
 It asks the validator's own analysis (`analyze`) and resolver, never a copy of their rules, so the editor's data tree
 and validation can't disagree. It writes nothing, and its questions leave no diagnostics behind."""
 
+import dataclasses
 import re
 import uuid
 from collections import deque
@@ -211,7 +212,7 @@ class _Reader:
             format=_format(r.schema),
             missing=r.missing,
             nullable=r.nullable,
-            sensitive=r.taint.tainted,
+            sensitive=r.sensitive,
             nameable=True,
             children=bool(self.child_names(r.schema)),
             formula=None if problems else self.formula(p),
@@ -264,7 +265,7 @@ class _Reader:
         return Entry(
             path=f"{parent}.{name}", parent=parent, name=name, root=p.root,  # type: ignore[arg-type]
             step=self._step(p), types=tuple(sorted(types)) if types is not None and types <= JSON_TYPES else (),
-            format=None, missing=True, nullable=False, sensitive=r.taint.tainted, nameable=False, children=False,
+            format=None, missing=True, nullable=False, sensitive=r.sensitive, nameable=False, children=False,
             formula=None,
         )  # fmt: skip
 
@@ -384,10 +385,7 @@ class _Reader:
         return FormulaUse(tuple(guards), sensitive, null_test)
 
     def reads_sensitive(self, p: RefPath) -> bool:
-        """Whether a formula reading `p` reads sensitive data: CEL's chain stops at the first index, so through one it
-        reads that list whole; a bare root is read whole (engine 2b spec §4.1)."""
+        """Whether a formula reading `p` reads a part its schema marks sensitive: CEL's chain stops at the first index,
+        so through one it reads that list whole."""
         cut = next((i for i, seg in enumerate(p.rest) if isinstance(seg, int)), len(p.rest))
-        if p.root in ("trigger", "item") and cut == 0:
-            return self.v._root_tainted(self.site, p.root)
-        prefix = _head(p) + "".join(f".{seg}" for seg in p.rest[:cut])
-        return self.v._taint_of(self.site, parse_ref(prefix)).tainted
+        return self.v.sensitive(self.site, dataclasses.replace(p, rest=p.rest[:cut]))

@@ -2,7 +2,7 @@
 """A draft simulation's admission (B8; the simulation design §6.3): frozen on a snapshot of the revision it names, of
 a workflow never published or disabled; an exact retry is the original request whatever the draft became; what can't
 run blocks it, what a simulation never meets is reported and kept; the input checked against the draft's trigger
-schema, or a step's seeds against its contract, claimed where sensitive (S2)."""
+schema, or a step's seeds against its contract, marked where sensitive."""
 
 import uuid
 from datetime import timedelta
@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from dewpoint.apps import admission
 from dewpoint.apps.inputs import RESERVED_INPUT
+from dewpoint.core.claims import secret_index
 from dewpoint.core.claims import service as claims
 from dewpoint.core.claims.cipher import ClaimCipher
 from dewpoint.core.db import tenant_scope
@@ -63,6 +64,15 @@ async def envelope(dispatch: Any, ctx: Any, request_id: uuid.UUID) -> Any:
     async with dispatch() as s, s.begin():
         await tenant_scope(s, ctx.tenant_id)
         return await claims.read_envelope(s, ClaimCipher(KEYS), ctx.tenant_id, request_id=request_id)
+
+
+async def marked(dispatch: Any, ctx: Any, request_id: uuid.UUID) -> tuple[Any, tuple[str, ...]]:
+    """The request's marks record and its run tree's secret index (nothing indexed: no strings)."""
+    async with dispatch() as s, s.begin():
+        await tenant_scope(s, ctx.tenant_id)
+        marks = await claims.read_marks_record(s, ClaimCipher(KEYS), ctx.tenant_id, request_id=request_id)
+        index = await secret_index.read(s, ClaimCipher(KEYS, purpose=secret_index.PURPOSE), ctx.tenant_id, request_id)
+    return marks, index.strings
 
 
 @pytest.fixture
@@ -129,7 +139,7 @@ async def test_what_cant_run_blocks(owner_sessionmaker, api_sessionmaker, admin_
 
 
 @pytest.mark.usefixtures("built")
-async def test_the_input_is_checked_against_the_drafts_trigger_schema_and_claimed(
+async def test_the_input_is_checked_against_the_drafts_trigger_schema_and_its_sensitive_parts_marked(
     owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings
 ) -> None:
     ctx, wf = await drafted(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, TOKEN_GRAPH)
@@ -139,7 +149,8 @@ async def test_the_input_is_checked_against_the_drafts_trigger_schema_and_claime
         assert e.value.reason == "input_invalid"
     assert e.value.messages == [RESERVED_INPUT]
     r = (await simulate(api_sessionmaker, ctx, wf, api_settings, key="s3", input={"token": TOKEN})).request
-    assert "$claim" in (await envelope(dispatch_sessionmaker, ctx, r.id))["token"]
+    assert await envelope(dispatch_sessionmaker, ctx, r.id) == {"token": TOKEN}
+    assert await marked(dispatch_sessionmaker, ctx, r.id) == (["/token"], (TOKEN,))
 
 
 async def test_a_simulation_needs_a_current_build_of_its_abi(
@@ -157,25 +168,28 @@ async def test_a_simulation_needs_a_current_build_of_its_abi(
 
 
 @pytest.mark.usefixtures("built")
-async def test_a_step_is_simulated_alone_with_its_seeds_sensitive_ones_claimed(
+async def test_a_step_is_simulated_alone_with_its_seeds_sensitive_ones_marked(
     owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings
 ) -> None:
-    """S2 (the simulation design §5.3): a seed is split as the run's input is; one the contract marks sensitive (a
-    sensitive input, a tainted step's output) is a handle in the envelope, as the run's own value would be."""
+    """A seed is split as the run's input is, and stays in the envelope; one the contract marks sensitive (a
+    sensitive input) is in the request's marks record and its string in the run tree's secret index, as the run's own
+    input would be. A seed whose schema doesn't mark it (an echo's output, which declares nothing) is neither."""
     ctx, wf = await drafted(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, PLAIN_READ)
     r = (
         await simulate(api_sessionmaker, ctx, wf, api_settings, target=nid("p"), values={"/trigger/site": "a"})
     ).request
     assert (r.target_step_id, r.mode) == (nid("p"), "simulate")
     assert await envelope(dispatch_sessionmaker, ctx, r.id) == {"values": {"/trigger/site": "a"}, "absent": []}
-    for n, (graph, target, pointer, value) in enumerate([
-        (SENSITIVE_READ, nid("t"), "/trigger/token", TOKEN),
-        (STEPS_GRAPH, nid("b"), "/steps/a/output/value", 5),  # an echo's output is tainted
+    assert await marked(dispatch_sessionmaker, ctx, r.id) == ([], ())
+    for n, (graph, target, pointer, value, marks, secrets) in enumerate([
+        (SENSITIVE_READ, nid("t"), "/trigger/token", TOKEN, ["/values/~1trigger~1token"], (TOKEN,)),
+        (STEPS_GRAPH, nid("b"), "/steps/a/output/value", "plain-text", [], ()),
     ]):  # fmt: skip
         other = await create(api_sessionmaker, ctx, graph, name=f"w{n}")
         r = (await simulate(api_sessionmaker, ctx, other, api_settings, key=f"k{n}", target=target,
                             values={pointer: value})).request  # fmt: skip
-        assert "$claim" in (await envelope(dispatch_sessionmaker, ctx, r.id))["values"][pointer]
+        assert await envelope(dispatch_sessionmaker, ctx, r.id) == {"values": {pointer: value}, "absent": []}
+        assert await marked(dispatch_sessionmaker, ctx, r.id) == (marks, secrets)
 
 
 @pytest.mark.usefixtures("built")

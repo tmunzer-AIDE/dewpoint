@@ -463,13 +463,14 @@ async def _frozen(
         built = await _rows(s, keys, tenant_id, fields["workflow_id"], actor_id, csv, settings["csv"], version.id)
         value = {**value, "rows": built.rows, "row_count": len(built.rows)}
     try:
-        envelope = await claim_input(
+        envelope, marks = await claim_input(
             s, keys, tenant_id=tenant_id, run_id=request_id, root_run_id=request_id, schema=trigger_schema(settings),
             value=value, off_loop=csv is not None or retained,  # the work a CSV slot bounds: a CSV's rows, perhaps
         )  # fmt: skip
     except InputRefusedError as e:
         raise _Refused(e.reason, e.reasons, version.id) from None
     envelope_id = await claims.write_envelope(s, ClaimCipher(keys), tenant_id, request_id=request_id, envelope=envelope)
+    await claims.write_marks_record(s, ClaimCipher(keys), tenant_id, request_id=request_id, marks=marks)
     if retained and rerun is not None:  # its original's names again, kept where they still fit (the 4f-3 design §4.1)
         try:
             names = await claims.read_names_record(s, ClaimCipher(keys), tenant_id, request_id=rerun.of)
@@ -552,25 +553,26 @@ async def _draft_frozen(
             raise SeedsRefusedError(problems)
         schema, value = _seeded(contract), {"values": dict(simulation.values), "absent": sorted(simulation.absent)}
     try:
-        envelope = await claim_input(s, keys, tenant_id=tenant_id, run_id=request_id, root_run_id=request_id,
-                                     schema=schema, value=value, against_schema=simulation.target is None)  # fmt: skip
+        envelope, marks = await claim_input(
+            s, keys, tenant_id=tenant_id, run_id=request_id, root_run_id=request_id, schema=schema, value=value,
+            against_schema=simulation.target is None,
+        )  # fmt: skip
     except InputRefusedError as e:
         raise _Refused(e.reason, e.reasons) from None
     envelope_id = await claims.write_envelope(s, ClaimCipher(keys), tenant_id, request_id=request_id, envelope=envelope)
+    await claims.write_marks_record(s, ClaimCipher(keys), tenant_id, request_id=request_id, marks=marks)
     snapshot = await drafts.snapshot_for(s, wf, sim.new, revision=wf.draft_revision, created_by=ctx.user.id)
     details: dict[str, object] = {"draft_snapshot_id": str(snapshot.id), "draft_revision": wf.draft_revision,
                                   "graph_hash": snapshot.graph_hash}  # fmt: skip
     if simulation.target is not None:
         details["target_step_id"] = str(simulation.target)
-    if snapshot.declassified:
-        details["declassify"] = snapshot.declassified
     checks = [d.to_json() for d in sim.reported]
     return _DraftFrozen(snapshot.id, envelope_id, wf.draft_revision, simulation.target, checks, details)
 
 
 def _seeded(contract: seeds.SeedContract) -> dict[str, Any]:
-    """The seeds' envelope schema, each entry's own: a value is split as the run's input would be (§5.3), a sensitive
-    one, or a sensitive part of one, claimed, a handle. Never checked against it: `seeds.check` has."""
+    """The seeds' envelope schema, each entry's own, a sensitive one marked: what the run's index takes and what a
+    read-back redacts. Never checked against it: `seeds.check` has."""
     values = {e.pointer: {**(e.schema or {}), **({"x-sensitive": True} if e.sensitive else {})}
               for e in contract.entries}  # fmt: skip
     return {

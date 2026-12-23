@@ -282,19 +282,36 @@ green; after each, the same.
 
 ### 3.2 Claims by size, redaction in the run view
 
-- **Goes:** `engine/taint.py`, `engine/cel/written.py`, the taint pass in `engine/graph/validate.py` and
-  `cel_check.py`, declassify entries in the graph model and versions, the `workflow.declassify` permission, the
-  derive and grant claim activities, sensitivity-driven claiming in `engine/split.py` and `handles.py`,
-  `frontend/src/routes/editor/DeclassifyPanel.tsx` and its uses in `Editor.tsx`, `FieldView.tsx` and
-  `simulation/Refusal.tsx`.
-- **Kept:** claiming of values over 64 KiB; the payload codec; `x-sensitive` in schemas; the secret matcher.
-- **Replaces it:** the `run_steps` projection redacts positions a schema marks sensitive and text that repeats a
-  connection secret, as it does today. Sensitive values otherwise travel in Temporal history, encrypted by the
-  codec.
-- **Lost:** keeping sensitive values out of Temporal history from someone who holds the tenant key, and the rule
-  that a decision over sensitive data must be declared at publish.
+- **Goes:** taint tracking and declassification: `engine/taint.py`, `engine/cel/written.py`, the taint analysis and
+  its fixpoint in `engine/graph/validate.py` (the `taint.*` diagnostics), the declassify entries of the graph
+  model, the `workflow.declassify` permission and `declassify.forbidden`, the `taint` part of the validation
+  answer, the taint columns of versions and draft snapshots, the claims' `sensitive_pointers`, claiming of what is
+  sensitive, undeclared or repeats a secret in `engine/split.py` and the worker's claim activities (the evaluator's
+  `tainted` and `decision` requests, the child input's re-claiming, the "plain data at a sensitive position"
+  tripwire), and in the frontend the declassify panel and the code that kept its entries in step with the graph.
+- **Kept:** claiming of values over 64 KiB; the payload codec; `x-sensitive` in schemas and the publish check that
+  refuses a literal written at such a position; the run tree's secret index and its matcher. Also kept, because
+  claims by size need them: `claims.derive` (whether a reference into a claim addresses anything, and a claim of
+  its own past the pointer bound) and `claims.grant` with the owner-or-grant check on every read (a sub-flow reads
+  its parent's claims, and its parent the child's result).
+- **Replaces it:** sensitivity is read from the schema of the field. The `run_steps` projection redacts the
+  positions a node's config and output schemas mark, as before. The strings at marked positions of a run's input,
+  a step's config and a step's output join the secret index, beside the secrets of the connections the run opens;
+  every row and every error message is masked against it. The run's input, read back for the run page, is redacted
+  at the positions its schema marked when it was admitted, kept as a record beside the envelope (`marks`), and at
+  each value claimed by size. In the editor's data tree and a step test's form, `sensitive` means the schema marks
+  the field. Sensitive values otherwise travel in Temporal history, encrypted by the codec.
+- **Lost:** keeping sensitive values out of Temporal history from someone who holds the tenant key; the rule that a
+  decision over sensitive data must be declared at publish; tracking of derived values (a formula's result, a
+  template's text, a transform's field, a variable, a loop's collected items, a sub-flow's output: shown as they
+  are unless they repeat an indexed string of 4 characters or more, so a number, a boolean, a short string or a
+  transformed secret is shown); "unknown counts as sensitive" (a field no schema declares, such as the answer of a
+  free-form Mist API call or an undeclared input key, is shown and isn't indexed); the publish refusals of a
+  sensitive wait duration, failure message or sub-flow input field; the refusal of a formula that reads run data
+  and writes a fixed value at a sensitive position (a formula that reads no run data is still refused).
 - **Done when:** a run over a schema-sensitive field shows `[redacted]` in the run page and in the API, the
-  validator returns no declassify diagnostics, and a search for `taint` and `declassif` finds nothing.
+  validator returns no declassify diagnostics, and a search for `taint` and `declassif` in `backend/src`,
+  `backend/tests`, `frontend/src` and `docs/operations` finds nothing.
 
 ### 3.3 CEL in one place
 

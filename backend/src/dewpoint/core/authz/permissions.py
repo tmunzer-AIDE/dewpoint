@@ -14,7 +14,6 @@ class P(StrEnum):
     WORKFLOW_VIEW = "workflow.view"
     WORKFLOW_EDIT = "workflow.edit"
     WORKFLOW_PUBLISH = "workflow.publish"
-    WORKFLOW_DECLASSIFY = "workflow.declassify"  # publishing a version that lists declassified sites (2b §4.3)
     RUN_START = "run.start"
     RUN_VIEW = "run.view"
     RUN_CANCEL = "run.cancel"  # a queued request at once, a running run through the dispatcher (2b §7.7)
@@ -32,7 +31,6 @@ _ADMIN = _EDITOR | {
     P.CONNECTION_MANAGE,
     P.AUDIT_VIEW,
     P.AGENT_GRANT,
-    P.WORKFLOW_DECLASSIFY,
 }
 
 ROLE_PERMISSIONS: dict[str, frozenset[P]] = {

@@ -4,10 +4,9 @@ handles to them. A claim is written once and never changed."""
 
 import uuid
 from datetime import datetime
-from typing import Any
 
 from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from dewpoint.core.models.base import Base
@@ -22,15 +21,14 @@ class _Claim:
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id"))
     owner_run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     root_run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
-    sensitive_pointers: Mapped[Any] = mapped_column(JSONB)  # the tainted pointers inside the value ("" is all of it)
     ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class InputClaim(_Claim, Base):
     """A claim made before its run starts: a trigger's claimed parts, a sub-flow's input (§3.5). Or, with the role
-    `envelope`, a request's trigger envelope (revision 7, §7.1); `csv`, its CSV record (§8.1); `names`, the names its
-    start form picked (editor 4f-3, migration 0074): none a claim, never read or granted as one."""
+    `envelope`, a request's trigger envelope; `csv`, its CSV record; `names`, the names its start form picked; `marks`,
+    where its input is sensitive: none a claim, never read or granted as one."""
 
     __tablename__ = "run_inputs"
     # What a request's envelope key names: its own tenant's envelope, owned by the request (revision 7).
@@ -65,7 +63,8 @@ class ClaimGrant(Base):
 
 
 class SecretIndex(Base):
-    """Every string of 4 characters or more found in a tainted claim of one run tree, encrypted (§3.7). Its version
+    """Every string of 4 characters or more a run tree treats as a secret (a connection's, or one at a position a schema
+    marks sensitive), encrypted. Its version
     changes with every extension, so a boundary can tell a stale copy."""
 
     __tablename__ = "run_secret_index"

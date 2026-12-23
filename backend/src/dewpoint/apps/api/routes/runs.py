@@ -30,7 +30,7 @@ from dewpoint.core.models.requests import RunRequest
 from dewpoint.core.models.runs import Run, RunStep
 from dewpoint.core.retention import cutoff as retention
 from dewpoint.core.runs import service
-from dewpoint.engine.handles import ClaimRef
+from dewpoint.engine.handles import ClaimRef, escape
 from dewpoint.engine.runtime.projection import REDACTED
 
 router = APIRouter(prefix="/api/v1", tags=["runs"])
@@ -323,10 +323,11 @@ async def step_attempts(
 
 
 async def read_back(db: AsyncSession, keys: KeySource, ctx: TenantContext, r: RunRequest) -> tuple[str, Any]:
-    """The request's own envelope (B8; the runs design §4.3), each claim in it `[redacted]` (a sensitive value, or one
-    claimed by its size): the input or seeds it was admitted with, never recomputed. `kept` with it; `absent` when the
-    request has none; `unreadable` when it's there but doesn't open under its tenant or isn't JSON: never read as
-    absent."""
+    """The request's own envelope, the input or seeds it was admitted with, never recomputed: `[redacted]` at each
+    part its schema marked sensitive when it was admitted (the request's marks record) and at each claim (a value
+    claimed by its size). `kept` with it; `absent` when the request has none; `unreadable` when it's there but doesn't
+    open under its tenant or isn't JSON, or its marks record isn't there: never read as absent, never shown
+    unredacted."""
     try:
         envelope = await claims.read_envelope(db, ClaimCipher(keys), ctx.tenant_id, request_id=r.id)
     except claims.EnvelopeUnreadableError:
@@ -335,16 +336,22 @@ async def read_back(db: AsyncSession, keys: KeySource, ctx: TenantContext, r: Ru
         return "absent", None
     except Exception as e:
         raise key_unusable(e) from None
-    return "kept", _redacted(envelope)
+    try:
+        marks = await claims.read_marks_record(db, ClaimCipher(keys), ctx.tenant_id, request_id=r.id)
+    except (ClaimUnreadableError, ValueError):
+        marks = None
+    if marks is None:
+        return "unreadable", None
+    return "kept", _redacted(envelope, frozenset(marks))
 
 
-def _redacted(value: Any) -> Any:
-    if ClaimRef.of(value) is not None:
+def _redacted(value: Any, marks: frozenset[str], pointer: str = "") -> Any:
+    if pointer in marks or ClaimRef.of(value) is not None:
         return REDACTED
     if isinstance(value, dict):
-        return {k: _redacted(v) for k, v in value.items()}
+        return {k: _redacted(v, marks, f"{pointer}/{escape(k)}") for k, v in value.items()}
     if isinstance(value, list):
-        return [_redacted(v) for v in value]
+        return [_redacted(v, marks, f"{pointer}/{i}") for i, v in enumerate(value)]
     return value
 
 

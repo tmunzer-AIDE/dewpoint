@@ -31,7 +31,7 @@ async def test_a_due_request_becomes_starting_with_its_slot_and_its_runs_row(
     assert (start.tenant_id, start.run_id, start.version_id) == (
         str(ctx.tenant_id), str(request.id), str(request.workflow_version_id),
     )  # fmt: skip
-    assert set(start.trigger) == {"token", "site"} and TOKEN not in str(start.trigger)  # the envelope, with a handle
+    assert start.trigger == {"token": TOKEN, "site": "a"}  # the envelope: nothing of it too large to carry
     after = await state(owner_sessionmaker, request.id)
     assert after["request"] == ("starting", None, 0) and after["slot"] == 1
     assert after["run"][:2] == ("running", None) and after["run"][2] == request.queued_at  # queued, not yet started

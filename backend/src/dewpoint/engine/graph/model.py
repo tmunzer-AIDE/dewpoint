@@ -73,22 +73,6 @@ def _vars_schema() -> dict[str, Any]:
     return {"type": "object", "properties": {}}
 
 
-class DeclassifySite(_Strict):
-    """A decision that may turn tainted input into plain output (engine 2b spec §4.3): a node and its field, and for a
-    switch case's `when` the case's port (#78), so a reordered case keeps or loses its own entry, never another's."""
-
-    node: uuid.UUID
-    field: str = Field(max_length=200)
-    port: str | None = Field(default=None, pattern=PORT_PATTERN)
-
-    @model_serializer(mode="wrap")
-    def _written_port(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:  # so a document keeps its hash
-        data: dict[str, Any] = handler(self)
-        if self.port is None:
-            data.pop("port", None)
-        return data
-
-
 class CsvColumn(_Strict):
     """One column of a CSV declaration (engine 2b spec §8.1). Its `default` is omitted unless written: an omitted
     default is allowed on a sensitive column, a written one (even null) isn't (§3.8), so the two stay distinct."""
@@ -120,7 +104,6 @@ class GraphSettings(_Strict):
     vars_schema: dict[str, Any] = Field(default_factory=_vars_schema)  # every variable declares a default
     outputs: dict[str, Any] = Field(default_factory=dict)  # evaluated when the run succeeds
     failure_handler: uuid.UUID | None = None  # a workflow id, pinned to its active version at publish
-    declassify: list[DeclassifySite] = Field(default_factory=list, max_length=200)  # §4.3: listed, never implied
     csv: CsvSettings | None = None  # 2b spec §8.1; absent from the document unless declared, so hashes stay
 
     @model_serializer(mode="wrap")

@@ -4,7 +4,7 @@ import type { Validation } from "../../lib/workflows";
 import { checkLabel, checkState } from "./check";
 
 const answer = (revision: number): Validation => ({
-  draft_revision: revision, valid: true, diagnostics: [], expressions: [], taint: { sites: [], declassified: [] },
+  draft_revision: revision, valid: true, diagnostics: [], expressions: [],
   conditional_steps: [], schedule_breaks: [],
 });  // prettier-ignore
 const sync = (revision: number, generation = 0, savedGeneration = generation) => ({ revision, generation, savedGeneration });

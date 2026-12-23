@@ -9,7 +9,7 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { LoadError } from "../../components/LoadError";
 import { announce } from "../../lib/announce";
 import { ApiError, client, ok } from "../../lib/client";
-import { admission, casePort, declassify, setConfig, setOptions, undeclassify, unlisted, unlistedNote, valueAt, type Changed } from "../../lib/config";
+import { admission, setConfig, setOptions, valueAt, type Changed } from "../../lib/config";
 import { csvOf, csvProblem } from "../../lib/csv";
 import { downloadJson, fileName } from "../../lib/download";
 import { ConflictError, DraftSync, type SyncState } from "../../lib/draftSync";
@@ -44,7 +44,6 @@ import { ConnectDialog } from "./ConnectDialog";
 import { CANT, READ_ONLY_ACTIONS, type DrawerActions } from "./drawer/context";
 import { StepDrawer } from "./drawer/StepDrawer";
 import { addsOf, item, type ItemAction } from "./items";
-import { DeclassifyPanel } from "./DeclassifyPanel";
 import { ProblemsPanel, type PublishProblems } from "./ProblemsPanel";
 import { SaveState } from "./SaveState";
 import { SimulateDialog } from "./simulation/SimulateDialog";
@@ -67,12 +66,12 @@ import { Toolbar } from "./Toolbar";
 
 type Opened = { workflow: WorkflowDetail; types: NodeType[]; role: string | null };
 
-/** The editor's right column: a step's panel, the problems, the versions, the edits not applied, Declassify, or the
+/** The editor's right column: a step's panel, the problems, the versions, the edits not applied, or the
  * Triggers panel (4c-3b), at a place in it when "Go to it" sent it there. */
 type Side =
   | { kind: "step"; node: string; field?: { pointer: string; kind?: UnappliedKind; n: number }; test?: { key: string; n: number } }
   | { kind: "problems" } | { kind: "versions" }
-  | { kind: "unapplied" } | { kind: "declassify" } | { kind: "triggers"; at?: { pointer: string; n: number } } | { kind: "simulation" } | null;  // prettier-ignore
+  | { kind: "unapplied" } | { kind: "triggers"; at?: { pointer: string; n: number } } | { kind: "simulation" } | null;  // prettier-ignore
 const NO_DIAGNOSTICS: Diagnostic[] = []; // one empty list, so a memo over it holds
 const NO_STEPS: ReadonlySet<string> = new Set();
 
@@ -339,15 +338,10 @@ function Editor({
   // A rename's word on formulas, in its step's drawer while the draft is the one it made (ruling 11; the review of
   // 66fc658: kept when the rename is applied with the rest, and said in no other step's drawer).
   const [renamed, setRenamed] = useState<{ doc: GraphDoc; node: string; text: string } | null>(null);
-  // The declassify entries an edit removed, by step (their list item went, or couldn't be followed), said in the step's
-  // drawer while the draft is the one it made: nothing else shows them, and Undo brings them back. A version's drawer
-  // shows the version, of which neither note is true.
-  const [unlistedBy, setUnlistedBy] = useState<{ doc: GraphDoc; lost: Map<string, number> } | null>(null);
+  // A version's drawer shows the version, of which the note isn't true.
   const noteFor = (id: string): string | null => {
     if (viewing) return null;
-    const rename = renamed !== null && renamed.doc === doc && sameId(renamed.node, id) ? renamed.text : null;
-    const lost = unlistedBy !== null && unlistedBy.doc === doc ? (unlistedBy.lost.get(idKey(id)) ?? 0) : 0;
-    return [rename, lost > 0 ? unlistedNote(lost) : null].filter((s) => s !== null).join(" ") || null;
+    return renamed !== null && renamed.doc === doc && sameId(renamed.node, id) ? renamed.text : null;
   };
   const typeOf = (n: GraphNode) => typeMap.get(n.type);
   const [side, setSide] = useState<Side>(() => (openTriggers ? { kind: "triggers" } : null)); // the right column's one panel
@@ -358,11 +352,10 @@ function Editor({
   const versionsButton = useRef<HTMLButtonElement>(null);
   const publishButton = useRef<HTMLButtonElement>(null);
   const unappliedButton = useRef<HTMLButtonElement>(null);
-  const declassifyButton = useRef<HTMLButtonElement>(null);
   const simulateButton = useRef<HTMLButtonElement>(null);
   const jumps = useRef(0); // each "Go to" a field, so the same one twice still focuses it
   const [landing, setLanding] = useState<{
-    on: "problems" | "versions" | "publish" | "problems-panel" | "versions-panel" | "unapplied" | "unapplied-panel" | "declassify" | "declassify-panel" | "triggers-panel" | "simulate" | "simulation-panel";
+    on: "problems" | "versions" | "publish" | "problems-panel" | "versions-panel" | "unapplied" | "unapplied-panel" | "triggers-panel" | "simulate" | "simulation-panel";
     n: number;
   } | null>(null);
   const land = (on: NonNullable<typeof landing>["on"]) => setLanding((l) => ({ on, n: (l?.n ?? 0) + 1 }));
@@ -378,9 +371,6 @@ function Editor({
         "versions-panel": () => document.getElementById("versions-title") ?? usable(versionsButton.current),
         unapplied: () => usable(unappliedButton.current),
         "unapplied-panel": () => document.getElementById("unapplied-title") ?? usable(unappliedButton.current),
-        // The toolbar's Declassify goes once nothing is left to decide or listed: Versions, beside it, then.
-        declassify: () => usable(declassifyButton.current) ?? usable(versionsButton.current),
-        "declassify-panel": () => document.getElementById("declassify-title") ?? usable(declassifyButton.current),
         "triggers-panel": () => document.getElementById("triggers-title"),
         simulate: () => usable(simulateButton.current) ?? usable(versionsButton.current),
         "simulation-panel": () => document.getElementById("simulation-title") ?? usable(simulateButton.current),
@@ -443,9 +433,6 @@ function Editor({
   // The steps that may not run, from the current check: a badge on each (ledger rulings 70, 116).
   const conditional = useMemo(() => new Set((trusted?.conditional_steps ?? []).map(idKey)), [trusted]);
   const count = (last?.diagnostics.length ?? 0) + published.length; // a stale publish finding never counts
-  // Declassify: shown once there's a decision to make or one listed (4c-2b).
-  const listed = doc.settings?.declassify ?? [];
-  const undecided = (trusted?.diagnostics ?? []).filter((d) => d.code === "taint.undeclassified");
   const [placing, setPlacing] = useState<string | null>(null); // the step the next click on the canvas puts there
   const qc = useQueryClient();
   const versions = useQuery(versionsQuery(tenantId, workflow.id));
@@ -778,14 +765,9 @@ function Editor({
    * is null: a field's edits aren't announced, its control says what it holds. Whether it landed. */
   function change(next: GraphDoc, message: string | null, then?: string, mark?: string): boolean {
     if (!mayEdit()) return false; // read only now: a conflict, an exit agreed to, a version view, a publication
-    const lost = unlisted(historyNow.current.present, next);
-    if (lost.size > 0) setUnlistedBy({ doc: next, lost });
     commitHistory(record(historyNow.current, next, mark));
     saver.current?.change(next);
-    // A removed declassify entry is said whatever said the edit, or nothing did: an edit applied on the way out (an
-    // export, a publication) has no drawer open to say it.
-    const said = [message, ...[...lost].map(([id, n]) => `${findNode(next, id)?.key ?? "a step"}: ${unlistedNote(n)}`)];
-    if (said.some((s) => s !== null)) announce(said.filter((s) => s !== null).join(". "));
+    if (message !== null) announce(message);
     if (then) focus(then);
     return true;
   }
@@ -1165,13 +1147,6 @@ function Editor({
 
   const healed = asking?.kind === "node" ? deleteNode(doc, asking.id).healed : null;
   const open = panel ? findNode(shownDoc, panel) : undefined; // the step of what's on the screen
-  // The declassify entries an edit removed, shown above the canvas for each step whose drawer isn't saying it (closed,
-  // or showing a version): an edit applied on the way out (an export, a publication, a version view) has none open.
-  // `change` says it, so this isn't a live region; the notices' clearing never hides it.
-  const lostElsewhere =
-    unlistedBy !== null && unlistedBy.doc === doc
-      ? [...unlistedBy.lost].filter(([id]) => viewing !== null || panel === null || !sameId(panel, id))
-      : [];
 
   return (
     <div
@@ -1213,11 +1188,6 @@ function Editor({
             onClick={() => setSide(side?.kind === "problems" ? null : { kind: "problems" })}
           >
             {checkLabel(checked, count)}
-          </Button>
-        )}
-        {canEdit(role) && viewing === null && (undecided.length > 0 || listed.length > 0) && (
-          <Button ref={declassifyButton} size="md" aria-expanded={side?.kind === "declassify"} onClick={() => setSide(side?.kind === "declassify" ? null : { kind: "declassify" })}>
-            Declassify
           </Button>
         )}
         <Button ref={versionsButton} size="md" aria-expanded={side?.kind === "versions"} onClick={() => setSide(side?.kind === "versions" ? null : { kind: "versions" })}>
@@ -1292,9 +1262,6 @@ function Editor({
           {notice.action && <Button size="sm" onClick={notice.action.run}>{notice.action.label}</Button>}
         </div>
       )}
-      {lostElsewhere.map(([id, n]) => (
-        <p key={id} className="border-b border-line bg-surface px-5 py-2.5 text-small text-ink">{`${keyOf(id)}: ${unlistedNote(n)}`}</p>
-      ))}
       <p role="status" className={trouble ? "border-b border-line bg-surface px-5 py-2.5 text-small text-muted" : undefined}>{trouble}</p>
       {sync.status === "conflict" && (
         <div role="alert" className="flex flex-wrap items-center gap-3 border-b border-danger bg-danger-bg px-5 py-2.5 text-small text-ink">
@@ -1377,7 +1344,6 @@ function Editor({
             tenantId={tenantId}
             workflowId={workflow.id}
             revision={viewing ? null : sync.revision}
-            openDeclassify={viewing || !canEdit(role) ? undefined : () => setSide({ kind: "declassify" })}
             steps={nodesOf(shownDoc).map((n) => ({ id: n.id, key: n.key, title: typeMap.get(n.type)?.title ?? null }))}
             ports={portMap.get(idKey(open.id)) ?? []}
             problems={
@@ -1450,31 +1416,6 @@ function Editor({
             onClose={() => {
               setSide(null);
               land("versions");
-            }}
-          />
-        )}
-        {side?.kind === "declassify" && (
-          <DeclassifyPanel
-            doc={doc}
-            types={typeMap}
-            check={trusted && {
-              ...trusted,
-              // A decision listed since the check isn't one to make: it shows as listed at once. A switch case's entry
-              // lists it only naming the case's port (#78): one written before, or moved by another client, is offered again.
-              diagnostics: trusted.diagnostics.filter((d) => d.code !== "taint.undeclassified" || !listed.some((e) => d.node !== null && sameId(e.node, d.node) && e.field === d.field && (e.port ?? undefined) === casePort(doc, e))),
-            }}
-            editable={editable}
-            onDeclassify={(site) => {
-              if (change(declassify(draftNow(), site), `Declassified ${keyOf(site.node)}.`)) land("declassify-panel");
-            }}
-            onRemove={(i) => {
-              const e = listed[i];
-              if (change(undeclassify(draftNow(), i), `Removed ${e ? keyOf(e.node) : "an entry"} from Declassify.`)) land("declassify-panel");
-            }}
-            onGo={(site) => setSide({ kind: "step", node: site.node, field: { pointer: site.field, n: ++jumps.current } })}
-            onClose={() => {
-              setSide(null);
-              land("declassify");
             }}
           />
         )}

@@ -102,7 +102,7 @@ def test_reads_a_device_name_through_the_list() -> None:
     first = by_path(at("c", "/condition", under="steps.devices.output.results[0]"))
     name = first["steps.devices.output.results[0].name"]
     assert name.types == ("string",) and name.missing and not name.sensitive and name.nameable
-    assert name.formula is not None and name.formula.sensitive  # a formula reads the list whole, which isn't declared
+    assert name.formula is not None and name.formula.sensitive  # a formula reads the list whole, sensitive fields too
 
 
 def test_shows_a_key_a_reference_cant_name_disabled() -> None:

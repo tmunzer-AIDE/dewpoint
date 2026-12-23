@@ -14,7 +14,6 @@ from jsonschema.exceptions import SchemaError
 from referencing.exceptions import Unresolvable
 
 from dewpoint.engine.schema_refs import PREFIX, SCHEMA_LIST, SCHEMA_MAP, SCHEMA_ONE
-from dewpoint.engine.taint import CLEAN, Shape
 from dewpoint.sdk.fields import KINDS, LITERAL
 
 Schema = Mapping[str, Any]
@@ -37,7 +36,7 @@ class PathError(ValueError):
 class Resolved:
     schema: Schema | None  # None: unknown, any value
     conditional: bool  # may be missing or null at run time
-    taint: Shape = CLEAN  # which parts are tainted (engine 2b spec §4.1)
+    sensitive: bool = False  # a read at, under or over a part its schema marks `x-sensitive` (the validator says)
     missing: bool = False  # may be absent: `navigate` and the resolver say; elsewhere `conditional` says it all
     nullable: bool = False  # the value itself may be null
 

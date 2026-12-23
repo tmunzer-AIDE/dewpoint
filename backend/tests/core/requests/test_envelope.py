@@ -94,15 +94,15 @@ async def test_a_reruns_reader_reads_only_its_requests_own_input_claims(
     mine, others = uuid.uuid4(), uuid.uuid4()
     async with dispatch_sessionmaker() as s, s.begin():
         await tenant_scope(s, tenant)
-        await service.write_input(s, CIPHER, tenant, service.NewClaim(mine, "t0ken", ("",), request, request),
+        await service.write_input(s, CIPHER, tenant, service.NewClaim(mine, "t0ken", request, request),
                                   pointer="/token")  # fmt: skip
         stranger = uuid.uuid4()
-        await service.write_input(s, CIPHER, tenant, service.NewClaim(others, "x", ("",), stranger, stranger),
+        await service.write_input(s, CIPHER, tenant, service.NewClaim(others, "x", stranger, stranger),
                                   pointer="/token")  # fmt: skip
     async with api_sessionmaker() as s, s.begin():
         await tenant_scope(s, tenant)
         stored = await service.read_request_claim(s, CIPHER, tenant, request_id=request, claim_id=mine)
-        assert (stored.value, stored.sensitive_pointers) == ("t0ken", ("",))
+        assert stored.value == "t0ken"
         for claim_id in (envelope, others, uuid.uuid4()):
             with pytest.raises(service.ClaimUnavailableError):
                 await service.read_request_claim(s, CIPHER, tenant, request_id=request, claim_id=claim_id)

@@ -1,49 +1,37 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Splitting a run's input into claims before it starts (engine 2b spec §3.5): a trigger at admission, a sub-flow's
-input when its parent starts it. The input was validated against its schema first.
+"""Splitting a value into claims by size: a run's input before it starts (a trigger at admission, a sub-flow's input
+when its parent starts it), a step's output as it leaves its activity, and the workflow's own values before a command
+carries them. An input was validated against its schema first.
 
-1. **Sensitive values:** every value at an `x-sensitive` position, or at one the schema doesn't declare (unknown counts
-   as sensitive), is claimed with taint. Their strings of MIN_SECRET characters or more are the run's first secrets,
-   and so are the keys at the positions the schema doesn't declare: a key the data supplied can be a secret.
-2. **Reappearing text:** an untainted string, or a key, that contains one of those secrets is claimed with taint, a
-   field that repeats a map's undeclared key included. That key alone doesn't make its own map a match: step 3 claims
-   the map for it. This comes before size claims, which are made after their tainted descendants (§3.5), so a size
-   claim never holds a secret in plain text.
-3. **Keys:** a map that holds a key its schema doesn't declare is claimed whole, without taint (its taint is its
-   nested claims'), innermost first, so the key never stays in the envelope. Its declared fields stay plain inside
-   the claim.
-4. **Size:** a value larger than SIZE_CLAIM is claimed without taint, after its own large parts, so it holds handles
-   where they were.
-5. **The envelope:** while the input passes TRIGGER_INLINE (or the limit a step's output is sent with, §5.4), its
-   largest remaining part is claimed without taint, ties broken by pointer; a part is worth claiming only if it weighs
-   more than the handle that replaces it. The root goes last, and the input is then one handle.
+1. **Size:** a value larger than SIZE_CLAIM is claimed, after its own large parts, so it holds handles where they
+   were.
+2. **The envelope:** while the value passes its limit (TRIGGER_INLINE, or the limit a step's output is sent with), its
+   largest remaining part is claimed, ties broken by pointer; a part is worth claiming only if it weighs more than the
+   handle that replaces it. The root goes last, and the value is then one handle.
 
 The result is the envelope, with handles in place of claims, and the claims in the order they were made: a claim's
-nested handles always name claims made before it.
+nested handles always name claims made before it. Nothing is claimed for being sensitive: what a schema marks
+`x-sensitive` stays in the envelope, and is redacted where a run is shown (`engine.runtime.projection`).
 
-`sized` splits by size alone: the workflow's own values, spilled before a command goes (engine 2b spec §5.2), hold
-nothing sensitive (§3.6), only plain data and handles. Ids come from the caller (`new_id`): random at admission,
-derived where a retry must make the same ones."""
+`sized` fits the workflow's own values within a command's room. Ids come from the caller (`new_id`): random at
+admission, derived where a retry must make the same ones."""
 
 import copy
 import json
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from dewpoint.engine.handles import ClaimRef, contains_marker, escape, tokens
-from dewpoint.engine.matcher import Matcher
-from dewpoint.engine.sensitive import MIN_SECRET
-from dewpoint.engine.taint import from_schema, keyed_positions, tainted_positions
 
-TRIGGER_INLINE = 65_536  # a run's input envelope, as JSON, at most (spec §15: provisional)
-SIZE_CLAIM = 65_536  # a value larger than this, as JSON, is a size claim (§5.1: the local CEL per-value cap)
+TRIGGER_INLINE = 65_536  # a run's input envelope, as JSON, at most
+SIZE_CLAIM = 65_536  # a value larger than this, as JSON, is a size claim (the local CEL per-value cap)
 HANDLE_BYTES = len(json.dumps(ClaimRef(str(uuid.UUID(int=0))).to_json(), separators=(",", ":")))
 
 
 class ForgedHandleError(ValueError):
-    """An input that holds the handle marker: data from outside never crosses into a run as a handle (§3.2)."""
+    """An input that holds the handle marker: data from outside never crosses into a run as a handle."""
 
 
 @dataclass(frozen=True)
@@ -51,34 +39,17 @@ class Claim:
     id: str
     pointer: str  # where in the input it was claimed from
     value: Any  # may hold handles to claims made before it
-    tainted: bool  # the whole value is sensitive; otherwise its taint is its nested claims'
 
 
 @dataclass(frozen=True)
 class Split:
     envelope: Any
     claims: tuple[Claim, ...]
-    secrets: tuple[str, ...]  # every string of MIN_SECRET characters or more in a tainted claim: the secret index's
 
 
 def json_bytes(value: Any) -> int:
     """A value's JSON bytes, as the SDK's converter writes it."""
     return len(json.dumps(value, separators=(",", ":")))
-
-
-def _strings(value: Any) -> Iterator[str]:
-    """A value's strings and keys: never a handle's, whose id and pointer are metadata."""
-    if isinstance(value, str):
-        yield value
-    elif ClaimRef.of(value) is not None:
-        return
-    elif isinstance(value, Mapping):
-        for key, child in value.items():
-            yield key
-            yield from _strings(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from _strings(child)
 
 
 def _without_handles(value: Any) -> Any:
@@ -104,47 +75,19 @@ class _Splitter:
         last = parts[-1]
         return node, int(last) if isinstance(node, list) else last
 
-    def claim(self, pointer: str, *, tainted: bool) -> None:
+    def claim(self, pointer: str) -> None:
         if pointer == "":
             value, self.doc = self.doc, None
         else:
             node, key = self._parent(pointer)
             value = node[key]
-        made = Claim(self.new_id(pointer), pointer, value, tainted)
+        made = Claim(self.new_id(pointer), pointer, value)
         self.claims.append(made)
         handle = ClaimRef(made.id).to_json()
         if pointer == "":
             self.doc = handle
         else:
             node[key] = handle
-
-    def reappearing(self, *matchers: Matcher, keyed: Mapping[str, frozenset[str]] | None = None) -> list[str]:
-        """The pointers of strings, and of objects whose keys, contain a secret any of `matchers` finds: never inside a
-        handle. `keyed`: each map's undeclared keys, which don't make it a match (its key claim hides them)."""
-        found: list[str] = []
-        own = keyed or {}
-
-        def has(text: str) -> bool:
-            return any(m.found(text) for m in matchers)
-
-        def walk(value: Any, pointer: str) -> None:
-            if ClaimRef.of(value) is not None:
-                return
-            if isinstance(value, str):
-                if has(value):
-                    found.append(pointer)
-            elif isinstance(value, dict):
-                if any(has(k) for k in value if k not in own.get(pointer, ())):
-                    found.append(pointer)
-                    return
-                for k, child in value.items():
-                    walk(child, pointer + "/" + escape(k))
-            elif isinstance(value, list):
-                for i, child in enumerate(value):
-                    walk(child, pointer + "/" + str(i))
-
-        walk(self.doc, "")
-        return found
 
     def by_size(self, value: Any, pointer: str) -> int:
         """Claims every part larger than SIZE_CLAIM, innermost first, below `pointer`; returns `value`'s size after."""
@@ -154,12 +97,12 @@ class _Splitter:
             for k in list(value):
                 at = pointer + "/" + escape(k)
                 if self.by_size(value[k], at) > SIZE_CLAIM:
-                    self.claim(at, tainted=False)
+                    self.claim(at)
         elif isinstance(value, list):
             for i in range(len(value)):
                 at = pointer + "/" + str(i)
                 if self.by_size(value[i], at) > SIZE_CLAIM:
-                    self.claim(at, tainted=False)
+                    self.claim(at)
         return json_bytes(value)
 
     def _at(self, pointer: str) -> Any:
@@ -185,7 +128,7 @@ class _Splitter:
                 if json_bytes(self._at(at)) < weight:  # it shrank: what's largest now, and does this still pass?
                     node = self._at(pointer)
                     continue
-            self.claim(at, tainted=False)
+            self.claim(at)
             node = self._at(pointer)
 
     def envelope(self, limit: int) -> None:
@@ -202,56 +145,32 @@ class _Splitter:
                 return
             if weight <= HANDLE_BYTES:
                 break
-            self.claim(pointer, tainted=False)
+            self.claim(pointer)
             total -= weight - HANDLE_BYTES
         if total > limit:
-            self.claim("", tainted=False)
+            self.claim("")
 
 
 def sized(value: Any, new_id: Callable[[str], str], *, envelope: int, part: int) -> Split:
-    """`value`, the workflow's own, within `envelope`: its largest parts claimed first, untainted, none weighing more
-    than `part`; the root last when nothing else is left to claim. Its handles stay where they are."""
+    """`value`, the workflow's own, within `envelope`: its largest parts claimed first, none weighing more than
+    `part`; the root last when nothing else is left to claim. Its handles stay where they are."""
     s = _Splitter(value, new_id)
     if ClaimRef.of(s.doc) is None and json_bytes(s.doc) > envelope:
         s.fit("", envelope, part)
         if json_bytes(s.doc) > envelope:
-            s.claim("", tainted=False)
-    return Split(s.doc, tuple(s.claims), ())
+            s.claim("")
+    return Split(s.doc, tuple(s.claims))
 
 
-def split(
-    value: Any,
-    schema: Mapping[str, Any] | None,
-    new_id: Callable[[str], str],
-    *,
-    known: Matcher | Iterable[str] = (),
-    sizes: bool = True,
-    handles: bool = False,
-    envelope: int = TRIGGER_INLINE,
-) -> Split:
+def split(value: Any, new_id: Callable[[str], str], *, handles: bool = False, envelope: int = TRIGGER_INLINE) -> Split:
     """`value` (a validated trigger or sub-flow input, or an activity's result) as its envelope and its claims
-    (above). `known`: the run's secrets so far (its secret index, §3.7), as strings or as the index's cached
-    automaton: text that repeats one is claimed too.
-    `sizes` False: only what's sensitive is claimed. `handles`: the value may hold the run's own handles (a sub-flow's
-    input, from its parent, §3.4), left where they are; any other use of the marker is still refused. `envelope`: the
-    envelope's limit, the trigger's or the inline threshold a step's output is split to (§5.4)."""
+    (above). `handles`: the value may hold the run's own handles (a sub-flow's input, from its parent), left where
+    they are; any other use of the marker is still refused. `envelope`: the envelope's limit, the trigger's or the
+    inline threshold a step's output is split to."""
     if contains_marker(_without_handles(value) if handles else value):
         raise ForgedHandleError("An input that holds the handle marker.")
     s = _Splitter(value, new_id)
-    shape = from_schema(schema)
-    for pointer in tainted_positions(value, shape):
-        s.claim(pointer, tainted=True)
-    keyed = {pointer: frozenset(keys) for pointer, keys in keyed_positions(s.doc, shape)}
-    secrets = {t for c in s.claims for t in _strings(c.value) if len(t) >= MIN_SECRET}
-    secrets |= {k for keys in keyed.values() for k in keys if len(k) >= MIN_SECRET}  # before any text is checked
     if ClaimRef.of(s.doc) is None:
-        matchers = [Matcher(secrets), known] if isinstance(known, Matcher) else [Matcher(secrets | set(known))]
-        for pointer in s.reappearing(*matchers, keyed=keyed):
-            s.claim(pointer, tainted=True)
-            secrets |= {t for t in _strings(s.claims[-1].value) if len(t) >= MIN_SECRET}
-        for pointer, _ in keyed_positions(s.doc, shape):  # the maps reappearing text didn't claim whole
-            s.claim(pointer, tainted=False)  # its taint is its nested claims': a declared field reads plain
-        if sizes:
-            s.by_size(s.doc, "")
-            s.envelope(envelope)
-    return Split(s.doc, tuple(s.claims), tuple(sorted(secrets)))
+        s.by_size(s.doc, "")
+        s.envelope(envelope)
+    return Split(s.doc, tuple(s.claims))

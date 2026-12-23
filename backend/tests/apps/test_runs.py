@@ -201,7 +201,7 @@ async def test_the_active_version_starts_under_a_workflow_id_built_from_its_tena
     assert (workflow_id, queue) == (run_workflow_id(str(ctx.tenant_id), str(run_id)), ENGINE_QUEUE)  # 2b spec §6.1
     assert (arg.tenant_id, arg.run_id) == (str(ctx.tenant_id), str(run_id))
     assert (arg.version_id, arg.mode) == (str(version), SIMULATE)
-    assert ClaimRef.of(arg.trigger) is not None  # its key undeclared by its input schema: claimed whole (§3.5, C1)
+    assert arg.trigger == {"x": 1}  # nothing of it too large: it travels as it is
     assert arg.max_run_duration_s == api_settings.max_run_duration_days * 86_400
     row = await run_row(owner_sessionmaker, ctx.tenant_id, run_id)
     assert (row.status, row.mode, row.workflow_version_id) == ("running", SIMULATE, version)
@@ -600,38 +600,39 @@ CLAIMED_GRAPH.settings = {
 }
 
 
-async def test_admission_claims_the_triggers_sensitive_values_and_seeds_its_secret_index(
+async def test_admission_indexes_the_triggers_sensitive_strings_and_claims_only_what_is_too_large(
     owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings
 ) -> None:
-    """Engine 2b spec §3.5: the trigger is validated, then split; its claims are owned by the run (§3.4), and their
-    strings seed the run tree's secret index (§3.7). The start carries handles where they were."""
+    """The trigger is validated, then split by size: a value too large to travel inline is a claim the run owns, and
+    the start carries its handle. A sensitive value stays where it is; the strings at the positions the schema marks
+    sensitive seed the run tree's secret index, and no other string does: not a declared field that isn't marked, not
+    a key the schema doesn't declare."""
     ctx, _, version = await published(
         owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings, CLAIMED_GRAPH.data()
     )
     client = FakeClient()
+    large = "x" * 70_000
     run_id = await start_run(
         dispatch_sessionmaker, client, api_settings,  # type: ignore[arg-type]
-        tenant_id=ctx.tenant_id, version_id=version, trigger={"token": "s3cr3t-tok3n", "name": "ann"},
+        tenant_id=ctx.tenant_id, version_id=version,
+        trigger={"token": "s3cr3t-tok3n", "name": "annabel", "extra": {"note": "undeclared-text", "blob": large}},
     )  # fmt: skip
     [(arg, _, _)] = client.started
-    handle = ClaimRef.of(arg.trigger["token"])
-    assert handle is not None and arg.trigger["name"] == "ann"
+    handle = ClaimRef.of(arg.trigger["extra"]["blob"])
+    assert handle is not None
+    assert (arg.trigger["token"], arg.trigger["name"]) == ("s3cr3t-tok3n", "annabel")
+    assert arg.trigger["extra"]["note"] == "undeclared-text"
     async with owner_sessionmaker() as s, s.begin():
         await tenant_scope(s, ctx.tenant_id)
         row = (await s.execute(select(InputClaim).where(InputClaim.id == uuid.UUID(handle.id)))).scalar_one()
-        assert (row.owner_run_id, row.root_run_id, row.pointer, row.sensitive_pointers) == (
-            run_id,
-            run_id,
-            "/token",
-            [""],
-        )
+        assert (row.owner_run_id, row.root_run_id, row.pointer) == (run_id, run_id, "/extra/blob")
         stored = await claims.fetch(
             s, ClaimCipher(FixtureKeys()), ctx.tenant_id, run_id=run_id, claim_id=uuid.UUID(handle.id)
         )
         index = await secret_index.read(
             s, ClaimCipher(FixtureKeys(), purpose=secret_index.PURPOSE), ctx.tenant_id, run_id
         )
-    assert (stored.value, index.strings) == ("s3cr3t-tok3n", ("s3cr3t-tok3n",))
+    assert (stored.value, index.strings) == (large, ("s3cr3t-tok3n",))
 
 
 @pytest.mark.parametrize(

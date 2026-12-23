@@ -16,7 +16,7 @@ const SCHEMA = {
 const draft = (settings: GraphDoc["settings"]): GraphDoc => ({ graph_format: 1, nodes: [], edges: [], settings });
 const input = () => screen.getByRole("region", { name: /^Input/ });
 const checked = (diagnostics: Diagnostic[]): Validation => ({
-  draft_revision: 1, valid: false, diagnostics, expressions: [], taint: { sites: [], declassified: [] }, conditional_steps: [], schedule_breaks: [],
+  draft_revision: 1, valid: false, diagnostics, expressions: [], conditional_steps: [], schedule_breaks: [],
 });  // prettier-ignore
 const problem = (field: string, code: string, message: string): Diagnostic => ({ code, severity: "error", message, fix: null, node: null, field });
 

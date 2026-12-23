@@ -24,7 +24,7 @@ async def new_version(owner: Any, ctx: dict[str, Any], version_hash: str) -> ser
     async with owner() as s:
         v = await s.get(WorkflowVersion, ctx["v"])
         assert v is not None
-        names = {f.name for f in dataclasses.fields(service.NewVersion)} - {"id", "version_hash", "declassified"}
+        names = {f.name for f in dataclasses.fields(service.NewVersion)} - {"id", "version_hash"}
         return service.NewVersion(id=uuid.uuid4(), version_hash=version_hash, **{n: getattr(v, n) for n in names})
 
 

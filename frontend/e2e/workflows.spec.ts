@@ -678,7 +678,7 @@ test("a Mist step's connection is chosen from the tenant's, and its choices neve
   expect(options).toEqual([]);
 });
 
-// 4c-2b: data pills, the data tree, a pill's details, the condition builder, Declassify, a step that may not run.
+// Data pills, the data tree, a pill's details, the condition builder, a step that may not run.
 test("a text field takes a data pill from the tree, and the pill's details say what it reads", async ({ page }) => {
   await importFile(page, "Pills", "e2e/fixtures/data.dewpoint.json");
   await page.getByRole("button", { name: /^stop_it, Fail/ }).click();
@@ -746,24 +746,6 @@ test("the builder writes a condition the server checks clean, and opens it again
   await page.keyboard.press("Escape"); // closes the drawer
   await page.getByRole("button", { name: "check, If", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Value, Condition 1" })).toHaveValue("HQ");
-});
-
-test("a decision on sensitive data is declassified from its field, once confirmed", async ({ page }) => {
-  await importFile(page, "Declassify", "e2e/fixtures/data.dewpoint.json");
-  await page.getByRole("button", { name: /^check, If/ }).click();
-  await page.getByRole("button", { name: "＋ Condition" }).click();
-  await page.getByRole("tree", { name: "Data available here" }).getByText("token", { exact: true }).click();
-  await page.getByRole("textbox", { name: "Value, Condition 1" }).fill("x");
-  await page.getByRole("button", { name: "Review in Declassify…" }).click({ timeout: 10_000 });
-  const panel = page.getByRole("complementary", { name: "Declassify" });
-  const site = panel.getByRole("group", { name: "check · Condition" });
-  await expect(site.getByText("This decision reads sensitive data, so the branch taken becomes visible.")).toBeVisible();
-  await expectAccessible(page, "editor: Declassify");
-  await site.getByLabel(/may be visible in run history/).check();
-  await site.getByRole("button", { name: "Declassify this decision" }).click();
-  await expect(panel.getByText("Declassified · 1")).toBeVisible();
-  // Checked again: a decision on sensitive data runs as a separate step, and has no problem left.
-  await expect(page.getByRole("button", { name: "check, If, 1 expression runs as a separate step", exact: true })).toBeVisible({ timeout: 10_000 });
 });
 
 test("a step a branch may skip says it may not run", async ({ page }) => {

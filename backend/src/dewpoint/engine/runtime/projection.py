@@ -4,8 +4,8 @@
   any branch of `anyOf`, `oneOf` or `allOf` (sensitive in one branch, redacted in all), under any `patternProperties`
   schema of its object (declared keys included: JSON Schema applies both) and at a tuple's position (`prefixItems`);
   a map whose keys are sensitive (`propertyNames`) is redacted whole;
-- a sensitive value never reaches the workflow (engine 2b spec §3.6): a handle stands where it was, and the
-  project activity masks every row against the run tree's secret index (§3.7) before writing it;
+- the project activity then masks every row against the run tree's secret index before writing it: text that
+  repeats a string a schema marked sensitive, or a connection's secret, wherever it was copied;
 - a preview larger than 8 KiB of canonical JSON becomes "[truncated]";
 - every row the workflow queues holds what storage will write (`storable`, `sanitize`): the workflow sizes each
   projection by the rows it sends, and a character strict UTF-8 can't encode would fail that in workflow code.

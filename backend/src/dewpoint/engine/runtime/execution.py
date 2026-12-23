@@ -133,7 +133,6 @@ with workflow.unsafe.imports_passed_through():
     )
     from dewpoint.engine.sensitive import SECRET_INDEX_LIMIT
     from dewpoint.engine.split import json_bytes, sized
-    from dewpoint.engine.taint import Shape, from_schema, tainted_positions
 
 IN_FLIGHT_CAP = 100  # activities and child workflows outstanding per execution (spec §6)
 PROJECT_BYTES = 256 * 1024  # a projection's rows at most, as JSON: far below Temporal's 2 MiB payload limit
@@ -172,11 +171,6 @@ SPILL_FRAME = 64  # what a value adds to a spill's input besides its own JSON: i
 # its handle and its copies would add at least SHARED_REPEAT bytes to the run's history
 SHARED_MIN, SHARED_REPEAT = 256, 64 * 1024
 SPILL_FAILED = "A value couldn't be stored before it was sent."
-
-
-class ExposedError(Exception):
-    """Plain data arrived where a schema puts sensitive data: the boundary failed, and the run fails `internal_error`
-    rather than use it (engine 2b spec §3.6)."""
 
 
 @dataclass(frozen=True)
@@ -272,8 +266,8 @@ def child_options(child_id: str) -> dict[str, Any]:
 
 
 def _decision(owner: Step | None, pointer: str) -> bool:
-    """Whether a field's value is a decision (engine 2b spec §4.3): over sensitive data, the activity that computes it
-    gives it back plain. A branch's condition, a switch case's `when`."""
+    """Whether a field's value is a decision the workflow takes itself: a branch's condition, a switch case's `when`.
+    A reference that reads it out of a claim is resolved where the claim is read."""
     if owner is None:
         return False
     if owner.ref == "flow.if@1":
@@ -329,7 +323,6 @@ class Execution:
         ] = {}  # a batch unit's key -> the batch (its items aren't hashable)
         self._drained: dict[str, Any] = {}  # what draining waited for, and added: history events and bytes
         self._draining = False  # drain mode: nothing new starts until the execution continues-as-new
-        self._shapes: dict[str, Shape] = {}  # a node type's output taint (`_output_shape`)
         self._output_units: dict[Instance, Output] = {}  # loops' output claims queued or running, by loop
         self._view_sizes: dict[uuid.UUID | None, int] = {}  # the steps a step's view reads, by region
 
@@ -750,7 +743,7 @@ class Execution:
     @staticmethod
     def _preview(value: Any, schema: Mapping[str, Any] | None = None) -> Any:
         """A row's preview: what its schema marks sensitive redacted. The project activity masks the rest against the
-        run tree's secret index (engine 2b spec §3.7); the workflow never holds a secret to mask with."""
+        run tree's secret index."""
         return preview(value, schema)
 
     def _queue_settled(self) -> None:
@@ -820,7 +813,7 @@ class Execution:
     @staticmethod
     def _effect_of(effect: "_Effect") -> dict[str, Any] | None:
         """What a control step did besides its output (0071's `effect_preview`): the port an `if` or a `switch` took,
-        the variables a `set_variables` assigned (handles where they're sensitive)."""
+        the variables a `set_variables` assigned."""
         if effect.variables:
             return {"assignments": preview(dict(effect.variables))}
         if effect.ports is not None and len(effect.ports) == 1:
@@ -952,7 +945,7 @@ class Execution:
             if isinstance(value, RefValue):
                 values[pointer] = await self._ref(v, value, owner, scope)
                 if _decision(owner, pointer) and contains_marker(values[pointer]):
-                    values[pointer] = await self._declassified(values[pointer], owner, scope)
+                    values[pointer] = await self._decided(values[pointer], owner, scope)
                     mode = "activity"
                 elif owner is not None and owner.ref == "flow.loop@1" and pointer == "/items":
                     handle = ClaimRef.of(values[pointer])
@@ -962,7 +955,7 @@ class Execution:
             elif isinstance(value, TemplateValue):
                 parts = [await self._part(p, owner, scope) for p in resolve.template_parts(v, value)]
                 joined = resolve.join(parts)
-                if joined is None:  # a part is a handle: joined where it's resolved (engine 2b spec §4.2)
+                if joined is None:  # a part is a handle: joined where it's resolved
                     values[pointer] = await self._template(parts, owner, scope)
                     mode = "activity"
                 else:
@@ -970,7 +963,7 @@ class Execution:
             elif isinstance(value, CelValue):
                 record = self.program.record(owner.id if owner is not None else None, pointer)
                 task = await self._cel_task(record, [v], owner=owner, scope=scope)
-                [outcome] = await self._evaluate(task, owner=owner, scope=scope, decision=_decision(owner, pointer))
+                [outcome] = await self._evaluate(task, owner=owner, scope=scope)
                 values[pointer] = resolve.outcome_value(outcome)
                 mode = "activity" if mode == "activity" or not task.local else "local"
                 handle = ClaimRef.of(values[pointer])
@@ -1003,7 +996,7 @@ class Execution:
                     message = f"`{shown}` has no seed: give it a value, or leave it absent."
                     raise resolve.ValueFailure(SEED_MISSING, message)
 
-    # --- handles (engine 2b spec §3.2–3.3): never read here, resolved in activities ------------------------------
+    # --- handles: never read here, resolved in activities ----------------------------------------------------------
 
     async def _ref(self, v: Any, value: RefValue, owner: Step | None, scope: ScopeKey) -> Any:
         """A reference: past a handle, the handle to what it addresses. Whether that's missing or null is known only
@@ -1055,26 +1048,23 @@ class Execution:
         return derived.handle
 
     async def _template(self, parts: list[str | resolve.Part], owner: Step | None, scope: ScopeKey) -> Any:
-        """A template over a handle, joined in `cel.evaluate` once its parts are resolved: claimed when they read
-        sensitive data."""
+        """A template over a handle, joined in `cel.evaluate` once its parts are resolved."""
         data = CelInput(
             {},
-            claims=self._claiming(owner, scope, tainted=False, decision=False),
+            claims=self._claiming(owner, scope),
             template=[p if isinstance(p, str) else p.to_json() for p in parts],
         )
         return resolve.outcome_value(await self._remote(data))
 
-    async def _declassified(self, handle: Any, owner: Step | None, scope: ScopeKey) -> Any:
-        """A decision that reads a handle, made where the claim is read (engine 2b spec §4.2): the value it reveals
-        comes back plain, a boolean or the step fails `type_mismatch` (§4.3)."""
+    async def _decided(self, handle: Any, owner: Step | None, scope: ScopeKey) -> Any:
+        """A decision that reads a handle, read where the claim is: a boolean, or the step fails `type_mismatch`."""
         request = EvaluateRequest(self.program.cel_profile, "v", {"v": "bool"}, ({"v": handle},)).to_json()
-        data = CelInput(request, claims=self._claiming(owner, scope, tainted=False, decision=True))
+        data = CelInput(request, claims=self._claiming(owner, scope))
         return resolve.outcome_value(await self._remote(data))
 
     async def _items(self, handle: ClaimRef, owner: Step, scope: ScopeKey) -> ItemsRef:
-        """A loop's items that are a handle (engine 2b spec §4.3): their count, from the activity that reads the claim
-        (a listed loop's declassified decision, or the plain count of a list only its size claimed), as a cursor:
-        each item a handle into the list, made as it opens. A count past the largest item cap is cut there:
+        """A loop's items that are a handle: their count, from the activity that reads the claim, as a cursor: each
+        item a handle into the list, made as it opens. A count past the largest item cap is cut there:
         the loop then fails its cap."""
         if handle.extend(str(ITEM_CAP_MAX)).too_long():
             bounded = ClaimRef.of(await self._bounded(handle, owner, scope))
@@ -1082,8 +1072,7 @@ class Execution:
                 raise resolve.ValueFailure(cel.TYPE_MISMATCH, "`items` must be a list.")
             handle = bounded
         request = EvaluateRequest(self.program.cel_profile, "size(v)", {"v": "list<dyn>"}, ({"v": handle.to_json()},))
-        claims = self._claiming(owner, scope, tainted=False, decision=True, decides="int")
-        data = CelInput(request.to_json(), claims=claims)
+        data = CelInput(request.to_json(), claims=self._claiming(owner, scope))
         count = resolve.outcome_value(await self._remote(data))
         return ItemsRef(handle.to_json(), min(int(count), ITEM_CAP_MAX + 1))
 
@@ -1108,15 +1097,10 @@ class Execution:
             raise resolve.ValueFailure(cel.PROFILE_UNAVAILABLE, message) from None
         return cel.Outcome.from_json(result.outcomes[0])
 
-    def _claiming(
-        self, owner: Step | None, scope: ScopeKey, *, tainted: bool, decision: bool, decides: str = "bool"
-    ) -> Claiming:
+    def _claiming(self, owner: Step | None, scope: ScopeKey) -> Claiming:
         return Claiming(
             root_run_id=self.root_run_id,
             seed=str(workflow.uuid4()),
-            tainted=tainted,
-            decision=decision,
-            decides=decides,
             step_id=str(owner.id) if owner is not None else None,
             iteration_key=iteration_key(scope),
         )
@@ -1157,27 +1141,25 @@ class Execution:
         return resolve.Bound(bindings, b.measured)
 
     async def _evaluate(
-        self, task: resolve.CelTask, *, owner: Step | None = None, scope: ScopeKey = (), decision: bool = False
+        self, task: resolve.CelTask, *, owner: Step | None = None, scope: ScopeKey = ()
     ) -> list[cel.Outcome]:
-        """Each binding set's outcome. In `cel.evaluate`, every request says what to do about claims (engine 2b spec
-        §4.2, §3.7): resolve its handles, claim a result that read sensitive data or repeats a secret the run knows, or
-        give a declassified `decision` back plain, and mask every error. Here, a local error may quote a value that
-        repeats a secret, and this workflow holds none to mask it with: that binding set is evaluated again there, and
-        its masked error is the one kept (§4.6). Sending the message itself out would record it unmasked."""
+        """Each binding set's outcome. In `cel.evaluate`, every request says what to do about claims: resolve its
+        handles, claim a result past the inline limit, and mask every error. Here, a local error may quote a value
+        that repeats a secret, and this workflow holds no index to mask it with: that binding set is evaluated again
+        there, and its masked error is the one kept. Sending the message itself out would record it unmasked."""
         if task.local:
             outcomes = []
             for bindings in task.bindings:  # a filter's items one at a time: each is an evaluation
                 await self._yield_point(task.record)
                 outcome = task.run_one(bindings)
-                if outcome.ok and contains_marker(outcome.value):  # no handle: the marker is Dewpoint's (§3.2)
+                if outcome.ok and contains_marker(outcome.value):  # no handle: the marker is Dewpoint's
                     outcome = cel.Outcome(error=cel.EVALUATION_ERROR, message=RESERVED)
                 outcomes.append(outcome)
                 self._yield.charge(task.record)
             failed = [i for i, o in enumerate(outcomes) if not o.ok and o.message != RESERVED]
             if failed:
                 again = resolve.CelTask(task.record, tuple(task.bindings[i] for i in failed), False)
-                for i, outcome in zip(failed, await self._evaluate(again, owner=owner, scope=scope, decision=decision),
-                                      strict=True):  # fmt: skip
+                for i, outcome in zip(failed, await self._evaluate(again, owner=owner, scope=scope), strict=True):
                     outcomes[i] = outcome
             return outcomes
         task = await self._shared_once(task, owner, scope)
@@ -1185,7 +1167,7 @@ class Execution:
         profile = self.program.cel_profile
 
         def claims() -> Claiming:  # a seed per request: its results' claim ids
-            return self._claiming(owner, scope, tainted=task.record.tainted, decision=decision)
+            return self._claiming(owner, scope)
 
         envelope = _json_bytes(CelInput(resolve.CelTask(task.record, (), False).request(profile), claims=claims()))
         start, count = 0, len(task.bindings)
@@ -1397,14 +1379,14 @@ class Execution:
         config = resolve.assemble(step.config, values)
         if not step.control:
             return await self._activity(inst, step, config, cel_mode)
-        if step.ref == "flow.fail@1":  # masked where the index is read, a literal too: it may repeat a secret (§3.7)
+        if step.ref == "flow.fail@1":  # masked where the index is read, a literal too: it may repeat a secret
             message = await self._message(config.get("message"))
             if isinstance(message, Failure):  # not the intended failure: the boundary's own, with its code
                 return _Effect(failure=message, cel_mode=cel_mode)
             config = {**config, "message": message}
         if step.ref == "flow.filter@1":
-            record = self.program.record(step.id, "/predicate")
-            if record.tainted or contains_marker(config.get("items")):
+            if contains_marker(config.get("items")):
+                record = self.program.record(step.id, "/predicate")
                 return await self._claimed_filter(inst, step, config.get("items"), record)
         decision = nodes.decide(step.ref, config)
         if decision.failure is not None:
@@ -1460,9 +1442,8 @@ class Execution:
         return _Effect(output={"items": kept, "count": len(kept)}, cel_mode="local" if task.local else "activity")
 
     async def _claimed_filter(self, inst: Instance, step: Step, items: Any, record: ExpressionRecord) -> _Effect:
-        """A filter over claims, or with a sensitive predicate, run whole in one activity (engine 2b spec §4.4): the
-        workflow gets the kept items' handle and the two counts, never a per-item decision, and the budget is charged
-        the input count."""
+        """A filter over a claimed list, run whole in one activity: the workflow gets the kept items' handle and the
+        two counts, and the budget is charged the input count."""
         try:
             base = await self._bounded_bindings(resolve.bind_base(record, self._view(inst.scope)), step, inst.scope)
             request = EvaluateRequest(
@@ -1470,7 +1451,7 @@ class Execution:
             )
             data = CelInput(
                 request.to_json(),
-                claims=self._claiming(step, inst.scope, tainted=record.tainted, decision=False),
+                claims=self._claiming(step, inst.scope),
                 filter={"items": items, "record": record.to_json()},
             )
             outcome = await self._remote(data)
@@ -1638,18 +1619,17 @@ class Execution:
         return found if isinstance(found, Failure) else None
 
     async def _message(self, value: Any) -> str | Failure:
-        """A failure's message as it may be recorded (engine 2b spec §3.7, §4.6): resolved and masked in
-        `claims.message`, which reads the run tree's secret index; this workflow holds no secret to mask it with. Or
-        why that failed, with its own safe code."""
+        """A failure's message as it may be recorded: resolved and masked in `claims.message`, which reads the run
+        tree's secret index. Or why that failed, with its own safe code."""
         found = await self._crossing(CLAIMS_MESSAGE, MessageInput(value, self.root_run_id), MessageResult)
         return found if isinstance(found, Failure) else found.text
 
     async def _hand_over(self, child_run: str, version: str, value: dict[str, Any]) -> dict[str, Any] | Failure:
-        """A sub-flow's input, split for the child as a trigger is, this run's handles in it granted to the child
-        (engine 2b spec §3.4, §3.5): the envelope its start carries."""
+        """A sub-flow's input, split for the child as a trigger is, this run's handles in it granted to the child: the
+        envelope its start carries."""
         data = ChildInput(child_run, version, value, self.root_run_id)
         converter = workflow.payload_converter()
-        if not fits(data, converter):  # its largest values spill first (engine 2b spec §5.2): the child gets grants
+        if not fits(data, converter):  # its largest values spill first: the child gets grants
             room = payload_bytes() - encoded_bytes(replace(data, value={}), converter) - 16
             fitted = await self._fit(value, room, f"sub/{child_run}")
             if isinstance(fitted, Failure):
@@ -1663,7 +1643,7 @@ class Execution:
         return found.trigger
 
     async def _grant(self, to: str, value: Any) -> Failure | None:
-        """The handles in `value`, and the claims they nest, granted to run `to` (engine 2b spec §3.4)."""
+        """The handles in `value`, and the claims they nest, granted to run `to`."""
         found = await self._crossing(CLAIMS_GRANT, GrantInput(to, value, self.root_run_id), type(None))
         return found if isinstance(found, Failure) else None
 
@@ -1900,8 +1880,6 @@ class Execution:
                 outcome = OUTCOME_UNKNOWN if ambiguous else outcome_if_sent  # its request may have been sent
                 self._queue(replace(row, status="cancelled", ended_at=workflow.now().isoformat(), outcome=outcome))
                 raise asyncio.CancelledError from None
-            if tainted_positions(result.output, self._output_shape(step.ref)):  # the tripwire (engine 2b spec §3.6)
-                raise ExposedError(f"`{step.ref}` returned plain data at a sensitive position.")
             self._queue(
                 replace(
                     row,
@@ -1912,13 +1890,6 @@ class Execution:
                 )
             )
             return _Effect(output=result.output, cel_mode=cel_mode)
-
-    def _output_shape(self, ref: str) -> Shape:
-        """The taint of a node type's output, from its manifest (engine 2b spec §4.1): what must arrive claimed."""
-        shape = self._shapes.get(ref)
-        if shape is None:
-            shape = self._shapes[ref] = from_schema(self.program.manifests[ref]["output_schema"])
-        return shape
 
     def _queue_unstarted(self, inst: Instance, step: Step, failure: Failure) -> None:
         now = workflow.now().isoformat()

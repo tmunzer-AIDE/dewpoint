@@ -7,7 +7,7 @@ tree does (`scope.py`), never a copy of their rules. The reads are the step's ow
 parts, and each CEL value's chains, minus what a run binds itself (`run.*`) and what a filter binds per element (its
 predicate's `item` and `index`). Each entry's obligations are its uses', the strictest winning: it's required unless
 every use tolerates its absence (a default, a `has()` test, or a read a guard proves present); null only where its
-schema allows it or every use has a default; sensitive where its taint says. A value given is checked against the
+schema allows it or every use has a default; sensitive where its schema marks it. A value given is checked against the
 resolver's schema for it, and each read inside it against its own, as the schema stands: inside it, presence and null
 come from the uses too (a path a use reads strictly must be there; null where the schema allows it or every use
 reading through it has a default), so a schema's `required` (where it obliges, never where it tests) and a null the
@@ -42,6 +42,7 @@ from dewpoint.engine.graph.values import (
     pointer_str,
 )
 from dewpoint.engine.registry import control as C
+from dewpoint.engine.sensitive import may_hold_marked
 
 # The control steps a single-step simulation runs (D-s1); every action (plugin) step runs too.
 CONTROL_TARGETS = frozenset({C.IF, C.SWITCH, C.FILTER, C.TRANSFORM, C.SET_VARIABLES})
@@ -237,7 +238,7 @@ class _Use:
 
 def _resolved(v: Any, site: Any, segs: Segs) -> Resolved | None:
     if segs == ("vars",):  # the variables as a whole (`size(vars)`): every declared one, typed by its schema
-        return Resolved({"type": "object"}, False, v.vars_shape)
+        return Resolved({"type": "object"}, False, sensitive=may_hold_marked(v.vars_root, ()))
     p = _ref_of(segs)
     return v._resolve(site, p, report=False) if p is not None else None
 
@@ -269,7 +270,7 @@ def _entry(segs: Segs, uses: list[_Use]) -> SeedEntry:
         types=tuple(sorted(types)) if types is not None and types <= JSON_TYPES else (),
         required=not all(u.tolerates_absence(segs) for u in uses),
         nullable=r.nullable or all(u.takes_null(segs) for u in uses),
-        sensitive=r.taint.tainted,
+        sensitive=r.sensitive,
         holds=tuple(sorted({h for u in uses if (h := u.needs_inside(segs)) is not None})),
         schema=r.schema,
         inner=tuple(sorted(inner.items())),

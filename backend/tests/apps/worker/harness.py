@@ -51,7 +51,7 @@ from dewpoint.engine.runtime.activities import (
 )
 from dewpoint.engine.runtime.ids import run_of, run_workflow_id
 from dewpoint.engine.runtime.workflow import LoopBatch, RunGraph
-from dewpoint.engine.sensitive import MIN_SECRET
+from dewpoint.engine.sensitive import MIN_SECRET, marked_strings
 from dewpoint.engine.split import split
 from dewpoint.sdk import Plugin
 from tests.engine.runtime.support import CATALOG, MANIFESTS
@@ -70,13 +70,12 @@ EVALUATOR_ONLY = "timestamp('2026-01-01T00:00:00Z').getHours('Europe/Paris')"
 
 @dataclass(frozen=True)
 class HeldClaim:
-    """A claim as the store holds it (engine 2b spec §3.1)."""
+    """A claim as the store holds it."""
 
     tenant_id: str
     owner: str
     root: str
     value: Any
-    sensitive_pointers: tuple[str, ...]
     kind: str
 
 
@@ -99,10 +98,9 @@ class MemoryStore:
     starts: dict[str, RunStart] = field(default_factory=dict)  # sub-runs' own rows
     closed_batches: list[tuple[str, UnconfirmedBatch]] = field(default_factory=list)  # batches a bug failed
     schemas: dict[str, dict[str, Any]] = field(default_factory=dict)  # version -> its output schema
-    taints: dict[str, dict[str, Any]] = field(default_factory=dict)  # version -> its outputs' taint (2b spec §4.1)
     claims: dict[str, HeldClaim] = field(default_factory=dict)
-    grants: set[tuple[str, str]] = field(default_factory=set)  # (claim, run) (2b spec §3.4)
-    index_of: dict[str, set[str]] = field(default_factory=dict)  # root run -> its secret index (2b spec §3.7)
+    grants: set[tuple[str, str]] = field(default_factory=set)  # (claim, run)
+    index_of: dict[str, set[str]] = field(default_factory=dict)  # root run -> its secret index
     versions_of: dict[str, int] = field(default_factory=dict)  # root run -> its index's version
     conflicts: list[tuple[tuple[str, str, str, int], str, str]] = field(default_factory=list)  # §3.4 refusals
 
@@ -129,7 +127,6 @@ class MemoryStore:
             engine_abi=engine_abi,
         )
         self.schemas[version_id] = dict(result.output_schema)
-        self.taints[version_id] = dict(result.output_taint)
         return version_id
 
     def publish(self, g: G, workflow_id: uuid.UUID | None = None, *, engine_abi: int = ENGINE_ABI) -> uuid.UUID:
@@ -139,7 +136,7 @@ class MemoryStore:
         version_id = self.add(g, workflow_id, engine_abi=engine_abi)
         input_schema = g.settings.get("input_schema", {"type": "object"})
         self.subflows[workflow_id] = SubflowInfo(
-            workflow_id, uuid.UUID(version_id), input_schema, self.schemas[version_id], self.taints[version_id]
+            workflow_id, uuid.UUID(version_id), input_schema, self.schemas[version_id]
         )
         return workflow_id
 
@@ -224,25 +221,22 @@ class MemoryStore:
             or (held.owner != run_id and (claim_id, run_id) not in self.grants)
         ):
             raise ClaimUnavailableError("A claim this run may not read, or that doesn't exist.")
-        return StoredClaim(held.value, held.sensitive_pointers)
+        return StoredClaim(held.value)
 
     async def write(
         self, tenant_id: str, claims: Any, *, kind: str, step_id: str | None, iteration_key: str | None
     ) -> None:
         for c in claims:
             assert isinstance(c, NewClaim)
-            held = HeldClaim(tenant_id, str(c.owner_run_id), str(c.root_run_id), c.value, c.sensitive_pointers, kind)
+            held = HeldClaim(tenant_id, str(c.owner_run_id), str(c.root_run_id), c.value, kind)
             existing = self.claims.get(str(c.id))
-            if existing is not None and (existing.value, existing.sensitive_pointers) != (
-                c.value,
-                c.sensitive_pointers,
-            ):
+            if existing is not None and existing.value != c.value:
                 raise ClaimConflictError("A claim was written again with other content.")
             self.claims[str(c.id)] = held
 
     async def write_inputs(self, tenant_id: str, claims: Any) -> None:
         for c, _ in claims:
-            held = HeldClaim(tenant_id, str(c.owner_run_id), str(c.root_run_id), c.value, c.sensitive_pointers, "input")
+            held = HeldClaim(tenant_id, str(c.owner_run_id), str(c.root_run_id), c.value, "input")
             self.claims[str(c.id)] = held
 
     async def grant(self, tenant_id: str, *, granted_by: str, to: str, claim_ids: Any, root_run_id: str) -> None:
@@ -264,26 +258,27 @@ class MemoryStore:
     async def remember(self, tenant_id: str, root_run_id: str, strings: Any) -> secret_index.Index:
         current = self.index_of.get(root_run_id, set())
         merged = current | {s for s in strings if len(s) >= MIN_SECRET}
-        secret_index.check(sorted(merged))  # past its bounds, nothing changes (2b spec §3.7)
+        secret_index.check(sorted(merged))  # past its bounds, nothing changes
         if merged != current:
             self.index_of[root_run_id] = merged
             self.versions_of[root_run_id] = self.versions_of.get(root_run_id, 0) + 1
         return await self.index(tenant_id, root_run_id)
 
-    def claim(self, value: Any, *, owner: str, tainted: bool) -> dict[str, Any]:
+    def claim(self, value: Any, *, owner: str) -> dict[str, Any]:
         """A claim made outside any run, for a test to hand one: its handle."""
         claim_id = str(uuid.uuid4())
-        self.claims[claim_id] = HeldClaim(TENANT, owner, owner, value, ("",) if tainted else (), "input")
+        self.claims[claim_id] = HeldClaim(TENANT, owner, owner, value, "input")
         return ClaimRef(claim_id).to_json()
 
     def admit(self, trigger: dict[str, Any], schema: Any, run_id: str) -> Any:
-        """`trigger` split as admission splits it (2b spec §3.5), its claims owned by `run_id`: the envelope."""
-        done = split(trigger, schema, lambda pointer: str(uuid.uuid4()))
+        """`trigger` split as admission splits it, its claims owned by `run_id`, and the strings its schema marks
+        sensitive indexed: the envelope."""
+        done = split(trigger, lambda pointer: str(uuid.uuid4()))
         for c in done.claims:
-            sensitive = ("",) if c.tainted else ()
-            self.claims[c.id] = HeldClaim(TENANT, run_id, run_id, c.value, sensitive, "input")
-        if done.secrets:  # admission seeds the index
-            self.index_of.setdefault(run_id, set()).update(done.secrets)
+            self.claims[c.id] = HeldClaim(TENANT, run_id, run_id, c.value, "input")
+        secrets = marked_strings(trigger, schema or {})
+        if secrets:  # admission seeds the index
+            self.index_of.setdefault(run_id, set()).update(secrets)
             self.versions_of[run_id] = self.versions_of.get(run_id, 0) + 1
         return done.envelope
 
@@ -376,7 +371,8 @@ async def start(
     claimed: bool = False,
     **options: Any,
 ) -> WorkflowHandle[Any, RunResult]:
-    """`claimed`: the trigger is split as admission splits it (2b spec §3.5), its sensitive values handles."""
+    """`claimed`: the trigger is split as admission splits it, what is past 64 KiB a handle, and the strings its schema
+    marks sensitive indexed."""
     run_id = str(uuid.uuid4())
     if claimed:
         trigger = store.admit(trigger or {}, g.settings.get("input_schema"), run_id)

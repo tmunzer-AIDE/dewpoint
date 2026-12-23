@@ -164,23 +164,23 @@ async def test_a_loop_contained_step_that_reads_only_its_item_needs_no_index(env
 
 
 async def test_the_variables_seeded_whole_as_one_claim_are_each_read_through_it(env: WorkflowEnvironment) -> None:
-    """`size(vars)` beside a sensitive `vars.n`: one sensitive `/vars` entry, which admission claims whole. A
-    variable is read through that claim, as through any claimed value."""
+    """`size(vars)` beside `vars.n`: one `/vars` entry, which admission claims whole past 64 KiB. A variable is read
+    through that claim, as through any claimed value."""
     store = MemoryStore()
     g = graph()
     g.settings["vars_schema"] = {"type": "object", "properties": {"n": {"type": "integer", "x-sensitive": True}}}
     g.node("s", SET, {"assignments": {"n": ref("trigger.x")}})
     g.node("t", TRANSFORM, {"fields": {"count": cel("size(vars)"), "n": ref("vars.n")}}).edge("s", "t")
     run_id = str(uuid.uuid4())
-    seeds = {"values": {"/vars": store.claim({"n": 5}, owner=run_id, tainted=True)}, "absent": []}
+    held = store.claim({"n": 5}, owner=run_id)
+    seeds = {"values": {"/vars": held}, "absent": []}
     async with workers(env.client, store):
         handle = await start_version(env.client, store.add(g), seeds, run_id=run_id, mode="simulate",
                                      target_step_id=str(nid("t")))  # fmt: skip
         result = await asyncio.wait_for(handle.result(), RESULT_TIMEOUT_S)
     assert result.status == "succeeded", result.error
     [row] = store.steps(run_id)
-    counted = row.output_preview["count"]  # a result over sensitive data is claimed (engine 2b spec §4)
-    assert store.claims[counted["$claim"]].value == 1
+    assert row.output_preview == {"count": 1, "n": {**held, "pointer": "/n"}}  # counted there, `n` its handle
 
 
 async def test_an_absent_item_leaves_its_loops_frame_in_place(env: WorkflowEnvironment) -> None:

@@ -12,7 +12,6 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dewpoint.core.authz.permissions import ROLE_PERMISSIONS, P
 from dewpoint.core.config import Settings
 from dewpoint.core.connections import service as connections
 from dewpoint.core.http import TenantContext
@@ -66,9 +65,7 @@ async def validation_context(
     ctx = ValidationContext(
         catalog=catalog,
         subflows={
-            wid: SubflowInfo(
-                wid, v.id, v.input_schema, v.output_schema, v.output_taint, declares_csv=declares_csv(v.graph)
-            )
+            wid: SubflowInfo(wid, v.id, v.input_schema, v.output_schema, declares_csv=declares_csv(v.graph))
             for wid, v in pins.items()
         },
         max_run_duration=timedelta(days=settings.max_run_duration_days),
@@ -300,14 +297,6 @@ async def _pin_abi_errors(s: AsyncSession, pins: list[WorkflowVersion]) -> list[
     ]
 
 
-_DECLASSIFY_FORBIDDEN = Diagnostic(
-    code="declassify.forbidden",
-    field="/settings/declassify",
-    message="Publishing a workflow that declassifies sensitive data needs the workflow.declassify permission "
-    "(tenant admins and owners).",
-)
-
-
 async def publish(
     s: AsyncSession,
     ctx: TenantContext,
@@ -331,8 +320,6 @@ async def publish(
     warnings = [d for d in checked.diagnostics if d.severity == "warning"]
     if checked.graph is None or checked.result is None or errors:
         return Published(None, errors, warnings)
-    if checked.graph.settings.declassify and P.WORKFLOW_DECLASSIFY not in ROLE_PERMISSIONS[ctx.role]:
-        return Published(None, [_DECLASSIFY_FORBIDDEN], warnings)
     errors = _pin_errors(wf.id, checked.pins)
     if errors:
         return Published(None, errors, warnings)
@@ -382,9 +369,6 @@ def frozen(checked: Checked, workflow_id: uuid.UUID, *, version_id: uuid.UUID | 
         closure_cel_profiles=sorted({CURRENT_CEL_PROFILE, *(p for v in pins for p in v.closure_cel_profiles)}),
         closure_depth=_depth(checked.pins),
         expressions=[r.to_json() for r in result.expressions],
-        tainted_sites=[{"node": node, "field": fld} for node, fld in result.tainted_sites],
-        output_taint=dict(result.output_taint),
-        declassified=[{"node": node, "field": fld, "reveals": reveals} for node, fld, reveals in result.declassified],
         connection_ids=sorted(
             {named for _, _, named, _ in result.connections} | {named for _, _, _, named, _ in result.pickers},
             key=str,
@@ -400,14 +384,6 @@ def frozen(checked: Checked, workflow_id: uuid.UUID, *, version_id: uuid.UUID | 
     )
 
 
-_DECLASSIFY_SIMULATING = Diagnostic(
-    code="declassify.forbidden",
-    field="/settings/declassify",
-    message="Simulating a draft that declassifies sensitive data needs the workflow.declassify permission "
-    "(tenant admins and owners).",
-)
-
-
 @dataclass(frozen=True)
 class Simulatable:
     """A draft as a simulation freezes it (B8; the simulation design §6.3, steps 4 and 5): `new` unless something
@@ -421,15 +397,13 @@ class Simulatable:
 
 
 async def simulatable(s: AsyncSession, ctx: TenantContext, wf: Workflow, checked: Checked) -> Simulatable:
-    """Blocking: any validation error, `declassify.forbidden` (in a simulation's words), the sub-flows' cycle, depth
+    """Blocking: any validation error, the sub-flows' cycle, depth
     and engine ABI. The current build is admission's."""
     warnings = [d for d in checked.diagnostics if d.severity == "warning"]
     reported: list[Diagnostic] = []
     errors = [d for d in checked.diagnostics if d.severity == "error"]
     if checked.graph is None or checked.result is None or errors:
         return Simulatable(None, errors, reported, warnings)
-    if checked.graph.settings.declassify and P.WORKFLOW_DECLASSIFY not in ROLE_PERMISSIONS[ctx.role]:
-        return Simulatable(None, [_DECLASSIFY_SIMULATING], reported, warnings)
     pins = list(checked.pins.values())
     errors = _pin_errors(wf.id, checked.pins) or await _pin_abi_errors(s, pins)
     if errors:

@@ -20,7 +20,7 @@ describe("a refused simulation, in the server's words (§7.7; the Refusals board
   it("asks for a draft's problems to be fixed first, each with Go to, and shows them", async () => {
     const h = show(422, { error: "invalid", diagnostics: [
       diagnostic("id-notify", "A reference to get_sit, which isn't a step."),
-      diagnostic("id-has_aps", "The condition reads sensitive data that isn't declassified.", "taint.undeclassified"),
+      diagnostic("id-has_aps", "A formula isn't a condition: it gives text.", "cel.type"),
       diagnostic(null, "Nothing follows the loop.", "graph.unused", "warning"),
     ] });  // prettier-ignore
     expect(screen.getByText("Not simulated")).toBeTruthy();
@@ -37,14 +37,6 @@ describe("a refused simulation, in the server's words (§7.7; the Refusals board
   it("says one problem in the singular", () => {
     show(422, { error: "invalid", diagnostics: [diagnostic("id-notify", "A reference to get_sit, which isn't a step.")] });
     expect(screen.getByText("Fix 1 problem first: a draft with problems isn't simulated.")).toBeTruthy();
-  });
-
-  it("says a declassifying draft needs the permission, in the server's words alone", () => {
-    const words = "Simulating a draft that declassifies sensitive data needs the workflow.declassify permission (tenant admins and owners).";
-    show(422, { error: "invalid", diagnostics: [diagnostic(null, words, "declassify.forbidden")] });
-    expect(screen.getByText(words)).toBeTruthy();
-    expect(screen.queryByText(/^Fix /)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Show the problems" })).toBeNull();
   });
 
   it("says why the deployment refused it", () => {

@@ -2,8 +2,8 @@
 import { describe, expect, it } from "vitest";
 import { IF, REMOTE, SWITCH, UPDATE } from "../test/nodeTypes";
 import {
-  CEL_WORDS, admission, declassify, fixedOf, formula, formulaOf, freePort, isPlainRef, keyProblem, kindOf, parseJson, referenceText,
-  pruned, renameEntry, renameKey, renamePort, rootOf, setAt, setConfig, setOptions, undeclassify, valueAt,
+  CEL_WORDS, admission, fixedOf, formula, formulaOf, freePort, isPlainRef, keyProblem, kindOf, parseJson, referenceText,
+  pruned, renameEntry, renameKey, renamePort, rootOf, setAt, setConfig, setOptions, valueAt,
 } from "./config";  // prettier-ignore
 import type { GraphDoc } from "./workflows";
 
@@ -126,177 +126,6 @@ describe("setConfig", () => {
   });
 });
 
-describe("declassify entries", () => {
-  // A switch `pick` with cases a, b and c, and an if `check`; `entries` declassify their decisions.
-  const caseA = { port: "a", when: formula("trigger.secret == 1") };
-  const caseB = { port: "b", when: formula("trigger.secret == 2") };
-  const caseC = { port: "c", when: formula("trigger.secret == 3") };
-  const declassified = (...entries: { node: string; field: string; port?: string }[]): GraphDoc => ({
-    graph_format: 1,
-    nodes: [
-      { id: A, key: "pick", type: "flow.switch@1", config: { cases: [caseA, caseB, caseC] } },
-      { id: B, key: "check", type: "flow.if@1", config: { condition: formula("trigger.secret") } },
-    ],
-    settings: { declassify: entries },
-  });
-  const cases = (doc: GraphDoc) => doc.nodes![0]!.config!.cases as unknown[];
-
-  it("names a switch case's port when it declassifies its decision (#78), and nothing else's", () => {
-    expect(declassify(declassified(), { node: A, field: "/cases/1/when" }).settings?.declassify).toEqual([
-      { node: A, field: "/cases/1/when", port: "b" },
-    ]);
-    expect(declassify(declassified(), { node: B, field: "/condition" }).settings?.declassify).toEqual([{ node: B, field: "/condition" }]);
-  });
-
-  it("gives an entry without its case's port (written before #78, or moved by another client) the port again", () => {
-    const doc = declassified({ node: B, field: "/condition" }, { node: A, field: "/cases/1/when" }, { node: A, field: "/cases/2/when", port: "a" });
-    const fixed = declassify(declassify(doc, { node: A, field: "/cases/1/when" }), { node: A, field: "/cases/2/when" });
-    expect(fixed.settings?.declassify).toEqual([
-      { node: B, field: "/condition" },
-      { node: A, field: "/cases/1/when", port: "b" },
-      { node: A, field: "/cases/2/when", port: "c" },
-    ]);
-    expect(declassify(fixed, { node: A, field: "/cases/1/when" })).toBe(fixed); // once
-  });
-
-  it("keeps a case's entry when its port is renamed, and every other entry as it was", () => {
-    const doc = declassified(
-      { node: A, field: "/cases/1/when", port: "b" },
-      { node: A, field: "/cases/0/when", port: "a" },
-      { node: B, field: "/condition" },
-      { node: A, field: "/cases/1/when", port: "zzz" }, // already naming another port: the server reports it
-      { node: A, field: "/cases/2/when", port: "b" }, // another case's, naming the renamed one: reported too
-    );
-    const result = renamePort(doc, A, 1, "bee", SWITCH);
-    if ("problem" in result) throw new Error(result.problem);
-    expect(result.doc.settings?.declassify).toEqual([
-      { node: A, field: "/cases/1/when", port: "bee" },
-      { node: A, field: "/cases/0/when", port: "a" },
-      { node: B, field: "/condition" },
-      { node: A, field: "/cases/1/when", port: "zzz" },
-      { node: A, field: "/cases/2/when", port: "b" },
-    ]);
-  });
-
-  it("writes no port the graph's format would refuse, so the draft stays savable (the review of the build)", () => {
-    const doc: GraphDoc = {
-      graph_format: 1,
-      nodes: [{ id: A, key: "pick", type: "flow.switch@1", config: { cases: [{ port: "Approved", when: formula("trigger.secret == 1") }] } }],
-    };
-    expect(declassify(doc, { node: A, field: "/cases/0/when" }).settings?.declassify).toEqual([{ node: A, field: "/cases/0/when" }]);
-  });
-
-  it("names a port only for a switch's case, never for another step whose config has cases", () => {
-    const doc: GraphDoc = {
-      graph_format: 1,
-      nodes: [{ id: B, key: "other", type: "testkit.cases@1", config: { cases: [{ port: "a", when: true }] } }],
-    };
-    expect(declassify(doc, { node: B, field: "/cases/0/when" }).settings?.declassify).toEqual([{ node: B, field: "/cases/0/when" }]);
-  });
-
-  it("keeps a case's port when the cases move", () => {
-    const doc = declassified({ node: A, field: "/cases/0/when", port: "a" });
-    const [a, b, c] = cases(doc);
-    const { doc: next } = setConfig(doc, A, ["cases"], [c, a, b], SWITCH);
-    expect(next.settings?.declassify).toEqual([{ node: A, field: "/cases/1/when", port: "a" }]);
-  });
-
-  it("follows its case when the cases move", () => {
-    const doc = declassified({ node: A, field: "/cases/0/when" }, { node: B, field: "/condition" }, { node: A, field: "/cases/2/when" });
-    const [a, b, c] = cases(doc);
-    const { doc: next } = setConfig(doc, A, ["cases"], [c, a, b], SWITCH); // c moved to the top
-    const moved = [{ node: A, field: "/cases/1/when" }, { node: B, field: "/condition" }, { node: A, field: "/cases/0/when" }];
-    expect(next.settings?.declassify).toEqual(moved);
-    expect(setConfig(doc, A, [], { cases: [c, a, b] }, SWITCH).doc.settings?.declassify).toEqual(moved); // the whole config
-  });
-
-  it("follows its own case through a move, even when another case is equal to it", () => {
-    const doc = declassified({ node: A, field: "/cases/1/when" });
-    const [a, , c] = cases(doc);
-    const twin = structuredClone(a); // an import's repeated case: the same port and decision
-    const { doc: next } = setConfig({ ...doc, nodes: [{ ...doc.nodes![0]!, config: { cases: [a, twin, c] } }, doc.nodes![1]!] }, A, ["cases"], [c, a, twin], SWITCH);
-    expect(next.settings?.declassify).toEqual([{ node: A, field: "/cases/2/when" }]);
-  });
-
-  it("follows its case whatever the spelling of its step's id", () => {
-    const doc = declassified({ node: `{${A.toUpperCase()}}`, field: "/cases/0/when" });
-    const [a, b, c] = cases(doc);
-    const { doc: next } = setConfig(doc, A, ["cases"], [b, a, c], SWITCH);
-    expect(next.settings?.declassify).toEqual([{ node: `{${A.toUpperCase()}}`, field: "/cases/1/when" }]);
-  });
-
-  it("goes with a removed case, and the later cases' follow theirs", () => {
-    const doc = declassified({ node: A, field: "/cases/0/when" }, { node: A, field: "/cases/2/when" }, { node: B, field: "/condition" });
-    const { doc: next } = setConfig(doc, A, ["cases", 0], undefined, SWITCH);
-    expect(next.settings?.declassify).toEqual([{ node: A, field: "/cases/1/when" }, { node: B, field: "/condition" }]);
-  });
-
-  it("stays where its case is edited in place", () => {
-    const doc = declassified({ node: A, field: "/cases/0/when" }, { node: A, field: "/cases/1/when" });
-    expect(setConfig(doc, A, ["cases", 0, "when"], formula("true"), SWITCH).doc.settings).toBe(doc.settings);
-    expect(setConfig(doc, A, ["cases", 0], { port: "a", when: formula("true") }, SWITCH).doc.settings).toBe(doc.settings);
-    expect(setConfig(doc, A, ["cases", 3], { port: "d" }, SWITCH).doc.settings).toBe(doc.settings); // an added case
-  });
-
-  it("follows a case that a list written whole keeps as it was, and goes with one it changed or repeats", () => {
-    const doc = declassified({ node: A, field: "/cases/0/when" }, { node: A, field: "/cases/1/when" }, { node: A, field: "/cases/2/when" });
-    // JSON text read back: new objects. b is the same (its keys in another order), a's decision changed, c is there twice.
-    const written = [{ when: formula("trigger.secret == 2"), port: "b" }, { port: "a", when: formula("true") }, structuredClone(caseC), structuredClone(caseC)];
-    const { doc: next } = setConfig(doc, A, ["cases"], written, SWITCH);
-    expect(next.settings?.declassify).toEqual([{ node: A, field: "/cases/0/when" }]); // b's, now first
-  });
-
-  it("goes with a case a list written whole keeps, when another case was equal to it", () => {
-    const doc = declassified({ node: A, field: "/cases/0/when" });
-    const [a, , c] = cases(doc);
-    const twins = { ...doc, nodes: [{ ...doc.nodes![0]!, config: { cases: [a, structuredClone(a), c] } }, doc.nodes![1]!] };
-    // One of the two is kept: which one can't be told.
-    const { doc: next } = setConfig(twins, A, ["cases"], [structuredClone(caseA), structuredClone(caseC)], SWITCH);
-    expect(next.settings?.declassify).toEqual([]);
-  });
-
-  it("goes with every case when the cases go", () => {
-    const doc = declassified({ node: A, field: "/cases/0/when" }, { node: B, field: "/condition" });
-    expect(setConfig(doc, A, ["cases"], undefined, SWITCH).doc.settings?.declassify).toEqual([{ node: B, field: "/condition" }]);
-    expect(setConfig(doc, A, ["cases"], [], SWITCH).doc.settings?.declassify).toEqual([{ node: B, field: "/condition" }]);
-  });
-
-  it("leaves an entry that names no case as it is, while the change adds none where it points", () => {
-    // A leading zero, past the end, the list itself: the validator calls each stale.
-    const doc = declassified({ node: A, field: "/cases/01/when" }, { node: A, field: "/cases/7/when" }, { node: A, field: "/cases" });
-    const [a, b, c] = cases(doc);
-    expect(setConfig(doc, A, ["cases"], [c, b, a], SWITCH).doc.settings).toBe(doc.settings);
-    expect(setConfig(doc, A, ["cases", 0], undefined, SWITCH).doc.settings).toBe(doc.settings);
-  });
-
-  it("goes when the change adds a case where it pointed at none", () => {
-    // Left, it would declassify the new case's decision (the review of the fix: a draft saved before it can hold one).
-    const doc = declassified({ node: A, field: "/cases/3/when" }, { node: B, field: "/condition" });
-    const [a, b, c] = cases(doc);
-    const d = { port: "d", when: formula("trigger.secret == 4") };
-    const left = [{ node: B, field: "/condition" }];
-    expect(setConfig(doc, A, ["cases"], [a, b, c, d], SWITCH).doc.settings?.declassify).toEqual(left); // Add to Cases
-    expect(setConfig(doc, A, ["cases", 3], d, SWITCH).doc.settings?.declassify).toEqual(left);
-    expect(setConfig(doc, A, [], { cases: [a, b, c, d] }, SWITCH).doc.settings?.declassify).toEqual(left);
-    const none = { ...doc, nodes: [{ ...doc.nodes![0]!, config: {} }, doc.nodes![1]!] }; // no cases at all
-    const first = { ...none, settings: { declassify: [{ node: A, field: "/cases/0/when" }] } };
-    expect(setConfig(first, A, ["cases"], [d], SWITCH).doc.settings?.declassify).toEqual([]);
-  });
-
-  it("stays on its case when the case's decision is written where there was none", () => {
-    const doc = declassified({ node: A, field: "/cases/3/when" });
-    const [a, b, c] = cases(doc);
-    const added = { ...doc, nodes: [{ ...doc.nodes![0]!, config: { cases: [a, b, c, { port: "d" }] } }, doc.nodes![1]!] };
-    expect(setConfig(added, A, ["cases", 3, "when"], formula("true"), SWITCH).doc.settings).toBe(added.settings);
-  });
-
-  it("leaves a draft without settings without them", () => {
-    const doc = switchDoc();
-    const [a, b] = cases(doc);
-    expect(setConfig(doc, A, ["cases"], [b, a], SWITCH).doc).not.toHaveProperty("settings");
-  });
-});
-
 describe("ports", () => {
   it("keeps a renamed case's edges", () => {
     const result = renamePort(switchDoc(), A, 0, "big", SWITCH);
@@ -400,24 +229,6 @@ describe("keys", () => {
       ],
     };  // prettier-ignore
     expect(renameKey(doc, A, "route").mentions).toBe(2);
-  });
-});
-
-describe("declassify entries (4c-2b)", () => {
-  const doc = (declassify?: { node: string; field: string }[]) =>
-    ({ graph_format: 1, nodes: [], settings: { input_schema: { type: "object" }, ...(declassify ? { declassify } : {}) } }) as GraphDoc;
-  it("adds a decision once, and keeps the other settings", () => {
-    const site = { node: "00000000-0000-4000-8000-000000000001", field: "/condition" };
-    const once = declassify(doc(), site);
-    expect(once.settings).toEqual({ input_schema: { type: "object" }, declassify: [site] });
-    expect(declassify(once, { ...site, node: site.node.toUpperCase() })).toBe(once); // the same step, however spelt
-  });
-  it("removes an entry, and the list with its last", () => {
-    const a = { node: "a", field: "/condition" };
-    const b = { node: "b", field: "/items" };
-    expect(undeclassify(doc([a, b]), 0).settings).toEqual({ input_schema: { type: "object" }, declassify: [b] });
-    expect(undeclassify(doc([a]), 0).settings).toEqual({ input_schema: { type: "object" } });
-    expect(undeclassify(doc([a]), 3)).toEqual(doc([a]));
   });
 });
 

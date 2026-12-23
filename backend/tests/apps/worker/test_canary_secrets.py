@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The canary secrets (engine 2b spec §12), 2b-1b's part. A run is seeded with two known secrets: one in its trigger,
-claimed at admission, and one a plugin step outputs at a sensitive position. Both travel through plugin steps, CEL in
-the evaluator, a sub-flow, a batched loop, a filter, a spill, a failure message and a plugin's crash. Decrypted, no
-payload of any of the run's histories holds either; nor does any row the projection writes, nor any log line. They
-did travel: the run's outputs read them back through its claims.
+"""The canary secrets. A run is seeded with two known secrets: one in its trigger, at a position its input schema
+marks sensitive, and one a plugin step outputs at a sensitive position. Both travel through plugin steps, CEL in the
+evaluator, a sub-flow, a batched loop, a filter, a spill, a failure message and a plugin's crash. They travel inline,
+in payloads the codec encrypts: the histories as Temporal holds them show neither, nor does any row the projection
+writes, nor any log line. They did travel: the run's outputs hold them.
 
-A secret a plugin makes itself is unknown to the run until its output is claimed: a log line, a crash or a failure
-before then can't be masked against anything. So no log holds text that isn't proven to be code (§6.7): the focused
-canaries below leak a fresh secret each way before it's claimed."""
+A secret a plugin makes itself is unknown to the run until its output is indexed: a log line, a crash or a failure
+before then can't be masked against anything. So no log holds text that isn't proven to be code: the focused canaries
+below leak a fresh secret each way before it's returned."""
 
 import asyncio
 import json
@@ -43,7 +43,7 @@ from tests.apps.worker.harness import (
     workers,
 )
 from tests.engine.replay.record import executions
-from tests.support.graphs import G, cel, nid, ref
+from tests.support.graphs import G, cel, ref
 from tests.support.logs import records, rendered, stdlib_restored
 from tests.support.plugins.testkit import Slow, SlowConfig
 
@@ -92,7 +92,6 @@ def seeded(store: MemoryStore) -> G:
             "failed": ref("steps.x.error.message", default=""),
             "crashed": ref("steps.y.error.message", default=""),
         },
-        "declassify": [{"node": str(nid("f")), "field": "/predicate"}],  # the count is plain: a listed site
     }
     g.node("p", "testkit.secret_blob@1", {"seed": SEED, "size": len(FROM_A_PLUGIN)})  # a sensitive output
     g.node("e", ECHO, {"value": {"t": ref("trigger.token"), "p": ref("steps.p.output.token")}}).edge("p", "e")
@@ -130,11 +129,11 @@ async def test_no_history_projection_or_log_of_a_canary_run_holds_its_secrets(
     assert result.status == "succeeded", result.error
     assert result.outputs is not None
 
-    # they travelled: read back through the run's own claims and grants, every path holds its secret
+    # they travelled: every path holds its secret (the spilled list read back through the run's own claims)
     async def fetch(claim_id: str) -> Any:
         return await store.fetch(TENANT, run_id_of(handle), claim_id)
 
-    outputs = (await resolve_value(result.outputs, fetch)).value
+    outputs = await resolve_value(result.outputs, fetch)
     assert outputs["echoed"] == {"t": IN_TRIGGER, "p": FROM_A_PLUGIN}
     assert outputs["joined"] == f"{IN_TRIGGER}/{FROM_A_PLUGIN}"
     assert outputs["sub"] == FROM_A_PLUGIN
@@ -148,6 +147,7 @@ async def test_no_history_projection_or_log_of_a_canary_run_holds_its_secrets(
     assert any(c.kind == "spill" for c in store.claims.values())
 
     plain = await decoded(histories)  # every payload Temporal holds, decrypted
+    raw = stored(histories)  # the histories as Temporal holds them
     rows = json.dumps(
         [asdict(r) for r in store.rows.values()]
         + [asdict(r) for r in store.runs.values()]
@@ -157,9 +157,15 @@ async def test_no_history_projection_or_log_of_a_canary_run_holds_its_secrets(
     logs = json.dumps(logged, default=str) + caplog.text
     assert "step_unexpected_error" in logs  # the crash was logged
     for canary in CANARIES:
-        assert canary not in plain, canary
+        assert canary in plain, canary  # inline in the run's payloads, which the codec encrypts
+        assert canary.encode() not in raw, canary
         assert canary not in rows, canary
         assert canary not in logs, canary
+
+
+def stored(histories: list[Any]) -> bytes:
+    """The histories as Temporal holds them: every event, its payloads still encrypted."""
+    return b"".join(e.SerializeToString() for h in histories for e in h.events)
 
 
 @dataclass
@@ -168,6 +174,7 @@ class Observed:
     run_id: str
     histories: list[Any]
     plain: str  # every payload of every history, decrypted
+    raw: bytes  # the histories as Temporal holds them, their payloads encrypted
     rows: str  # every row the projection wrote
     logs: str  # every log line, structured and not
     entries: list[dict[str, Any]]  # the structured ones
@@ -190,7 +197,10 @@ async def observed(
     rows = [asdict(r) for r in store.rows.values()] + [asdict(r) for r in store.runs.values()]
     logs = json.dumps(entries, default=str) + caplog.text
     plain = await decoded(histories)
-    return Observed(result, run_id_of(handle), histories, plain, json.dumps(rows, default=str), logs, list(entries))
+    return Observed(
+        result, run_id_of(handle), histories, plain, stored(histories), json.dumps(rows, default=str), logs,
+        list(entries),
+    )  # fmt: skip
 
 
 async def results_of(histories: list[Any], activity: str) -> str:
@@ -225,7 +235,7 @@ def entry(seen: Observed, event: str) -> dict[str, Any]:
     return found
 
 
-async def test_a_secret_a_plugin_logs_before_its_claimed_never_reaches_the_log(
+async def test_a_secret_a_plugin_logs_before_it_returns_it_never_reaches_the_log(
     env: WorkflowEnvironment, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A plugin logs its fresh token in an event, a neutral field, a nested value and a field's name, then returns it
@@ -244,11 +254,13 @@ async def test_a_secret_a_plugin_logs_before_its_claimed_never_reaches_the_log(
         "[redacted]",
         "bearer",
     )
-    for where in (seen.plain, seen.rows, seen.logs):
+    assert seen.result.outputs == {"token": TOKEN}  # returned: inline in the run's payloads, which the codec encrypts
+    for where in (seen.rows, seen.logs):
         assert TOKEN not in where
+    assert TOKEN.encode() not in seen.raw
 
 
-async def test_a_crash_quoting_a_secret_never_claimed_logs_its_type_and_place_only(
+async def test_a_crash_quoting_a_secret_never_returned_logs_its_type_and_place_only(
     env: WorkflowEnvironment, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A plugin crashes quoting a token it made and never returned: no index knows it. The worker logs the bug's type
@@ -296,7 +308,7 @@ async def test_a_crash_whose_traceback_a_plugin_forged_never_logs_its_line(
         ("fail_code", NODE_FAILED, "the token was refused"),  # a computed code, a valid identifier: the generic one
     ],
 )
-async def test_a_failure_quoting_a_secret_never_claimed_shows_only_the_plugins_constants(
+async def test_a_failure_quoting_a_secret_never_returned_shows_only_the_plugins_constants(
     env: WorkflowEnvironment, caplog: pytest.LogCaptureFixture, how: str, code: str, message: str
 ) -> None:
     """A plugin fails quoting a token it made and never returned, in its message, or as its code shaped as a valid
@@ -319,9 +331,9 @@ async def test_a_sub_flow_input_refused_under_a_secret_key_never_names_the_key(
     env: WorkflowEnvironment, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A parent passes a sensitive map to a child whose sensitive field wants integer values: an object for an object
-    passes publish, but a string under a secret key fails the child's check at the crossing (§3.5). The refusal names
-    each place as far as the child's schema declares it: the key, data the input supplied, shows as `*`, in the
-    crossing's result, the step's message, the decrypted history, the rows and the logs."""
+    passes publish, but a string under a secret key fails the child's check at the crossing. The refusal names each
+    place as far as the child's schema declares it: the key, data the input supplied, shows as `*`, in the crossing's
+    result and the step's message; no row, log line or history as Temporal holds it has the key."""
     store = MemoryStore()
     creds = {"type": "object", "x-sensitive": True}
     numbers = {**creds, "additionalProperties": {"type": "integer"}}
@@ -345,20 +357,21 @@ async def test_a_sub_flow_input_refused_under_a_secret_key_never_names_the_key(
     assert why in seen.result.outputs["said"]
     crossing = await results_of(seen.histories, CLAIMS_CHILD_INPUT)
     assert why in crossing and MAP_KEY not in crossing
-    for where in (seen.plain, seen.rows, seen.logs):
+    for where in (seen.rows, seen.logs):
         assert MAP_KEY not in where
+    assert MAP_KEY in seen.plain and MAP_KEY.encode() not in seen.raw  # the run's input, inline and encrypted
 
 
-SECRET_KEY = "sk-k3y-canary-0002"  # a secret the run's input holds as a map key, at a position its schema leaves open
+SECRET_KEY = "sk-k3y-canary-0002"  # a secret a sub-flow's input holds as a map key, in a field its schema marks
 
 
-async def test_a_secret_map_key_reaches_no_history_row_or_log_and_declared_fields_still_read(
+async def test_a_secret_map_key_in_a_sub_flows_sensitive_field_reaches_none_of_its_rows_or_logs(
     env: WorkflowEnvironment, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Review finding C1: a map's keys are data, and one at a position the schema doesn't declare can be a secret. The
-    map is claimed whole, so the key never enters the run; a step echoes the map, a sub-flow gets it through its
-    grants and returns it, and a reference to a declared sibling still reads it plain. Decrypted, no history, row or
-    log line holds the key; the run's outputs read it back through its claims."""
+    """A map's keys are data, and one in a field a schema marks sensitive is a secret as its values are: the crossing
+    into the sub-flow indexes both. The sub-flow's step echoes the map and the sub-flow returns it: the parent's
+    outputs hold it whole, and no row of the sub-flow, log line or history as Temporal holds it has the key or the
+    value. The parent's own schema leaves the key undeclared: its rows may show it."""
     store = MemoryStore()
     creds = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"],
              "additionalProperties": {"type": "string"}}  # fmt: skip
@@ -373,77 +386,44 @@ async def test_a_secret_map_key_reaches_no_history_row_or_log_and_declared_field
     g.settings = {
         "input_schema": {"type": "object", "properties": {"c": creds}, "required": ["c"],
                          "additionalProperties": False},
-        "outputs": {"echoed": ref("steps.e.output.value"), "sub": ref("steps.r.output.c"),
-                    "name": ref("steps.n.output.value")},
+        "outputs": {"sub": ref("steps.r.output.c"), "name": ref("steps.n.output.value")},
     }  # fmt: skip
-    g.node("e", ECHO, {"value": ref("trigger.c")})
     g.node("n", ECHO, {"value": ref("trigger.c.name")})
     g.node("r", "flow.run_workflow@1", {"workflow_id": str(store.publish(child)), "input": {"c": ref("trigger.c")}})
-    seen = await observed(env, caplog, g, {"c": {"name": "ann", SECRET_KEY: "prod"}}, store)
+    seen = await observed(env, caplog, g, {"c": {"name": "ann", SECRET_KEY: "prod-value"}}, store)
     assert seen.result.status == "succeeded", seen.result.error
-
-    async def fetch(claim_id: str) -> Any:
-        return await store.fetch(TENANT, seen.run_id, claim_id)
-
-    outputs = (await resolve_value(seen.result.outputs, fetch)).value
-    assert outputs == {"echoed": {"name": "ann", SECRET_KEY: "prod"}, "sub": {"name": "ann", SECRET_KEY: "prod"},
-                       "name": "ann"}  # fmt: skip
-    for where in (seen.plain, seen.rows, seen.logs):
-        assert SECRET_KEY not in where
+    assert seen.result.outputs == {"sub": {"name": "ann", SECRET_KEY: "prod-value"}, "name": "ann"}
+    [child_run] = store.starts
+    of_child = json.dumps([asdict(r) for r in store.steps(child_run)], default=str)
+    assert '"e"' in of_child
+    for secret in (SECRET_KEY, "prod-value"):
+        assert secret not in of_child and secret not in seen.logs
+        assert secret.encode() not in seen.raw
 
 
-ECHOED_KEY = "sk-k3y-echoed-canary-0003"  # a secret map key that a declared sibling field repeats
+DECIDED = "sk-l3ak-canary-0001"  # a value a condition evaluates to, instead of a boolean
+PAD = "p" * 30_000  # three of them: an object past 64 KiB, claimed whole at admission
 
 
-async def test_a_secret_map_key_a_sibling_field_repeats_reaches_no_history_row_or_log(
+async def test_a_decision_over_a_handle_that_isnt_a_boolean_fails_and_shows_no_value(
     env: WorkflowEnvironment, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The owner's re-review of C1: a declared, plain field that repeats an undeclared map key stayed plain in the run's
-    start, because the keys were collected after the reappearing-text check. The key is a secret before the rest is
-    checked: the sibling is claimed, and the map's declared field still reads plain. Decrypted, no history, row or log
-    line holds the key; the run's outputs read the sibling back through its claim."""
-    open_map = {"type": "object", "properties": {"env": {"type": "string"}}, "required": ["env"],
-                "additionalProperties": {"type": "string"}}  # fmt: skip
-    store, g = MemoryStore(), G()
-    g.settings = {
-        "input_schema": {"type": "object", "properties": {"c": open_map, "note": {"type": "string"}},
-                         "required": ["c", "note"], "additionalProperties": False},
-        "outputs": {"note": ref("trigger.note"), "env": ref("steps.n.output.value")},
-    }  # fmt: skip
-    g.node("n", ECHO, {"value": ref("trigger.c.env")})
-    seen = await observed(env, caplog, g, {"c": {"env": "prod", ECHOED_KEY: "x"}, "note": ECHOED_KEY}, store)
-    assert seen.result.status == "succeeded", seen.result.error
-    assert seen.result.outputs["env"] == "prod"  # a declared field of the map, read plain
-
-    async def fetch(claim_id: str) -> Any:
-        return await store.fetch(TENANT, seen.run_id, claim_id)
-
-    assert (await resolve_value(seen.result.outputs, fetch)).value == {"note": ECHOED_KEY, "env": "prod"}
-    for where in (seen.plain, seen.rows, seen.logs):
-        assert ECHOED_KEY not in where
-
-
-DECIDED = "sk-l3ak-canary-0001"  # a sensitive value a listed condition evaluates to, instead of a boolean
-
-
-async def test_a_listed_decision_that_isnt_a_boolean_reveals_nothing(
-    env: WorkflowEnvironment, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Review finding I1: a listed site reveals its decision, the branch taken, never a value. A condition whose CEL
-    evaluates to the sensitive value itself (publish can't type a field the schema leaves open) fails its step
-    `type_mismatch` in the activity, with a fixed message: the value reaches no history, row or log line."""
+    """A condition over a claimed value is evaluated in the activity, and what it gives comes back plain. One whose
+    CEL evaluates to something other than a boolean (publish can't type a field the schema leaves open) fails its step
+    `type_mismatch` with a fixed message: the value reaches no row or log line."""
     store = MemoryStore()
     g = G()
     g.settings = {
         "input_schema": {"type": "object", "properties": {"cfg": {"type": "object"}}, "required": ["cfg"],
                          "additionalProperties": False},
         "outputs": {"said": ref("steps.i.error.code", default="")},
-        "declassify": [{"node": str(nid("i")), "field": "/condition"}],
     }  # fmt: skip
     g.node("i", "flow.if@1", {"condition": cel("trigger.cfg.enabled")}, on_error="continue")
-    seen = await observed(env, caplog, g, {"cfg": {"enabled": DECIDED}}, store)
+    cfg = {"enabled": DECIDED, "a": PAD, "b": PAD, "c": PAD}
+    seen = await observed(env, caplog, g, {"cfg": cfg}, store)
     assert seen.result.outputs == {"said": "type_mismatch"}
-    for where in (seen.plain, seen.rows, seen.logs):
+    assert any(c.value == cfg for c in store.claims.values())
+    for where in (seen.rows, seen.logs):
         assert DECIDED not in where
 
 

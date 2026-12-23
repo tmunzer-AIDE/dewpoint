@@ -2,8 +2,7 @@
 """Models declared by a JSON Schema (plugins-3 D23), for nodes generated from data rather than written in Python: a
 node's config or output whose shape a provider's description gives. Such a model reports its schema as its JSON
 Schema in every mode, validates with it (Draft 2020-12, and the formats a step's output is checked for), and keeps the
-value as written, as `root`. Its manifest shows the schema exactly as declared: an object it leaves open stays open,
-and the engine taints what it doesn't declare."""
+value as written, as `root`. Its manifest shows the schema exactly as declared: an object it leaves open stays open."""
 
 import copy
 from collections.abc import Mapping

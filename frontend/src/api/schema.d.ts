@@ -2087,34 +2087,6 @@ export interface components {
             /** Version Id */
             version_id: string;
         };
-        /** DeclassifiedOut */
-        DeclassifiedOut: {
-            /** Field */
-            field: string;
-            /** Node */
-            node: string;
-            /** Reveals */
-            reveals: string;
-        };
-        /**
-         * DeclassifySite
-         * @description A decision that may turn tainted input into plain output (engine 2b spec §4.3): a node and its field, and for a
-         *     switch case's `when` the case's port (#78), so a reordered case keeps or loses its own entry, never another's.
-         */
-        DeclassifySite: {
-            /** Field */
-            field: string;
-            /**
-             * Node
-             * Format: uuid
-             */
-            node: string;
-            /**
-             * Port
-             * @default null
-             */
-            port?: string | null;
-        };
         /**
          * DiagnosticOut
          * @description A problem with a graph: `node` is a node's id, or null for the workflow; `field` is a JSON pointer inside the
@@ -2469,8 +2441,6 @@ export interface components {
         GraphSettings: {
             /** @default null */
             csv?: components["schemas"]["CsvSettings"] | null;
-            /** Declassify */
-            declassify?: components["schemas"]["DeclassifySite"][];
             /**
              * Failure Handler
              * @default null
@@ -3757,20 +3727,6 @@ export interface components {
             /** Type */
             type: string;
         };
-        /** TaintOut */
-        TaintOut: {
-            /** Declassified */
-            declassified: components["schemas"]["DeclassifiedOut"][];
-            /** Sites */
-            sites: components["schemas"]["TaintSiteOut"][];
-        };
-        /** TaintSiteOut */
-        TaintSiteOut: {
-            /** Field */
-            field: string;
-            /** Node */
-            node: string | null;
-        };
         /**
          * TargetIn
          * @description A step to run alone (S2) and the values it reads, given or absent by pointer (the simulation design §5.2).
@@ -3936,7 +3892,6 @@ export interface components {
             expressions: components["schemas"]["ExpressionOut"][];
             /** Schedule Breaks */
             schedule_breaks: components["schemas"]["ScheduleBreakOut"][];
-            taint: components["schemas"]["TaintOut"];
             /** Valid */
             valid: boolean;
         };

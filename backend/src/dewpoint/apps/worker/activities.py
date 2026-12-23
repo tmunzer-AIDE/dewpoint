@@ -46,7 +46,6 @@ from dewpoint.apps.worker.claims import (
     answering,
     child_input,
     claim_output,
-    config_secrets,
     derive,
     evaluate_claimed,
     filter_claimed,
@@ -103,6 +102,7 @@ from dewpoint.engine.runtime.activities import (
 from dewpoint.engine.runtime.execution import INTERNAL_ERROR, VERSION_UNUSABLE
 from dewpoint.engine.runtime.ids import tenant_of
 from dewpoint.engine.runtime.projection import REDACTED, location
+from dewpoint.engine.sensitive import marked_strings
 from dewpoint.sdk import (
     AuthUnavailable,
     ConnectionUnavailable,
@@ -385,8 +385,8 @@ def step_activity_for(
 
     @activity.defn(name=step_activity(ref))
     async def run_step(step: StepInput) -> StepResult:
-        """One attempt, across the boundary (engine 2b spec §3.6): its input's handles resolved here, its output split
-        before it leaves, every message masked against the run's secret index."""
+        """One attempt, across the boundary: its input's handles resolved here, its output split by size before it
+        leaves, every message masked against the run's secret index."""
         _same_tenant(step.tenant_id)
         root = step.root_run_id or step.run_id
         held = Matcher(())  # the index read before the attempt; until then, every message is the boundary's own text
@@ -404,7 +404,7 @@ def step_activity_for(
                 answered = answering(store)  # its outages told from a bug in this work
                 held = (await secrets_of(answered, step.tenant_id, root)).matcher  # the index's cached automaton
                 config = await resolved_config(step.config, answered)
-                marked = config_secrets(config, config_schema)  # only the config marks them: indexed before the attempt
+                marked = marked_strings(config, config_schema)  # what the config marks: indexed before the attempt
                 if marked:
                     await answered.remember(step.tenant_id, root, marked)
             except UNREADABLE:
@@ -566,7 +566,7 @@ def remote_evaluator(socket_path: str, profile: str) -> Evaluate:
 
 def cel_activity(evaluate: Evaluate, store: ClaimStore | None = None) -> Callable[[CelInput], Awaitable[CelResult]]:
     """`cel.evaluate`: outcomes are recorded; an unavailable evaluator is retried by Temporal (3 attempts). A request
-    with `claims` resolves its handles through `store` and claims what read sensitive data (engine 2b spec §4.2)."""
+    with `claims` resolves its handles through `store` and claims a result past the inline limit."""
     logs.withhold_activity_errors()  # Temporal's records of failed attempts keep no error text (engine 2b spec §12)
 
     @activity.defn(name=CEL_EVALUATE)

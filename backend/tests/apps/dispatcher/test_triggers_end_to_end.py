@@ -181,10 +181,10 @@ async def decrypted_input(dispatch: Any, keys: Any, tenant_id: uuid.UUID, reques
         async def fetch(claim_id: str) -> StoredClaim:
             got = await claims.read_request_claim(s, cipher, tenant_id, request_id=uuid.UUID(request_id),
                                                   claim_id=uuid.UUID(claim_id))  # fmt: skip
-            return StoredClaim(got.value, got.sensitive_pointers)
+            return StoredClaim(got.value)
 
         envelope = await claims.read_envelope(s, cipher, tenant_id, request_id=uuid.UUID(request_id))
-        return (await resolve_value(envelope, fetch)).value
+        return await resolve_value(envelope, fetch)
 
 
 async def until_requested(owner: Any, prefix: str) -> str:

@@ -218,7 +218,7 @@ describe("a Choice from a connection's problems (the 4f-3 design §5.8; the Auth
   const at = "/settings/input_schema/properties/site/x-dewpoint-picker";
   const problem = (code: string, message: string): Diagnostic => ({ code, severity: "error", message, fix: null, node: null, field: at });
   const checked = (diagnostics: Diagnostic[]): Validation => ({
-    draft_revision: 1, valid: false, diagnostics, expressions: [], taint: { sites: [], declassified: [] }, conditional_steps: [], schedule_breaks: [],
+    draft_revision: 1, valid: false, diagnostics, expressions: [], conditional_steps: [], schedule_breaks: [],
   });  // prettier-ignore
   const describedBy = (el: HTMLElement) => (el.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
 
@@ -253,7 +253,7 @@ describe("a Choice from a connection, F4 (#146)", () => {
   const at = "/settings/input_schema/properties/site/x-dewpoint-picker";
   const problem = (code: string, message: string): Diagnostic => ({ code, severity: "error", message, fix: null, node: null, field: at });
   const checked = (diagnostics: Diagnostic[]): Validation => ({
-    draft_revision: 1, valid: false, diagnostics, expressions: [], taint: { sites: [], declassified: [] }, conditional_steps: [], schedule_breaks: [],
+    draft_revision: 1, valid: false, diagnostics, expressions: [], conditional_steps: [], schedule_breaks: [],
   });  // prettier-ignore
   const describedBy = (el: HTMLElement) => (el.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
 
@@ -335,7 +335,7 @@ describe("a Choice from a connection, the final review's cases", () => {
   const at = "/settings/input_schema/properties/site/x-dewpoint-picker";
   const problem = (message: string): Diagnostic => ({ code: "picker.invalid", severity: "error", message, fix: null, node: null, field: at });
   const checked = (diagnostics: Diagnostic[]): Validation => ({
-    draft_revision: 1, valid: false, diagnostics, expressions: [], taint: { sites: [], declassified: [] }, conditional_steps: [], schedule_breaks: [],
+    draft_revision: 1, valid: false, diagnostics, expressions: [], conditional_steps: [], schedule_breaks: [],
   });  // prettier-ignore
 
   it("keeps an unreadable picker's problem under its row on Go to, focus on the row", async () => {

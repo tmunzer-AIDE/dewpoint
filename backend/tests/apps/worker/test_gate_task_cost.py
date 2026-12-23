@@ -34,8 +34,7 @@ INTS = {"type": "array", "items": {"type": "integer"}}
 
 
 def declared(value: dict[str, Any], each: dict[str, Any]) -> dict[str, Any]:
-    """A map with every key declared: a position no schema declares is tainted and never runs local (engine 2b spec
-    §4.1), so this is how a map at the cap reaches a local expression."""
+    """A map with every key declared, as publish types it for a local expression."""
     return {"type": "object", "properties": dict.fromkeys(sorted(value), each), "additionalProperties": False}
 
 

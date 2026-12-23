@@ -65,7 +65,7 @@ class Parent:
     deadline: str  # ISO 8601: the logical run's deadline, which children share (a failure handler gets its own)
     grant: int  # the iterations its parent reserved for it
     depth: int = 1  # sub-flows nest at most 5 deep (spec §6)
-    root_run_id: str = ""  # the tree's root run: what its claims record (engine 2b spec §3.1)
+    root_run_id: str = ""  # the tree's root run: what its claims record
 
 
 @dataclass(frozen=True)
@@ -162,7 +162,7 @@ class StepInput:
     config: dict[str, Any]
     mode: str = LIVE
     attempt: int = 1  # RunGraph counts attempts: each one is its own activity execution
-    root_run_id: str = ""  # the run tree's root: its claims record it, and its secret index masks (engine 2b §3.7)
+    root_run_id: str = ""  # the run tree's root: its claims record it, and its secret index masks
 
 
 @dataclass(frozen=True)
@@ -173,17 +173,12 @@ class StepResult:
 
 @dataclass(frozen=True)
 class Claiming:
-    """What `cel.evaluate` does with handles and results (engine 2b spec §3.3, §4.2): it resolves the handles among
-    the bindings, checked against their rows for the run its workflow id names, and claims a result that read
-    sensitive data, or one whose expression does (`tainted`), under ids derived from `seed` (the same on a retry). A
-    declassified decision (`decision`) comes back plain, and only as the type it decides with (`decides`): a value of
-    another type fails `type_mismatch` there, never revealed (review I1)."""
+    """What `cel.evaluate` does with handles and results: it resolves the handles among the bindings, checked against
+    their rows for the run its workflow id names, and claims a result past the inline limit under ids derived from
+    `seed` (the same on a retry)."""
 
     root_run_id: str
     seed: str
-    tainted: bool = False
-    decision: bool = False
-    decides: str = "bool"  # a decision's type: "bool" (a branch, a case) or "int" (a loop's count)
     step_id: str | None = None  # the producer, recorded on the claim for tracing
     iteration_key: str | None = None
 
@@ -193,16 +188,15 @@ class CelInput:
     request: dict[str, Any]  # a cel.evaluate.v1 request; its bindings may hold handles
     claims: Claiming | None = None
     template: list[Any] | None = None  # a template whose parts are handles: its parts (`resolve.Part`), joined there
-    # A filter over claims or with a sensitive predicate, run whole there (engine 2b spec §4.4): {items, record}; the
-    # request's one binding set is everything but the item's
+    # A filter over a claimed list, run whole there: {items, record}; the request's one binding set is everything but
+    # the item's
     filter: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
 class DeriveInput:
-    """A handle the workflow can't hold or judge as it is (engine 2b spec §3.2): whether it addresses anything, and
-    null, and past POINTER_MAX, what it addresses as a claim of its own, owned by the run the activity's workflow id
-    names, with the source's taint for that part."""
+    """A handle the workflow can't hold or judge as it is: whether it addresses anything, and null, and past
+    POINTER_MAX, what it addresses as a claim of its own, owned by the run the activity's workflow id names."""
 
     handle: dict[str, Any]
     claim_id: str  # the workflow's: the same on a retry
@@ -213,9 +207,9 @@ class DeriveInput:
 
 @dataclass(frozen=True)
 class ChildInput:
-    """A sub-flow's input, split as a trigger is before its parent starts it (engine 2b spec §3.4, §3.5): checked
-    against the child version's input schema, its values resolved; the parent's handles left in place and granted to
-    the child; its other sensitive, undeclared or large parts claimed for the child."""
+    """A sub-flow's input, split as a trigger is before its parent starts it: checked against the child version's
+    input schema, its values resolved; the parent's handles left in place and granted to the child; its other large
+    parts claimed for the child."""
 
     child_run_id: str
     version_id: str
@@ -232,7 +226,7 @@ class ChildInputResult:
 @dataclass(frozen=True)
 class GrantInput:
     """The handles in `value`, and the claims they nest, granted by the run the activity's workflow id names to
-    `to_run_id`: its parent or its child (engine 2b spec §3.4)."""
+    `to_run_id`: its parent or its child."""
 
     to_run_id: str
     value: Any
@@ -242,8 +236,8 @@ class GrantInput:
 @dataclass(frozen=True)
 class SpillInput:
     """Values the workflow holds, written as claims owned by its run: before a command carries their handles, or a
-    finished loop's collected list. Each entry: {"id", "value"}. They're the workflow's own, so plain or handles,
-    never sensitive: untainted. Their ids come from the workflow, so a retry writes the same rows, hash-checked."""
+    finished loop's collected list. Each entry: {"id", "value"}. Their ids come from the workflow, so a retry writes
+    the same rows."""
 
     claims: list[dict[str, Any]]
     root_run_id: str
@@ -253,8 +247,8 @@ class SpillInput:
 
 @dataclass(frozen=True)
 class MessageInput:
-    """A failure's message built from data (engine 2b spec §3.7): text, or a handle, which the activity resolves and
-    masks against the run tree's secret index."""
+    """A failure's message built from data: text, or a handle, which the activity resolves and masks against the run
+    tree's secret index."""
 
     value: Any
     root_run_id: str
@@ -372,4 +366,4 @@ class ProjectInput:
     steps: list[StepRow] = field(default_factory=list)
     run: RunSummary | None = None
     start: RunStart | None = None
-    root_run_id: str = ""  # the run tree's root: its secret index masks every row (engine 2b spec §3.7)
+    root_run_id: str = ""  # the run tree's root: its secret index masks every row

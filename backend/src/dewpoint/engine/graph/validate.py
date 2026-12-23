@@ -15,7 +15,6 @@ from jsonschema.exceptions import SchemaError
 
 from dewpoint.engine.cel import ast as cel_ast
 from dewpoint.engine.cel import runtime as cel_runtime
-from dewpoint.engine.cel import written
 from dewpoint.engine.cel.record import ExpressionRecord
 from dewpoint.engine.graph import cel_check
 from dewpoint.engine.graph import liveness as lv
@@ -24,7 +23,7 @@ from dewpoint.engine.graph.csv import MAX_ROWS as CSV_MAX_ROWS
 from dewpoint.engine.graph.csv import RESERVED as CSV_RESERVED
 from dewpoint.engine.graph.csv import is_canonical, trigger_schema
 from dewpoint.engine.graph.diagnostics import Diagnostic, Severity
-from dewpoint.engine.graph.model import CsvSettings, DeclassifySite, Graph, GraphNode
+from dewpoint.engine.graph.model import CsvSettings, Graph, GraphNode
 from dewpoint.engine.graph.schema_messages import problems
 from dewpoint.engine.graph.schemas import (
     PathError,
@@ -70,19 +69,14 @@ from dewpoint.engine.registry.catalog import Catalog, NodeTypeSpec, marked_below
 from dewpoint.engine.schema_refs import PREFIX as REF_PREFIX
 from dewpoint.engine.schema_refs import ref_problems, subschemas
 from dewpoint.engine.sensitive import (
-    ITEM,
     SENSITIVE,
-    VALUE,
-    Part,
     expand,
     is_marked,
-    keys_marked,
     marked_positions,
     marked_positions_at,
     may_hold_marked,
     resolve,
 )
-from dewpoint.engine.taint import CLEAN, TAINTED, Shape, from_schema, make
 from dewpoint.sdk.fields import CONNECTION, KINDS
 
 MAX_SUBFLOW_DEPTH = 5
@@ -108,21 +102,7 @@ class SubflowInfo:
     version_id: uuid.UUID
     input_schema: Mapping[str, Any]
     output_schema: Mapping[str, Any]
-    output_taint: Mapping[str, Any] | None = None  # its version's: each output's `Shape` JSON; None: unknown
     declares_csv: bool = False
-
-
-@dataclass(frozen=True)
-class TaintFacts:
-    """What one pass of the analysis learns that reads anywhere depend on (engine 2b spec §4.1): the variables some
-    assignment taints, and the loops whose collected values are tainted. The analysis runs again until they stop
-    changing; they only grow, so it ends."""
-
-    vars: frozenset[str] = frozenset()
-    collects: frozenset[uuid.UUID] = frozenset()
-
-
-NO_FACTS = TaintFacts()
 
 
 @dataclass(frozen=True)
@@ -140,9 +120,6 @@ class ValidationResult:
     failure_handler_version_id: uuid.UUID | None = None
     output_schema: Mapping[str, Any] = field(default_factory=dict)
     expressions: tuple[ExpressionRecord, ...] = ()  # every CEL value, classified (spec §5.5)
-    declassified: tuple[tuple[str, str, str], ...] = ()  # (node id, field, what it reveals): listed, and tainted
-    tainted_sites: tuple[tuple[str | None, str], ...] = ()  # (node id, field) of every tainted value (2b spec §4.1)
-    output_taint: Mapping[str, Any] = field(default_factory=dict)  # each workflow output's `Shape`, as JSON
     # (node id, field, connection id, type) of every connection a node's config names (plugins-3 D6)
     connections: tuple[tuple[str, str, uuid.UUID, str], ...] = ()
     # (input field, node ref, options field, connection id, the types it may be) of every start-form picker (D19)
@@ -268,189 +245,31 @@ _CSV_DEFAULT = (
 )
 _RESERVED = "`rows` and `row_count` are a CSV's: declare the file in `settings.csv`, and its rows arrive there."
 _CSV_TARGET = "This workflow takes a CSV file, which only a start with an upload supplies: no workflow can start it."
-_TIMER = "A wait's duration is visible in the run's history, so it can't come from sensitive data."
-_FAIL_MESSAGE = "A failure's message is recorded as it is, so it can't hold sensitive data."
-_SUBFLOW_INPUT = "This passes sensitive data into a field the sub-flow doesn't mark sensitive."
-TAINTED_REASON = "reads sensitive data"  # why a tainted CEL value runs in the isolated evaluator (§4.2)
 _RESERVED_FIX = "Rename the key: a run's data never holds `$claim`."
-
-
-def _covered(shape: Shape, schema: Mapping[str, Any], path: Pointer) -> bool:
-    """Whether every tainted part of a value written at `path` lies where `schema` marks it sensitive."""
-    if not shape.tainted or is_marked(schema, path):
-        return True
-    if shape.all or (shape.other is not None and shape.other.tainted):
-        return False  # tainted as a whole, or under keys no schema names: the container itself must be marked
-    if shape.items is not None and shape.items.tainted and not _covered(shape.items, schema, (*path, 0)):
-        return False
-    return all(_covered(sub, schema, (*path, name)) for name, sub in shape.fields)
-
-
-_REVEALS = {
-    C.IF: "the branch taken",
-    C.SWITCH: "the port taken",
-    C.LOOP: "the item count",
-    C.FILTER: "the input count and the kept count",
-}
-
-
-def _decision_sites(graph: Graph, s: Structure) -> dict[tuple[uuid.UUID, str], str]:
-    """The fields that may declassify (§4.3), with their node's type: a condition, a case's `when`, a loop's items,
-    a filter's items and predicate."""
-    out: dict[tuple[uuid.UUID, str], str] = {}
-    for n in graph.nodes:
-        ref = s.specs[n.id].ref
-        if ref == C.IF:
-            out[(n.id, "/condition")] = ref
-        elif ref == C.SWITCH:
-            cases = n.config.get("cases")
-            for i in range(len(cases) if isinstance(cases, list) else 0):
-                out[(n.id, f"/cases/{i}/when")] = ref
-        elif ref == C.LOOP:
-            out[(n.id, "/items")] = ref
-        elif ref == C.FILTER:
-            out[(n.id, "/items")] = ref
-            out[(n.id, "/predicate")] = ref
-    return out
-
-
-def _case_ports(graph: Graph, s: Structure) -> dict[tuple[uuid.UUID, str], str | None]:
-    """Every switch case's decision site, with its case's port, or None where the case has no literal one (refused as
-    the step's structure): what an entry declassifying it names (#78)."""
-    out: dict[tuple[uuid.UUID, str], str | None] = {}
-    for n in graph.nodes:
-        cases = n.config.get("cases")
-        if s.specs[n.id].ref == C.SWITCH and isinstance(cases, list):
-            for i, case in enumerate(cases):
-                port = case.get("port") if isinstance(case, Mapping) else None
-                out[(n.id, f"/cases/{i}/when")] = port if isinstance(port, str) else None
-    return out
-
-
-def _names_its_case(entry: DeclassifySite, ports: Mapping[tuple[uuid.UUID, str], str | None]) -> bool:
-    """Whether an entry names what it must (#78): a switch case's, the case's literal port; any other, no port."""
-    site = (entry.node, entry.field)
-    if site in ports:
-        return entry.port is not None and entry.port == ports[site]
-    return entry.port is None
-
-
-def _public_length(graph: Graph, n: GraphNode) -> bool:
-    """A loop over `trigger.rows` itself, in a version declaring a CSV: its length is already public
-    (`trigger.row_count`), so it needs no entry. A derived or filtered list doesn't inherit that (§4.3), and without a
-    CSV `trigger.rows` is whatever the caller sent, with no public count (#31)."""
-    if graph.settings.csv is None:
-        return False
-    raw = n.config.get("items")
-    body = raw.get(ENVELOPE) if isinstance(raw, Mapping) and is_envelope(raw) else None
-    return isinstance(body, Mapping) and body.get("kind") == "ref" and body.get("path") == "trigger.rows"
-
-
-def _declassify(
-    graph: Graph, s: Structure, site_taint: Mapping[tuple[uuid.UUID | None, str], bool]
-) -> tuple[list[Diagnostic], tuple[tuple[str, str, str], ...]]:
-    """Every tainted decision must be listed in `settings.declassify`, and every entry must be one (§4.3), once: a
-    repeat would keep its decision declassified after a person removes the copy they see (#78), so it's refused and
-    the first copy alone counts. A switch case's entry names its case's port, and counts only while the case at its
-    index has it: a reorder outside the editor is reported, never followed (#78)."""
-    entries = [(e.node, e.field) for e in graph.settings.declassify]
-    repeats = {i for i, site in enumerate(entries) if site in entries[:i]}
-    ports = _case_ports(graph, s)
-    misnamed = {i for i, e in enumerate(graph.settings.declassify) if not _names_its_case(e, ports)}
-    listed = {site for i, site in enumerate(entries) if i not in repeats and i not in misnamed}
-    sites = _decision_sites(graph, s)
-    out: list[Diagnostic] = []
-    for (node, fld), ref in sites.items():
-        if not site_taint.get((node, fld)) or (node, fld) in listed:
-            continue
-        if ref == C.LOOP and _public_length(graph, s.nodes[node]):
-            continue
-        out.append(
-            Diagnostic(
-                code="taint.undeclassified",
-                node=node,
-                field=fld,
-                message=f"This decision reads sensitive data, so {_REVEALS[ref]} becomes visible.",
-                fix="List it in the workflow's declassify settings, or decide on data that isn't sensitive.",
-            )
-        )
-    declassified: list[tuple[str, str, str]] = []
-    for i, (node, fld) in enumerate(entries):
-        kind = sites.get((node, fld))
-        if i in repeats:
-            out.append(
-                Diagnostic(
-                    code="taint.repeated_declassify",
-                    field=f"/settings/declassify/{i}",
-                    message="This entry repeats an earlier one: removing one copy wouldn't stop declassifying the "
-                    "decision.",
-                    fix="Remove it.",
-                )
-            )
-        elif kind is not None and i in misnamed:
-            out.append(
-                Diagnostic(
-                    code="taint.case_declassify",
-                    field=f"/settings/declassify/{i}",
-                    message="This entry doesn't name the case at its place: a switch case's decision is declassified "
-                    "by its port, so a reordered case keeps or loses its own.",
-                    fix="Declassify the case's decision again.",
-                )
-            )
-        elif kind is None or not site_taint.get((node, fld)):
-            out.append(
-                Diagnostic(
-                    code="taint.stale_declassify",
-                    field=f"/settings/declassify/{i}",
-                    message="This entry declassifies nothing: it isn't a decision that reads sensitive data.",
-                    fix="Remove it.",
-                )
-            )
-        else:
-            declassified.append((str(node), fld, _REVEALS[kind]))
-    return out, tuple(declassified)
 
 
 _RUN_ROOTS = frozenset((*cel_check.ROOTS, *cel_check.ITEM_ROOTS))
 
 
-def _cel_writes(expr: str, root: Mapping[str, Any], pointer: Pointer) -> bool:
-    """Whether a CEL expression writes a fixed value at a part the schema marks (§3.8). One that reads no run data
-    (none of its free identifiers is a root: a comprehension's own variable isn't free, and `string` or `int` is a
-    built-in type) gives the same value every run, fn-1 being pure: written into the workflow as a literal would be,
-    refused wherever the caller found a part could be marked. One that reads the run is refused where a constant it
-    writes may land at a marked part (`written.reaching`, issue #79). One that doesn't parse is reported where it's
-    checked."""
+def _cel_writes(expr: str) -> bool:
+    """Whether a CEL expression writes a fixed value. One that reads no run data (none of its free identifiers is a
+    root: a comprehension's own variable isn't free, and `string` or `int` is a built-in type) gives the same value
+    every run, the functions being pure: written into the workflow as a literal would be, refused wherever the caller
+    found a part could be marked. One that doesn't parse is reported where it's checked."""
     try:
         parsed = cel_runtime.parse(expr)
     except cel_runtime.CompileError:
         return False
     names = cel_ast.global_idents(parsed.expr)
-    if not any(n.lstrip(".").split(".")[0] in _RUN_ROOTS for n in names):  # `.trigger`: the root, named from the top
-        return True
-    return any(_lands_marked(root, pointer, p) for p in written.reaching(parsed.expr))
-
-
-def _lands_marked(root: Mapping[str, Any], pointer: Pointer, position: written.Position) -> bool:
-    """Whether a constant at `position` of the value written at `pointer` may land at a part the schema marks: a value
-    at or under a marked part (at `ITEM` or `VALUE`, under any part it may be), a key where its map's keys are marked,
-    anything where a part may be marked (`written.Position` names the forms)."""
-    at: tuple[Part, ...] = tuple(pointer)
-    for part in position:
-        if part is written.Wild.KEY:
-            return keys_marked(root, at)
-        if part is written.Wild.ANY:
-            return may_hold_marked(root, at)
-        at = (*at, ITEM if part is written.Wild.ITEM else VALUE if part is written.Wild.VALUE else part)
-    return is_marked(root, at)
+    return not any(n.lstrip(".").split(".")[0] in _RUN_ROOTS for n in names)  # `.trigger`: the root, from the top
 
 
 def _writes_sensitive(value: Value, root: Mapping[str, Any], pointer: Pointer) -> bool:
     """Whether a value envelope writes a literal at a sensitive position (§3.8), read from the config's root as a
     literal written in place is (a tuple position, a union's branches, a pattern, a local `$ref`; never one resolved
     subschema, which those defeat): the literal itself or a reference's default, at it or holding a part the schema
-    marks; a template's default or text (all of it, without a reference); a CEL expression that writes a fixed value
-    where it may land at a marked part (`_cel_writes`). Null and the empty string are written too; empty text beside a
+    marks; a template's default or text (all of it, without a reference); a CEL expression that reads no run data
+    (`_cel_writes`), where a part may be marked. Null and the empty string are written too; empty text beside a
     reference writes nothing."""
     marked = is_marked(root, pointer)
     if isinstance(value, LiteralValue):
@@ -458,7 +277,7 @@ def _writes_sensitive(value: Value, root: Mapping[str, Any], pointer: Pointer) -
     if isinstance(value, RefValue):
         return value.has_default and (marked or bool(marked_positions_at(value.default, root, pointer)))
     if isinstance(value, CelValue):
-        return may_hold_marked(root, pointer) and _cel_writes(value.expr, root, pointer)
+        return may_hold_marked(root, pointer) and _cel_writes(value.expr)
     refs = [p for p in value.parts if isinstance(p, TemplateRef)]
     text = "".join(p for p in value.parts if isinstance(p, str))
     return marked and (not refs or bool(text) or any(p.default is not None for p in refs))
@@ -626,10 +445,8 @@ def _settings(graph: Graph) -> list[Diagnostic]:
 
 
 class _Validator:
-    def __init__(
-        self, graph: Graph, s: Structure, ctx: ValidationContext, settings_ok: bool, facts: TaintFacts = NO_FACTS
-    ) -> None:
-        self.g, self.s, self.ctx, self.facts = graph, s, ctx, facts
+    def __init__(self, graph: Graph, s: Structure, ctx: ValidationContext, settings_ok: bool) -> None:
+        self.g, self.s, self.ctx = graph, s, ctx
         self.diags: list[Diagnostic] = []
         self.live = {r: lv.analyze_region(s, r) for r in s.regions}
         self.desc = _descendants(s)
@@ -666,16 +483,7 @@ class _Validator:
         self.availability: dict[tuple[Any, ...], bool] = {}
         self.expressions: list[ExpressionRecord] = []
         self.connections: list[tuple[str, str, uuid.UUID, str]] = []
-        # taint (2b spec §4.1): its sources, each node's output, each loop's element, and what this pass learns
         self.trigger_root = trigger_schema(graph.settings.model_dump(mode="json")) if settings_ok else {}
-        self.trigger_shape = from_schema(self.trigger_root) if settings_ok else TAINTED
-        self.vars_shape = from_schema(self.vars_root)
-        self.out_taint: dict[uuid.UUID, Shape] = {}
-        self.item_taint: dict[uuid.UUID, Shape] = {}
-        self.site_taint: dict[tuple[uuid.UUID | None, str], bool] = {}
-        self.assigned: set[str] = set()
-        self.collected_tainted: set[uuid.UUID] = set()
-        self.output_taint: dict[str, Any] = {}
 
     def err(
         self,
@@ -701,9 +509,7 @@ class _Validator:
         for n_id in self.s.topo:
             self._node(self.s.nodes[n_id])
         for site, value in self.deferred:
-            collect = self._value(site, value, None, ())
-            if collect is not None and collect.taint.tainted and site.node is not None:
-                self.collected_tainted.add(site.node)
+            self._value(site, value, None, ())
         self._variables()
         self._waits()
         self._outputs()
@@ -718,7 +524,6 @@ class _Validator:
         values = list(iter_values(n.config))
         if spec.ref in (C.LOOP, C.FILTER):  # `items` first: the predicate and `collect` read its element type
             values.sort(key=lambda pv: pv[0][:1] != ("items",))
-            self.item_taint[n.id] = CLEAN  # written in the workflow, unless an `items` value says otherwise below
         for pointer, value in values:
             where = pointer_str(pointer)
             if not pointer or ((spec.ref, pointer[0]) in _WHOLE_LITERAL and len(pointer) == 1):
@@ -732,7 +537,6 @@ class _Validator:
             if spec.ref in (C.LOOP, C.FILTER) and pointer == ("items",):
                 items = resolved[pointer]
                 self.item_schema[n.id] = element_schema(items.schema) if items is not None else None
-                self.item_taint[n.id] = items.taint.element() if items is not None else TAINTED
         if spec.ref == C.LOOP:
             items, cap = n.config.get("items"), n.config.get("item_cap", CSV_MAX_ROWS)
             if isinstance(items, list) and isinstance(cap, int) and len(items) > cap:
@@ -743,10 +547,6 @@ class _Validator:
                     fld="/items",
                     fix="List fewer items, or split them over several loops.",
                 )
-        if spec.ref == C.SET_VARIABLES:
-            for pointer, r in resolved.items():
-                if pointer[:1] == ("assignments",) and len(pointer) >= 2 and r is not None and r.taint.tainted:
-                    self.assigned.add(str(pointer[1]))
         if spec.ref == C.RUN_WORKFLOW:
             info = self._subflow(n)
             if info is None:
@@ -760,56 +560,6 @@ class _Validator:
             else:
                 self.pins[str(n.id)] = str(info.version_id)
         self.out_schema[n.id] = self._output_schema(n, spec, resolved)
-        self.out_taint[n.id] = self._output_taint(n, spec, resolved)
-        self._refused_taint(n, spec, resolved)
-
-    def _refused_taint(self, n: GraphNode, spec: NodeTypeSpec, resolved: Mapping[Pointer, Resolved | None]) -> None:
-        """Tainted data where history would show it (engine 2b spec §4.5): a timer's duration, a failure's message; or
-        where a child's own analysis wouldn't know it's sensitive: a sub-flow input field it doesn't mark."""
-        tainted = [(p, r) for p, r in resolved.items() if r is not None and r.taint.tainted]
-        if spec.ref in (C.DELAY, C.WAIT_UNTIL):
-            for pointer, _ in tainted:
-                self.err(
-                    "taint.timer", _TIMER, node=n.id, fld=pointer_str(pointer), fix="Wait on data that isn't sensitive."
-                )
-        elif spec.ref == C.FAIL:
-            for pointer, _ in tainted:
-                self.err(
-                    "taint.fail_message", _FAIL_MESSAGE, node=n.id, fld=pointer_str(pointer), fix="Use a fixed message."
-                )
-        elif spec.ref == C.RUN_WORKFLOW and (info := self._subflow(n)) is not None:
-            for pointer, r in tainted:
-                if pointer[:1] == ("input",) and not _covered(r.taint, info.input_schema, pointer[1:]):
-                    self.err("taint.subflow_input", _SUBFLOW_INPUT, node=n.id, fld=pointer_str(pointer),
-                             fix="Mark that field sensitive (x-sensitive) in the sub-flow's input schema.")  # fmt: skip
-
-    def _output_taint(self, n: GraphNode, spec: NodeTypeSpec, resolved: Mapping[Pointer, Resolved | None]) -> Shape:
-        """What a node's output holds that's tainted (§4.1)."""
-
-        def under(prefix: Pointer) -> Shape:
-            exact = resolved.get(prefix)
-            if exact is not None:
-                return exact.taint
-            deeper = [r for p, r in resolved.items() if p[: len(prefix)] == prefix and r is not None]
-            return TAINTED if any(r.taint.tainted for r in deeper) else CLEAN
-
-        if spec.ref == C.TRANSFORM:
-            fields = n.config.get("fields")
-            names = sorted(fields) if isinstance(fields, Mapping) and not is_envelope(fields) else []
-            return make([(name, under(("fields", name))) for name in names])
-        if spec.ref == C.LOOP:  # its count and failures stay plain; its collected items take `collect`'s taint
-            return make([("items", make(items=TAINTED) if n.id in self.facts.collects else CLEAN)])
-        if spec.ref == C.FILTER:  # tainted items or predicate: the kept items stay tainted; the count is plain
-            source, predicate = under(("items",)), under(("predicate",))
-            return make([("items", TAINTED if source.tainted or predicate.tainted else CLEAN)])
-        if spec.ref == C.RUN_WORKFLOW:
-            info = self._subflow(n)
-            if info is None or info.output_taint is None:
-                return TAINTED  # a version without a taint map: unknown counts as tainted
-            return make([(name, Shape.from_json(t)) for name, t in info.output_taint.items()])
-        if spec.ref in C.CONTROL_TYPES:
-            return CLEAN
-        return from_schema(spec.output_schema)  # a plugin's: its sensitive positions, and what it doesn't declare
 
     def _subflow(self, n: GraphNode) -> SubflowInfo | None:
         raw = n.config.get("workflow_id")
@@ -962,47 +712,23 @@ class _Validator:
             return None
         if root is not None and _writes_sensitive(value, root, pointer):
             self.err("sensitive.literal", _SENSITIVE_LITERAL, node=site.node, fld=site.field)
-        out: Resolved | None
         if isinstance(value, LiteralValue):
             self._check_instance(site, target, value.value)
-            out = Resolved({"type": literal_type(value.value)}, False)
-        elif isinstance(value, RefValue):
-            out = self._ref_value(site, value, target)
-        elif isinstance(value, TemplateValue):
-            out = self._template(site, value, target)
-        else:
-            out = self._cel(site, value, target)
-        if out is not None:
-            self.site_taint[(site.node, site.field)] = out.taint.tainted
-        return out
+            return Resolved({"type": literal_type(value.value)}, False)
+        if isinstance(value, RefValue):
+            return self._ref_value(site, value, target)
+        if isinstance(value, TemplateValue):
+            return self._template(site, value, target)
+        return self._cel(site, value, target)
 
     def _cel(self, site: _Site, value: CelValue, target: Mapping[str, Any] | None) -> Resolved | None:
         context = _CelSite(self, site)
         result = cel_check.check(
             value.expr, target, context, node=str(site.node) if site.node else None, field=site.field
         )
-        whole_roots = {p.path[0] for p in result.record.projections if len(p.path) == 1} if result.record else set()
-        tainted = context.tainted or result.dynamic or any(self._root_tainted(site, root) for root in whole_roots)
-        if result.record is not None:  # a tainted value always runs in the isolated evaluator (§4.2)
-            record = result.record
-            self.expressions.append(
-                dataclasses.replace(record, mode="activity", reason=TAINTED_REASON, tainted=True) if tainted else record
-            )
-        if result.resolved is None:
-            return None
-        return dataclasses.replace(result.resolved, taint=TAINTED if tainted else CLEAN)
-
-    def _root_tainted(self, site: _Site, root: str) -> bool:
-        """A CEL expression that reads a root whole (§4.1: a whole read is tainted if any part of it is)."""
-        if root == "trigger":
-            return self.trigger_shape.tainted
-        if root == "vars":
-            return self.vars_shape.tainted or bool(self.facts.vars)
-        if root in ("run", "index"):
-            return False
-        if root == "item":
-            return site.item_node is None or self.item_taint.get(site.item_node, TAINTED).tainted
-        return True  # `steps` or `loops` read whole: on the safe side
+        if result.record is not None:
+            self.expressions.append(result.record)
+        return result.resolved
 
     def _check_instance(self, site: _Site, schema: Mapping[str, Any] | None, instance: Any) -> None:
         if schema is None:
@@ -1032,22 +758,19 @@ class _Validator:
         if not value.has_default:
             return resolved
         self._check_instance(site, target, value.default)
-        return Resolved(widen(resolved.schema, value.default), False, resolved.taint)
+        return Resolved(widen(resolved.schema, value.default), False)
 
     def _template(self, site: _Site, value: TemplateValue, target: Mapping[str, Any] | None) -> Resolved:
         if target is not None and not compatible({"type": "string"}, target):
             self.err(
                 "template.not_string", "Text with references can only fill text fields.", node=site.node, fld=site.field
             )
-        taint = CLEAN
         for part in value.parts:
             if not isinstance(part, TemplateRef):
                 continue
             r = self._resolve(site, part.path)
             if r is None:
                 continue
-            if r.taint.tainted:
-                taint = TAINTED
             if r.conditional and part.default is None:
                 self.err(
                     "ref.conditional",
@@ -1064,37 +787,34 @@ class _Validator:
                     node=site.node,
                     fld=site.field,
                 )
-        return Resolved({"type": "string"}, False, taint)
+        return Resolved({"type": "string"}, False)
 
     # ---- references -----------------------------------------------------------------------------------------
 
     def _resolve(self, site: _Site, p: RefPath, *, report: bool = True) -> Resolved | None:
         """`report=False` answers a question (e.g. is this path a typed list?) without adding diagnostics."""
         mark = len(self.diags)
-        resolved = self._resolve_reported(site, p)
+        resolved = self._resolve_typed(site, p)
         if not report:
             del self.diags[mark:]
-        return resolved
+        return dataclasses.replace(resolved, sensitive=self.sensitive(site, p)) if resolved is not None else None
 
-    def _resolve_reported(self, site: _Site, p: RefPath) -> Resolved | None:
-        resolved = self._resolve_typed(site, p)
-        return dataclasses.replace(resolved, taint=self._taint_of(site, p)) if resolved is not None else None
-
-    def _taint_of(self, site: _Site, p: RefPath) -> Shape:
-        """What a read of `p` holds that's tainted (§4.1)."""
+    def sensitive(self, site: _Site, p: RefPath) -> bool:
+        """Whether a read of `p` lies at, under or over a part its schema marks `x-sensitive`: the input schema's, the
+        variables', a node's output schema's or a loop's element's. What a run shows of it is redacted there."""
         if p.root == "trigger":
-            return self.trigger_shape.at(p.rest)
-        if p.root in ("run", "index") or p.section == "index":
-            return CLEAN
+            return may_hold_marked(self.trigger_root, p.rest)
         if p.root == "vars":
-            return TAINTED if p.name in self.facts.vars else self.vars_shape.at((str(p.name), *p.rest))
+            return p.name is not None and may_hold_marked(self.vars_root, (str(p.name), *p.rest))
+        if p.root in ("run", "index") or p.section in ("index", "error"):
+            return False
         if p.root in ("item", "loops"):
             loop = site.item_node if p.root == "item" else self.s.by_key.get(str(p.name))
-            return self.item_taint.get(loop, TAINTED).at(p.rest) if loop is not None else TAINTED
-        if p.section == "error":
-            return CLEAN  # fixed codes, and masked messages
-        producer = self.s.by_key.get(str(p.name))
-        return self.out_taint.get(producer, TAINTED).at(p.rest) if producer is not None else TAINTED
+            schema = self.item_schema.get(loop) if loop is not None else None
+        else:
+            producer = self.s.by_key.get(str(p.name))
+            schema = self.out_schema.get(producer) if producer is not None else None
+        return schema is not None and may_hold_marked(schema, p.rest)
 
     def _resolve_typed(self, site: _Site, p: RefPath) -> Resolved | None:
         try:
@@ -1356,15 +1076,11 @@ class _Validator:
                 props[name] = r.schema if r is not None and r.schema is not None else {}
                 if r is not None and not r.conditional:
                     required.append(name)
-                self.output_taint[name] = r.taint.to_json() if r is not None else True
                 continue
-            inner = [
+            for pointer, value in iter_values(raw):
                 self._value(_Site(None, where + pointer_str(pointer), None, at_exit=True), value, None, ())
-                for pointer, value in iter_values(raw)
-            ]
             props[name] = {"type": literal_type(raw)}
             required.append(name)
-            self.output_taint[name] = any(r is None or r.taint.tainted for r in inner)
         self.output_schema = object_schema(props, required)
 
     def _failure_handler(self) -> None:
@@ -1390,13 +1106,9 @@ class _CelSite:
     def __init__(self, v: _Validator, site: _Site) -> None:
         self.v, self.site = v, site
         self.has_item = site.item_node is not None
-        self.tainted = False
 
-    def resolve(self, path: RefPath, *, report: bool, reads: bool = True) -> Resolved | None:
-        resolved = self.v._resolve(self.site, path, report=report)
-        if report and reads and resolved is not None and resolved.taint.tainted:
-            self.tainted = True  # a path the expression reads: its typing questions (`report=False`) aren't reads
-        return resolved
+    def resolve(self, path: RefPath, *, report: bool) -> Resolved | None:
+        return self.v._resolve(self.site, path, report=report)
 
     def optional_fields(self, path: RefPath) -> tuple[int, ...]:
         return self.v._declared_optional(self.site, path)
@@ -1478,7 +1190,7 @@ def picker_problems(diagnostics: Sequence[Diagnostic]) -> bool:
 
 @dataclass(frozen=True)
 class Analysis:
-    """The validator's converged analysis (the taint fixpoint's last pass), for the questions validation itself
+    """The validator's analysis, for the questions validation itself
     doesn't ask: what a field can read (B6, `scope.py`). `validator` is None when the graph's structure stops it."""
 
     settings: tuple[Diagnostic, ...]
@@ -1500,14 +1212,8 @@ def analyze(graph: Graph, ctx: ValidationContext) -> Analysis:
         return Analysis(tuple(settings), tuple(pickers), tuple(structural), None, None)
     unusable = ("settings.invalid_schema", "settings.unresolvable_ref", "settings.unsupported_keyword")
     settings_ok = not any(d.code in unusable for d in settings)
-    facts = NO_FACTS
-    while True:  # the taint analysis's fixpoint (§4.1): facts only grow, so this ends
-        v = _Validator(graph, structure, ctx, settings_ok, facts)
-        v.run()
-        learned = TaintFacts(facts.vars | v.assigned, facts.collects | frozenset(v.collected_tainted))
-        if learned == facts:
-            break
-        facts = learned
+    v = _Validator(graph, structure, ctx, settings_ok)
+    v.run()
     return Analysis(tuple(settings), tuple(pickers), tuple(structural), structure, v)
 
 
@@ -1517,22 +1223,13 @@ def validate(graph: Graph, ctx: ValidationContext) -> ValidationResult:
     if a.structure is None or a.validator is None:
         return ValidationResult(tuple([*a.settings, *a.structural]), node_refs)
     v = a.validator
-    declassify, declassified = _declassify(graph, a.structure, v.site_taint)
     return ValidationResult(
-        diagnostics=tuple([*a.settings, *a.structural, *v.diags, *declassify]),
+        diagnostics=tuple([*a.settings, *a.structural, *v.diags]),
         node_refs=node_refs,
         subflow_pins=dict(v.pins),
         failure_handler_version_id=v.failure_handler_version_id,
         output_schema=v.output_schema,
         expressions=tuple(sorted(v.expressions, key=lambda r: (r.node or "", r.field))),
-        tainted_sites=tuple(
-            sorted(
-                ((str(node) if node else None, fld) for (node, fld), t in v.site_taint.items() if t),
-                key=lambda site: (site[0] or "", site[1]),
-            )
-        ),
-        output_taint=dict(v.output_taint),
-        declassified=declassified,
         connections=tuple(sorted(v.connections, key=lambda c: (c[0], c[1]))),
         pickers=a.pickers if not picker_problems(list(a.settings)) else (),
         conditional_steps=tuple(sorted(str(n) for n in conditional_steps(a.structure, v.live))),

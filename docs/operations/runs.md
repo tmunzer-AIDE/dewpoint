@@ -215,8 +215,16 @@ Step codes an operator may need to act on:
 | A CSV | 10,000 rows and 5 MiB; an upload is kept one hour |
 | Strings a run tree's secret masking tracks | 100,000, or 8 MiB (`secret_index_limit`) |
 
-Sensitive values, and values over 64 KiB, are not sent to Temporal: they are stored encrypted in the database and
-the run carries a reference to them. A loop's collected list is stored that way, as one value, when the loop ends.
+Values over 64 KiB are not sent to Temporal: they are stored encrypted in the database and the run carries a
+reference to them. A loop's collected list is stored that way, as one value, when the loop ends.
+
+**What a run shows of sensitive data.** A field a schema marks sensitive (`x-sensitive`: in the workflow's input
+schema, a CSV's sensitive column, a node type's config or output) travels with the run's other data in Temporal,
+encrypted with the tenant's key. Where the run is shown, the run page, the API behind it and a simulation's
+result, that field reads `[redacted]`, and so does any text that repeats its value or a secret of a connection the
+run used (values of 4 characters or more). A value computed from a sensitive one (by a formula, or put into a longer
+text) and written to a field that isn't marked is shown as it is: mark the field that receives it. A field no
+schema declares is shown as it is.
 
 A run holds its other results in Temporal. Each is at most 64 KiB, and a run that holds more than 1.5 MiB of them
 when its history grows long (about 4,000 events, or 8 MiB) fails `snapshot_too_large`: a loop of 10,000 rows whose

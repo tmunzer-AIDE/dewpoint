@@ -330,11 +330,6 @@ export function FieldView({ spec, drawn = {} }: { spec: FieldSpec; drawn?: Drawn
       ? PortControl
       : (drawn.control ?? controlFor(spec.widget === "formula" ? spec.base : spec.widget) ?? controlFor(spec.base) ?? JsonControl);
   const Held = held && held.kind !== "template" ? heldControl(held.kind, spec) : null;
-  // A decision that reads sensitive data (the server's taint.undeclassified, under its field): the list where it's
-  // declassified is a click away (4c-2b, the builder's and the formula's boards).
-  const declassifiable = drawer.openDeclassify && problems.some((d) => d.code === "taint.undeclassified") && (
-    <div><Button size="sm" onClick={drawer.openDeclassify}>Review in Declassify…</Button></div>
-  );
   const panel = { opened, open: setOpened, caret, focus: focusNext };
   // Down from the field reaches its choices once they're shown, as on the start forms (ruling 375; F6).
   const toChoices = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -362,7 +357,7 @@ export function FieldView({ spec, drawn = {} }: { spec: FieldSpec; drawn?: Drawn
     body = (
       <GroupFrame
         label={spec.label} required={required} hint={hint} local={held?.why ?? local ?? missing} problems={problems} actions={actions}
-        below={<>{runs && <p className="text-small text-muted">{runs}</p>}{declassifiable}</>}
+        below={runs && <p className="text-small text-muted">{runs}</p>}
       >
         <ConditionBuilder key={generation} spec={spec} value={value} disabled={disabled} onChange={write} />
       </GroupFrame>
@@ -454,7 +449,6 @@ export function FieldView({ spec, drawn = {} }: { spec: FieldSpec; drawn?: Drawn
       hint,
       <>
         {runs && <p className="text-small text-muted">{runs}</p>}
-        {declassifiable}
         {drawn.below}
       </>,
     );

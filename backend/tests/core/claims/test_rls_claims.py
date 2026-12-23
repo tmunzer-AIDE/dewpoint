@@ -31,7 +31,7 @@ def row(table: str, tenant: uuid.UUID) -> dict[str, Any]:
         return {"root_run_id": run, "tenant_id": tenant, "version": 1, "string_count": 0, "byte_count": 0,
                 "ciphertext": b"\x01"}  # fmt: skip
     claim = {"id": uuid.uuid4(), "tenant_id": tenant, "owner_run_id": run, "root_run_id": run,
-             "sensitive_pointers": "[]", "ciphertext": b"\x01"}  # fmt: skip
+             "ciphertext": b"\x01"}  # fmt: skip
     if table == "run_inputs":
         return {**claim, "pointer": ""}
     return {**claim, "kind": "output", "step_id": uuid.uuid4(), "iteration_key": "", "attempt": 1}
@@ -39,7 +39,7 @@ def row(table: str, tenant: uuid.UUID) -> dict[str, Any]:
 
 def insert(table: str, values: dict[str, Any]) -> Any:
     cols = ", ".join(values)
-    params = ", ".join(f"CAST(:{c} AS jsonb)" if c == "sensitive_pointers" else f":{c}" for c in values)
+    params = ", ".join(f":{c}" for c in values)
     return text(f"insert into {table} ({cols}) values ({params})")
 
 

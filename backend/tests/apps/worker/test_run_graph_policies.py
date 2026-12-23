@@ -12,6 +12,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowFailureError
 from temporalio.exceptions import ApplicationError
@@ -20,7 +21,6 @@ from temporalio.worker import UnsandboxedWorkflowRunner
 
 from dewpoint.apps.worker.activities import MESSAGE_WITHHELD
 from dewpoint.engine.canonical import canonical_json
-from dewpoint.engine.handles import ClaimRef
 from dewpoint.engine.runtime import nodes
 from dewpoint.engine.runtime import workflow as run_graph
 from dewpoint.engine.runtime.activities import (
@@ -33,6 +33,9 @@ from dewpoint.engine.runtime.activities import (
 )
 from dewpoint.engine.runtime.ids import run_workflow_id
 from dewpoint.engine.runtime.workflow import PROJECT_BYTES, RunGraph
+from dewpoint.plugins.flow import PLUGIN
+from dewpoint.sdk import Node, Plugin, StepContext, sensitive
+from tests.apps.worker import harness
 from tests.apps.worker.harness import (
     EVALUATOR_ONLY,
     RESULT_TIMEOUT_S,
@@ -43,8 +46,9 @@ from tests.apps.worker.harness import (
     start,
     workers,
 )
+from tests.support.catalog import catalog
 from tests.support.graphs import G, cel, ref, template
-from tests.support.plugins.testkit import SlowSend
+from tests.support.plugins.testkit import TESTKIT, SlowSend
 
 ECHO, LOOP, SWITCH = "testkit.echo@1", "flow.loop@1", "flow.switch@1"
 SCHEMA: dict[str, Any] = {
@@ -561,13 +565,12 @@ async def test_a_backlog_is_projected_in_bounded_batches(env: WorkflowEnvironmen
     )
 
 
-async def test_sensitive_values_never_reach_the_projection(env: WorkflowEnvironment) -> None:
-    """Review finding: a nested model's sensitive field sits behind `$ref`, and control steps, templates, plugin inputs
-    and messages can all copy a sensitive value into a place no schema marks. From 2b-1b the value never reaches the
-    workflow (engine 2b spec §3.6): copies are handles, a template over it is claimed, and every message leaving an
-    activity, and every row projected, is masked against the run's secret index (§3.7). A failure's message can't
-    read sensitive data (refused at publish, §4.5); the same text arriving through a plain field is masked in the
-    rows."""
+async def test_sensitive_values_are_never_shown_in_the_projection(env: WorkflowEnvironment) -> None:
+    """A nested model's sensitive field sits behind `$ref`, and control steps, templates, plugin inputs and messages
+    can all copy a sensitive value into a place no schema marks. A row is redacted where its node's schema marks a
+    field, and every message leaving an activity, and every row projected, is masked against the run's secret index:
+    a copy, and a template's text that holds the value, show `[redacted]` in its place. The same text arriving through
+    a plain field is masked too."""
     store = MemoryStore()
     secret, password = ref("steps.s.output.secret_value"), ref("steps.s.output.login.password")
     g = graph().node("s", "testkit.sensitive@1")
@@ -589,11 +592,9 @@ async def test_sensitive_values_never_reach_the_projection(env: WorkflowEnvironm
         "secret_value": "[redacted]",
         "login": {"user": "ops", "password": "[redacted]"},
     }
-    copy, line = rows["t"].output_preview["copy"], rows["t"].output_preview["line"]
-    assert ClaimRef.of(copy) is not None and store.claims[ClaimRef.of(copy).id].value == "s3cr3t-value"  # type: ignore[union-attr]
-    assert store.claims[ClaimRef.of(line).id].value == "key=s3cr3t-value"  # type: ignore[union-attr]
-    assert ClaimRef.of(rows["e"].input_preview["value"]) is not None  # the echo got it resolved in its activity
-    assert ClaimRef.of(rows["e"].output_preview["value"]) is not None  # and what it returned repeats it: claimed
+    assert rows["t"].output_preview == {"copy": "[redacted]", "line": "key=[redacted]"}
+    assert (rows["e"].input_preview, rows["e"].output_preview) == ({"value": "[redacted]"}, {"value": "[redacted]"})
+    assert rows["p"].input_preview["detail"] == "[redacted]"
     assert rows["p"].error_message == MESSAGE_WITHHELD  # the node's own computed message: never shown
     assert rows["f"].error_message == "gave up on [redacted]"
     assert rows["k"].error_message == 'NOT_FOUND: Key not found in map : "[redacted]"'
@@ -605,7 +606,7 @@ async def test_sensitive_values_never_reach_the_projection(env: WorkflowEnvironm
 
 async def test_a_sensitive_trigger_field_is_masked_where_it_is_copied(env: WorkflowEnvironment) -> None:
     store = MemoryStore()
-    g = graph(key=ref("trigger.api_key"))
+    g = graph(key=ref("trigger.api_key"), sent=ref("steps.e.output.value"))
     g.settings["input_schema"] = {
         "type": "object",
         "properties": {"api_key": {"type": "string", "x-sensitive": True}},
@@ -616,17 +617,98 @@ async def test_a_sensitive_trigger_field_is_masked_where_it_is_copied(env: Workf
         handle = await start(env.client, store, g, {"api_key": "k3y-k3y-k3y"}, claimed=True)
         result = await asyncio.wait_for(handle.result(), RESULT_TIMEOUT_S)
     [row] = store.steps(run_id_of(handle))
-    # engine 2b spec §3.6: the template is joined where the claim is read, and comes back claimed; the echo's output
-    # repeats a secret the run knows, so it's claimed too
-    assert ClaimRef.of(row.input_preview["value"]) is not None and ClaimRef.of(row.output_preview["value"]) is not None
+    # the template's text holds the key: masked in the row, in what the echo got and in what it returned
+    assert (row.input_preview, row.output_preview) == ({"value": "Bearer [redacted]"}, {"value": "Bearer [redacted]"})
     assert "k3y-k3y-k3y" not in repr(store.rows) + repr(store.runs)
-    key = ClaimRef.of(result.outputs["key"]) if result.outputs else None  # its outputs hold the handle
-    assert key is not None and store.claims[key.id].value == "k3y-k3y-k3y"
+    # the step got the key itself, and the run's outputs hold it
+    assert result.outputs == {"key": "k3y-k3y-k3y", "sent": "Bearer k3y-k3y-k3y"}
+
+
+class Key(BaseModel):
+    name: str
+    pin: str = sensitive()
+
+
+class KeyringConfig(BaseModel):
+    key: str = sensitive()
+    label: str = ""
+
+
+class KeyringOutput(BaseModel):
+    keys: list[Key]  # a sensitive field of each object of a list
+    pins: list[str] = sensitive()  # a list that is sensitive whole
+    spare: Key  # nested in an object
+    got: str  # what it was given as `key`, where nothing marks it
+
+
+class Keyring(Node):
+    """Returns pins too short for the secret index (only its schema hides them), and the key it was given."""
+
+    type = "keykit.keyring"
+    version = 1
+    title = "Keyring"
+    Config = KeyringConfig
+    Output = KeyringOutput
+
+    async def run(self, ctx: StepContext, config: KeyringConfig) -> KeyringOutput:
+        return KeyringOutput(
+            keys=[Key(name="front", pin="zq1"), Key(name="back", pin="zq2")],
+            pins=["zq3", "zq4"],
+            spare=Key(name="spare", pin="zq5"),
+            got=config.key,
+        )
+
+
+KEYKIT = Plugin(name="keykit", version="0.0.0", nodes=(Keyring,))
+
+
+async def test_a_sensitive_input_is_redacted_by_schema_masked_where_copied_and_reaches_its_steps_whole(
+    env: WorkflowEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run's input field its schema marks sensitive. A step that takes it in a config field its schema marks shows
+    `[redacted]` there; a step's output shows `[redacted]` wherever its schema marks it: in an object, in each object
+    of a list, and a whole list; a control step that copies the value where nothing marks it (a transform's field, an
+    assignment), and a plugin step that returns it so, show it masked. The steps get the value itself, and so do the
+    run's outputs."""
+    manifests = {f"{m['type']}@{m['version']}": m for m in KEYKIT.manifest()["nodes"]}
+    monkeypatch.setattr(harness, "CATALOG", catalog(PLUGIN, TESTKIT, KEYKIT))
+    monkeypatch.setattr(harness, "MANIFESTS", {**harness.MANIFESTS, **manifests})
+    store, key = MemoryStore(), "k3y-k3y-k3y"
+    g = graph(got=ref("steps.k.output.got"), copy=ref("steps.t.output.copy"), pins=ref("steps.k.output.pins"),
+              first=cel("steps.k.output.keys[0].pin"))  # fmt: skip
+    g.settings["input_schema"] = {
+        "type": "object",
+        "properties": {"api_key": {"type": "string", "x-sensitive": True}},
+        "required": ["api_key"],
+    }
+    g.settings["vars_schema"] = {"type": "object", "properties": {"note": {"type": "string", "default": ""}}}
+    g.node("k", "keykit.keyring@1", {"key": ref("trigger.api_key"), "label": "main"})
+    g.node("t", "flow.transform@1", {"fields": {"copy": ref("trigger.api_key")}})
+    g.node("v", "flow.set_variables@1", {"assignments": {"note": ref("trigger.api_key")}})
+    async with workers(env.client, store, plugins=(TESTKIT, KEYKIT)):
+        handle = await start(env.client, store, g, {"api_key": key}, claimed=True)
+        result = await asyncio.wait_for(handle.result(), RESULT_TIMEOUT_S)
+    assert result.status == "succeeded", result.error
+    rows = {r.node_key: r for r in store.steps(run_id_of(handle))}
+    assert rows["k"].input_preview == {"key": "[redacted]", "label": "main"}
+    assert rows["k"].output_preview == {
+        "keys": [{"name": "front", "pin": "[redacted]"}, {"name": "back", "pin": "[redacted]"}],
+        "pins": "[redacted]",
+        "spare": {"name": "spare", "pin": "[redacted]"},
+        "got": "[redacted]",
+    }
+    assert rows["t"].output_preview == {"copy": "[redacted]"}
+    assert rows["v"].effect_preview == {"assignments": {"note": "[redacted]"}}
+    dump = repr(store.rows) + repr(store.runs)
+    assert key not in dump and "zq" not in dump
+    # unchanged where the run uses it: the step was sent the key itself, and its outputs come back whole
+    assert result.outputs == {"got": key, "copy": key, "pins": ["zq3", "zq4"], "first": "zq1"}
+    assert store.claims == {}  # nothing is claimed for being sensitive
 
 
 async def test_an_assignment_that_repeats_a_secret_is_masked_in_its_effect(env: WorkflowEnvironment) -> None:
-    """The simulation design §3.5: a control step's `effect_preview` is protected like its output preview. A
-    `set_variables` assigns a plain literal that repeats a secret the run indexed at admission: its row masks it."""
+    """A control step's `effect_preview` is protected like its output preview. A `set_variables` assigns a plain
+    literal that repeats a secret the run indexed at admission: its row masks it."""
     store = MemoryStore()
     g = graph().node("v", "flow.set_variables@1", {"assignments": {"note": "k3y-k3y-k3y"}})
     g.settings["input_schema"] = {
@@ -644,11 +726,11 @@ async def test_an_assignment_that_repeats_a_secret_is_masked_in_its_effect(env: 
 
 
 async def test_a_sensitive_config_value_is_masked_where_it_is_copied_or_echoed(env: WorkflowEnvironment) -> None:
-    """Review finding: a node's `x-sensitive` config field is redacted in its own input preview, but a control step
-    can copy the same value, and the node can echo it in its error. A sensitive value comes in through the run's input
-    (a literal is refused at publish, engine 2b spec §3.8), claimed and indexed at admission; a value that only the
-    config marks sensitive (here from an unmarked trigger field) is indexed at the step's boundary, before its attempt
-    (§3.6, §3.7): every message is masked against the index."""
+    """A node's `x-sensitive` config field is redacted in its own input preview, but a control step can copy the same
+    value, and the node can echo it in its error. A sensitive value comes in through the run's input (a literal is
+    refused at publish), indexed at admission; a value that only the config marks sensitive (here from an unmarked
+    trigger field) is indexed at the step's boundary, before its attempt: every message is masked against the
+    index."""
     store = MemoryStore()
     token, passed = "tok-hunter22", "tok-from-trigger"
     g = graph().node("t", "flow.transform@1", {"fields": {"copy": ref("trigger.tok")}})
@@ -668,7 +750,7 @@ async def test_a_sensitive_config_value_is_masked_where_it_is_copied_or_echoed(e
         handle = await start(env.client, store, g, {"x": 7, "tok": token, "open": {"tok": passed}}, claimed=True)
         await asyncio.wait_for(handle.result(), RESULT_TIMEOUT_S)
     rows = {r.node_key: r for r in store.steps(run_id_of(handle))}
-    assert ClaimRef.of(rows["t"].output_preview["copy"]) is not None  # a copy of a handle
+    assert rows["t"].output_preview == {"copy": "[redacted]"}  # a copy, where nothing marks it: masked
     assert rows["p"].input_preview == {"outcome": "rejected", "token": "[redacted]"}
     assert rows["p"].error_message == rows["q"].error_message == MESSAGE_WITHHELD  # computed: never shown
     assert token not in repr(store.rows) + repr(store.runs) and passed not in repr(store.rows) + repr(store.runs)

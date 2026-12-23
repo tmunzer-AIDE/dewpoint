@@ -23,7 +23,7 @@ from tests.support.plugins.testkit import TESTKIT
 
 CTX = ValidationContext(catalog=catalog(FLOW, TESTKIT))
 ECHO, LOOP, FILTER, TRANSFORM = "testkit.echo@1", "flow.loop@1", "flow.filter@1", "flow.transform@1"
-INPUT: dict[str, Any] = {  # closed objects: an undeclared key could be a secret, which would taint every read
+INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "site": {"type": "string"},
