@@ -60,7 +60,11 @@ def test_a_basic_values_user_is_the_secret_when_no_real_password_follows() -> No
         "sk_key_12345",
     }
     assert "sk_key_12345" in secret_strings({"auth_value": "Basic c2tfa2V5XzEyMzQ1Ong="})
-    assert "user" not in secret_strings({"auth_value": "Basic dXNlcjpwYXNzd29yZA=="})  # a name beside a password
+    assert "user" not in secret_strings({"auth_value": "Basic dXNlcjpwYXNzd29yZA=="})  # a short name beside a password
+    filler = secret_strings(
+        {"auth_value": "Basic Z2hwX2FiY2RlZjEyMzQ1Njp4LW9hdXRoLWJhc2lj"}
+    )  # a key as the user, beside a filler password
+    assert {"ghp_abcdef123456", "x-oauth-basic", "ghp_abcdef123456:x-oauth-basic"} <= set(filler)
 
 
 def test_only_a_scheme_and_one_token_is_split() -> None:

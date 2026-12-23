@@ -336,15 +336,16 @@ class DbConnections:
 
 def _basic_parts(token: str) -> list[str]:
     """What a `Basic` token carries, as typed: `user:password`, and the password when it's long enough to be a secret
-    by itself, else the user (an API key sent as the user, with no password). Nothing of a token that isn't base64 of
-    text."""
+    by itself, and the user when it may be an API key. Nothing of a token that isn't base64 of text."""
     try:
         pair = base64.b64decode(token, validate=True).decode("utf-8")
     except (ValueError, UnicodeDecodeError):
         return []
     user, _, password = pair.partition(":")
-    parts = (pair, password) if len(password) >= MIN_SECRET else (pair, user)  # no real password: the user is the key
-    return [part for part in parts if len(part) >= MIN_SECRET]
+    # The user is the key when no real password follows, and may be when it is long (`<key>:x-oauth-basic`): a short
+    # name beside a password stays out, or ordinary words would be masked out of every result.
+    keyed = len(password) < MIN_SECRET or len(user) >= URL_PART
+    return [part for part in (pair, password, *((user,) if keyed else ())) if len(part) >= MIN_SECRET]
 
 
 def secret_strings(secret: Mapping[str, Any], minimum: int = MIN_SECRET) -> list[str]:
