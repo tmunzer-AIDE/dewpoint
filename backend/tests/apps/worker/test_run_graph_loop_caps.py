@@ -97,11 +97,12 @@ BY_HAND = pytest.mark.skipif(not os.environ.get("DEWPOINT_PROBE"), reason="a mea
     ],
 )
 async def test_a_csv_loop_of_10_000_rows_completes_within_temporals_limits(
-    env: WorkflowEnvironment, count: int, checkpoint: int, drain: int
+    own_env: WorkflowEnvironment, count: int, checkpoint: int, drain: int
 ) -> None:
     """The largest loop there is: a CSV's rows, ten at a time, each running a step and collecting 80 characters
     (86% of what a loop may hold, at 10,000 rows). Every payload, a continued run's input included, stays under the
-    limits; the collected list ends as one claim."""
+    limits; the collected list ends as one claim. On a server of its own: among some 200 executions, one may close
+    with an activity still scheduled, which would hold a shared server's clock."""
     assert MAX_ROWS == ITEM_CAP_MAX == 10_000
     store = MemoryStore()
     rows = [{"site": f"site-{i:05d}", "name": f"Building {i:05d}, north campus, level 3"} for i in range(count)]
@@ -112,9 +113,9 @@ async def test_a_csv_loop_of_10_000_rows_completes_within_temporals_limits(
     run_id = str(uuid.uuid4())  # its trigger split as admission splits a CSV start's: the rows are one claim
     trigger = store.admit({"rows": rows, "row_count": len(rows)}, trigger_schema(g.settings), run_id)
     assert ClaimRef.of(trigger["rows"]) is not None
-    async with workers(env.client, store):
+    async with workers(own_env.client, store):
         handle = await start_version(
-            env.client, store.add(g), trigger, run_id=run_id, checkpoint_events=checkpoint, drain_events=drain
+            own_env.client, store.add(g), trigger, run_id=run_id, checkpoint_events=checkpoint, drain_events=drain
         )
         result = await asyncio.wait_for(handle.result(), 540)
     assert result.status == "succeeded", result.error
@@ -123,7 +124,7 @@ async def test_a_csv_loop_of_10_000_rows_completes_within_temporals_limits(
     collected = await read(store, run_id_of(handle), result.outputs["items"])
     assert collected == ["x" * 80] * count
     assert handle.first_execution_run_id is not None
-    m = measured(await executions(env.client, handle.id, handle.first_execution_run_id))
+    m = measured(await executions(own_env.client, handle.id, handle.first_execution_run_id))
     print(f"\n{count:,}-row loop, continuing past {checkpoint:,} events: {m}")
     assert (m["continued"] > 0) == (checkpoint < CHECKPOINT_EVENTS)  # lowered: its state crossed continue-as-new
     assert m["snapshot"] <= size.SNAPSHOT_BYTES and m["payload"] <= size.PAYLOAD_BYTES
