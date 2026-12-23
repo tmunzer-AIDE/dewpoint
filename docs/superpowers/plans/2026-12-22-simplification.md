@@ -41,7 +41,7 @@ done. The detail of a task is worked out when the task starts, in its pull reque
 |---|---|---|
 | O1 | Temporal in Compose. Today it is Temporal's development server on a SQLite file, which Temporal doesn't recommend for production. | Decide in task 1.2 after reading Temporal's current self-hosting guidance: either keep the development server and say so in the README, or run the standard server on the same PostgreSQL. |
 | O2 | The plans under `docs/superpowers/plans` (about 230,000 lines) describe a design this plan changes. | Remove them from `main` in task 2.8 (git history keeps them); keep the three specs with a "superseded in part" note. |
-| O3 | Loop batches (task 3.4). | Measure first; cut only if the measurement allows. |
+| O3 | Loop batches (task 3.4). | Answered by the measurement in 3.4: kept. One shape fails without them (a loop that collects close to 1 MiB while its steps return tens of kilobytes). The owner may overturn it by accepting that loss. |
 
 ## Phase 1: usable
 
@@ -315,28 +315,74 @@ green; after each, the same.
 
 ### 3.3 CEL in one place
 
-- **First, check:** that the CEL runtime's iteration budget and an input-size cap bound one evaluation's time and
-  memory without the static estimate (`engine/cel/caps.py` records a quadratic accumulator case). Run the existing
-  gate tests with the estimator bypassed. If they don't hold, keep `estimate.py` as the bound and do only the
-  second half of this task.
-- **Goes, first half:** `engine/cel/estimate.py`, the cost side of `classify.py`, and the 1 ms pacing timers for
-  CEL. An expression is evaluated in the workflow when all its inputs are in workflow state (so under 64 KiB), and
-  in the `cel.evaluate` activity when an input is a claim handle.
-- **Goes, second half:** `apps/cel_evaluator/`, `engine/cel/ipc.py`, `apps/cel_client.py`,
-  `deploy/docker/cel-evaluator.Dockerfile`, the Compose service, the per-profile queues and
-  `docs/operations/cel-evaluator.md`. The activity evaluates in the worker process, in a thread.
-- **Lost:** isolation of the worker from an expression that crashes or exhausts the native runtime; an author in
-  the organisation could take a worker down with a crafted expression, and Temporal would retry the step.
-- **Done when:** Compose runs without the evaluator service, the CEL fuzz and gate tests pass against the worker
-  path, and the `cel-gates` CI job is folded into the backend job.
+- **Checked first, and it doesn't hold:** the CEL runtime's only budget is a count of comprehension iterations
+  (10,000 an evaluation). It has no deadline and counts neither bytes nor work, and an evaluation holds the
+  interpreter lock from start to end. Measured on the patched wheel, each probe in a process of its own:
+  - memory: `l.map(x, x)` keeps every accumulator copy, 20 MiB for 1,000 items, 90 for 2,000, 321 for 4,000 and
+    1,750 for 9,999 (a list of 9,999 numbers is 20 KiB of JSON); `l.all(x, size(s + … + s) > 0)` with 24 terms
+    takes 926 MiB with a list of 200 and a string of 16 KiB, and the operating system killed the process with
+    9,999 items and a string of 40 KiB;
+  - time: `l.all(x, !s.contains('ab'))` costs 8.6 ns for each byte of `s` at each iteration (3.4 s of CPU at
+    9,999 x 40 KB, in 1 MiB of memory), so about 340 s at the activity's 4 MiB request, for each such term;
+  - in a thread: another Python thread, ticking every 10 ms, ran once during a 1.4 s evaluation;
+  - the gates with the estimator bypassed: the workflow-task gate (`test_gate_cost.py`, inputs within the old
+    caps) measured 8 s to 119 s of CPU between two yield points against its target of 1 s (python calls 8.4 s,
+    regex 48 s, search 94 s, text 119 s, up to 1.1 s for one evaluation).
+- **So nothing goes.** `engine/cel/estimate.py`, the cost side of `classify.py` and the pacing timers are what
+  bound an evaluation inside a workflow task, and stay. The evaluator service stays too: its forked child, with
+  256 MiB of address space and 5 s of CPU and of wall-clock time, is the only bound on an expression the
+  estimator sends to the activity, and nothing in the worker process can stop a native evaluation once it runs.
+  In a thread, a plain `map` over a 10,000-item list would take 1.75 GB of the worker's memory, and a search over a
+  large string would stop every activity and heartbeat of that worker for minutes. That is more than the loss this
+  task accepted (a crafted expression taking a worker down).
+- **Stays as it is:** the `cel-gates` CI job (the evaluator's tests fork from a single-threaded process, on Linux),
+  the Compose service, the per-profile queue, `docs/operations/cel-evaluator.md`.
+- **To cut it later** the runtime itself must enforce a deadline and a memory limit (a change to the patched
+  wheel), or every expression must be refused at publish unless the estimator bounds it, which loses expressions
+  over large values.
 
-### 3.4 Loop batches: measure, then decide
+### 3.4 Loop batches: measured, and kept
 
-- **Measure:** with batches disabled in a branch, the event count and snapshot size of a 10,000-iteration loop of
-  three steps at concurrency 10, as a work-unit test (events counted, not time).
-- **If** continue-as-new keeps each run under Temporal's history limits: remove `LoopBatch` (`engine/runtime/
-  workflow.py`, the budget protocol in `budget.py` and `execution.py`, its worker registration).
-- **Otherwise:** keep batches and stop here; the reason is recorded in the pull request.
+- **Measured:** each loop shape twice, as shipped and with every iteration inline in the run (the 100-item
+  threshold lifted in the test, no source change), ten iterations at a time, three steps an iteration. Counted from
+  the histories on the time-skipping server; the wait, cancel, iteration-cap and wall-time cases on Temporal's
+  development server, which enforces its limits. `tests/apps/worker/test_loop_inline_probe.py`, run by hand
+  (`DEWPOINT_PROBE`).
+  - 10,000 iterations inline: 124,595 events in 32 executions (31 continues), the longest history 4,057 events and
+    2.1 MB, the largest continued input 180,856 bytes. With batches: 127,843 events in 101 executions, no
+    continue, the longest history 1,286 events.
+  - History limits hold inline in every shape: at most 4,345 events (Temporal warns at 10,240 and stops at 51,200)
+    and 6.1 MB (10 MiB, 50 MiB) in one execution, since a run drains at 4,000 events or 8 MiB whatever it holds.
+  - Largest continued input inline, of the 1,572,864 bytes allowed: 10,000 iterations collecting 94 characters
+    each (1,039,000 bytes collected), 1,040,638; every third of 10,000 failing with `on_item_error: continue`,
+    565,373; 250 iterations of 4,000 characters, 650,497; 20 x 500 nested, 106,920 (100 x 100 runs inline either
+    way: 30,432); 1,000 iterations asleep across 7 continues, 63,459.
+  - The shape that fails: 2,000 iterations collecting 480 characters (980 KB in the end), each step returning tens
+    of kilobytes. Inline, the collected list and the open iterations' results travel in one continued input:
+    1,317,427 bytes with 16,000-character results, 1,555,726 with 30,000 (1.1% under the limit), and with 40,000
+    the run fails `snapshot_too_large` at iteration 1,672, its 5,017 step rows written. With batches the three
+    succeed: the run holds the list and never continues, and a batch carries only its own iterations (at most
+    617,797 bytes with 30,000-character results, 891,202 with 40,000).
+  - Kept either way: a cancel mid-loop (3,000 iterations, cancelled at 1,500: the run ends cancelled, no row left
+    `running`), a step row per iteration (30,001 rows at 10,000), the iteration budget (lowered to 2,500, a loop
+    of 3,000 fails `iteration_cap_exceeded` with exactly 2,500 used), and at most 100 open iterations in one
+    execution (91 activities at once in the nested shapes).
+  - Batches buy no parallelism for one loop: its batches run one after the other. On the development server the
+    inline run is faster: 5.8 s against 10.1 for 1,000 iterations, 17 against 27.5 for 3,000, 57 against 93 for
+    10,000. Nested, batches use more events (20 x 500: 221,231 in 159 executions against 115,838 in 28). By the
+    code, not measured: only a loop over more than 100 items inside two levels of loops runs wider with batches,
+    each batch having its own 100 open iterations and 100 outstanding activities.
+- **So nothing goes.** Without batches, a loop over more than 100 items that collects close to its 1 MiB while its
+  steps return tens of kilobytes would fail part-way, after the steps of the iterations before it ran, where it
+  completes today. `LoopBatch`, the batch's share of the budget protocol, `dewpoint.close_batch` and
+  `runs.unconfirmed_batches` stay as they are; the replay histories are unchanged.
+- **To cut it later** the collected list and the open iterations must fit one continued input together: a lower
+  cap on what a loop collects, or a collected list written out before the loop ends. Either is a design change,
+  the owner's to make; so is accepting the loss above, which the measurement leaves as the only one found.
+- **Not settled by the measurement:** iterations that wait, inline, past 1,000 iterations. On the time-skipping
+  server such a run stalled after 20 continues (the server refused a workflow task, `invalid history builder
+  state for action`, as the run continued with its timers asleep); on the development server 1,000 iterations
+  completed across 7 continues.
 
 ### 3.5 The editor component
 
