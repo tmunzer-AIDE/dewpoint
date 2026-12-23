@@ -369,6 +369,7 @@ def frozen(checked: Checked, workflow_id: uuid.UUID, *, version_id: uuid.UUID | 
         closure_cel_profiles=sorted({CURRENT_CEL_PROFILE, *(p for v in pins for p in v.closure_cel_profiles)}),
         closure_depth=_depth(checked.pins),
         expressions=[r.to_json() for r in result.expressions],
+        step_schemas={node: dict(schemas) for node, schemas in result.step_schemas.items()},
         connection_ids=sorted(
             {named for _, _, named, _ in result.connections} | {named for _, _, _, named, _ in result.pickers},
             key=str,

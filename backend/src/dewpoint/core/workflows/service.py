@@ -208,6 +208,7 @@ class NewVersion:
     graph_hash: str
     version_hash: str
     expressions: list[Any] = field(default_factory=list)
+    step_schemas: dict[str, Any] = field(default_factory=dict)
     connection_ids: list[uuid.UUID] = field(default_factory=list)
 
 
@@ -230,6 +231,7 @@ async def insert_version(s: AsyncSession, ctx: TenantContext, wf: Workflow, new:
         output_schema=new.output_schema,
         vars_schema=new.vars_schema,
         expressions=new.expressions,
+        step_schemas=new.step_schemas,
         closure_version_ids=new.closure_version_ids,
         closure_workflow_ids=new.closure_workflow_ids,
         closure_node_refs=new.closure_node_refs,

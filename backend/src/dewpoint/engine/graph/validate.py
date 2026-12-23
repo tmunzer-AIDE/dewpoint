@@ -70,10 +70,12 @@ from dewpoint.engine.schema_refs import PREFIX as REF_PREFIX
 from dewpoint.engine.schema_refs import ref_problems, subschemas
 from dewpoint.engine.sensitive import (
     SENSITIVE,
+    all_elements,
     expand,
     is_marked,
     marked_positions,
     marked_positions_at,
+    marking,
     may_hold_marked,
     resolve,
 )
@@ -94,6 +96,28 @@ RUN_SCHEMAS: dict[str, dict[str, Any]] = {
 }
 _WHOLE_LITERAL = {(C.SET_VARIABLES, "assignments"), (C.TRANSFORM, "fields")}
 _LITERAL_ONLY = "This field must be written directly; it can't come from another step."
+
+
+def _typed(r: Resolved | None) -> Mapping[str, Any]:
+    """A field's schema from the reference that fills it: marked when the reference reads at or under a marked part,
+    so the field is sensitive where the value was."""
+    schema = r.schema if r is not None and r.schema is not None else {}
+    return {**schema, SENSITIVE: True} if r is not None and r.marked else schema
+
+
+def _list_of(item: Mapping[str, Any]) -> dict[str, Any]:
+    """A list schema of `item`s, with `item`'s definitions."""
+    return {"type": "array", "items": {k: v for k, v in item.items() if k != "$defs"}, "$defs": item.get("$defs", {})}
+
+
+def _some_of(items: Mapping[str, Any]) -> dict[str, Any]:
+    """A list schema of any of the elements of the list `items` describes, at any position: sensitive wherever one of
+    them is, and whole if the list is."""
+    branches = expand(items, items)
+    out = _list_of({"anyOf": [e for e in all_elements(branches) if isinstance(e, Mapping)]})
+    if any(b.get(SENSITIVE) is True for b in branches):
+        out[SENSITIVE] = True
+    return {**out, "$defs": items.get("$defs", {})}
 
 
 @dataclass(frozen=True)
@@ -125,6 +149,8 @@ class ValidationResult:
     # (input field, node ref, options field, connection id, the types it may be) of every start-form picker (D19)
     pickers: tuple[tuple[str, str, str, uuid.UUID, tuple[str, ...]], ...] = ()
     conditional_steps: tuple[str, ...] = ()  # the steps that may not run (ruling 70's badge), by id, sorted
+    # control step id -> {"input"?, "output"?}: where its row is redacted (`marking`), kept only if it marks something
+    step_schemas: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -455,7 +481,8 @@ class _Validator:
         self.pins: dict[str, str] = {}
         self.failure_handler_version_id: uuid.UUID | None = None
         self.output_schema: dict[str, Any] = {}
-        self.deferred: list[tuple[_Site, Value | ValueSyntaxError]] = []
+        self.deferred: list[tuple[uuid.UUID, Pointer, Value | ValueSyntaxError]] = []  # every loop's `collect`
+        self.step_schemas: dict[str, dict[str, Any]] = {}
         vars_schema = graph.settings.vars_schema
         props = vars_schema.get("properties") if settings_ok else None
         self.vars: dict[str, Any] = dict(props) if isinstance(props, Mapping) else {}
@@ -508,8 +535,13 @@ class _Validator:
                 )
         for n_id in self.s.topo:
             self._node(self.s.nodes[n_id])
-        for site, value in self.deferred:
-            self._value(site, value, None, ())
+        collected: dict[uuid.UUID, dict[Pointer, Resolved | None]] = {}
+        for node, pointer, value in self.deferred:
+            site = site_of(self.s, node, pointer_str(pointer))
+            collected.setdefault(node, {})[pointer] = self._value(site, value, None, ())
+        for node, resolved in collected.items():  # a loop's output lists what `collect` gave for each item
+            item = self._shape(self.s.nodes[node].config.get("collect"), ("collect",), resolved)
+            self._redacts(node, "output", object_schema({"items": _list_of(item)}, []))
         self._variables()
         self._waits()
         self._outputs()
@@ -530,7 +562,7 @@ class _Validator:
                 self.err("value.literal_only", _LITERAL_ONLY, node=n.id, fld=where)
                 continue
             if spec.ref == C.LOOP and pointer[0] == "collect":
-                self.deferred.append((site_of(self.s, n.id, where), value))
+                self.deferred.append((n.id, pointer, value))
                 continue
             root, inner = self._value_root(n, spec, pointer)
             resolved[pointer] = self._value(site_of(self.s, n.id, where), value, root, inner)
@@ -560,6 +592,40 @@ class _Validator:
             else:
                 self.pins[str(n.id)] = str(info.version_id)
         self.out_schema[n.id] = self._output_schema(n, spec, resolved)
+        if spec.kind == "control":
+            self._step_schemas(n, spec, resolved)
+
+    def _step_schemas(self, n: GraphNode, spec: NodeTypeSpec, resolved: Mapping[Pointer, Resolved | None]) -> None:
+        """Where a control step's row may show a sensitive value. No manifest says it: its output is made of what its
+        config reads. A plugin step's row is redacted by its manifest's schemas, and an assignment by the variables'."""
+        if spec.ref == C.RUN_WORKFLOW:
+            self._redacts(n.id, "output", self.out_schema[n.id] or {})
+        elif spec.ref == C.TRANSFORM:
+            self._redacts(n.id, "output", self._shape(n.config.get("fields"), ("fields",), resolved))
+        elif spec.ref == C.FILTER:  # some of its list's items, moved up as the others go
+            items = self._shape(n.config.get("items"), ("items",), resolved)
+            self._redacts(n.id, "output", object_schema({"items": _some_of(items)}, []))
+        elif spec.ref in (C.DELAY, C.WAIT_UNTIL):  # a simulation shows its resolved config
+            self._redacts(n.id, "input", self._shape(n.config, (), resolved))
+
+    def _redacts(self, node: uuid.UUID, part: str, schema: Mapping[str, Any]) -> None:
+        reduced = marking(schema)
+        if may_hold_marked(reduced, ()):
+            self.step_schemas.setdefault(str(node), {})[part] = reduced
+
+    def _shape(self, value: Any, pointer: Pointer, resolved: Mapping[Pointer, Resolved | None]) -> Mapping[str, Any]:
+        """The schema of what a written config value is at run time, for redaction only: each reference's schema where
+        it stands, in the objects and lists written around it. A reference read at or under a marked part is marked
+        whole. A literal, a formula's result and a template's text are described as nothing: they aren't redacted."""
+        if is_envelope(value):
+            return _typed(resolved.get(pointer))
+        if isinstance(value, Mapping):
+            return object_schema({k: self._shape(v, (*pointer, k), resolved) for k, v in value.items()}, [])
+        if isinstance(value, list):
+            parts = {str(i): self._shape(v, (*pointer, i), resolved) for i, v in enumerate(value)}
+            inner = object_schema(parts, [])  # their definitions, moved to one root
+            return {"type": "array", "prefixItems": list(inner["properties"].values()), "$defs": inner.get("$defs", {})}
+        return {}
 
     def _subflow(self, n: GraphNode) -> SubflowInfo | None:
         raw = n.config.get("workflow_id")
@@ -676,7 +742,7 @@ class _Validator:
             for name in sorted(fields):
                 if is_envelope(fields[name]):
                     r = resolved.get(("fields", name))
-                    props[name] = r.schema if r is not None and r.schema is not None else {}
+                    props[name] = _typed(r)
                     if r is not None and not r.conditional:
                         required.append(name)
                 else:
@@ -758,7 +824,7 @@ class _Validator:
         if not value.has_default:
             return resolved
         self._check_instance(site, target, value.default)
-        return Resolved(widen(resolved.schema, value.default), False)
+        return Resolved(widen(resolved.schema, value.default), False, marked=resolved.marked)
 
     def _template(self, site: _Site, value: TemplateValue, target: Mapping[str, Any] | None) -> Resolved:
         if target is not None and not compatible({"type": "string"}, target):
@@ -797,15 +863,21 @@ class _Validator:
         resolved = self._resolve_typed(site, p)
         if not report:
             del self.diags[mark:]
-        return dataclasses.replace(resolved, sensitive=self.sensitive(site, p)) if resolved is not None else None
+        if resolved is None:
+            return None
+        return dataclasses.replace(resolved, sensitive=self.sensitive(site, p), marked=self._marks(site, p, is_marked))
 
     def sensitive(self, site: _Site, p: RefPath) -> bool:
         """Whether a read of `p` lies at, under or over a part its schema marks `x-sensitive`: the input schema's, the
         variables', a node's output schema's or a loop's element's. What a run shows of it is redacted there."""
+        return self._marks(site, p, may_hold_marked)
+
+    def _marks(self, site: _Site, p: RefPath, test: Callable[[Mapping[str, Any], tuple[str | int, ...]], bool]) -> bool:
+        """`test` (`may_hold_marked`, or `is_marked`: at or under a marked part only) of `p` in the schema it reads."""
         if p.root == "trigger":
-            return may_hold_marked(self.trigger_root, p.rest)
+            return test(self.trigger_root, p.rest)
         if p.root == "vars":
-            return p.name is not None and may_hold_marked(self.vars_root, (str(p.name), *p.rest))
+            return p.name is not None and test(self.vars_root, (str(p.name), *p.rest))
         if p.root in ("run", "index") or p.section in ("index", "error"):
             return False
         if p.root in ("item", "loops"):
@@ -814,7 +886,7 @@ class _Validator:
         else:
             producer = self.s.by_key.get(str(p.name))
             schema = self.out_schema.get(producer) if producer is not None else None
-        return schema is not None and may_hold_marked(schema, p.rest)
+        return schema is not None and test(schema, p.rest)
 
     def _resolve_typed(self, site: _Site, p: RefPath) -> Resolved | None:
         try:
@@ -1073,7 +1145,7 @@ class _Validator:
             if is_envelope(raw):
                 [(_, value)] = list(iter_values(raw))
                 r = self._value(_Site(None, where, None, at_exit=True), value, None, ())
-                props[name] = r.schema if r is not None and r.schema is not None else {}
+                props[name] = _typed(r)
                 if r is not None and not r.conditional:
                     required.append(name)
                 continue
@@ -1233,4 +1305,5 @@ def validate(graph: Graph, ctx: ValidationContext) -> ValidationResult:
         connections=tuple(sorted(v.connections, key=lambda c: (c[0], c[1]))),
         pickers=a.pickers if not picker_problems(list(a.settings)) else (),
         conditional_steps=tuple(sorted(str(n) for n in conditional_steps(a.structure, v.live))),
+        step_schemas=dict(sorted(v.step_schemas.items())),
     )

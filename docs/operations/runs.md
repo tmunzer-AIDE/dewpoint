@@ -222,9 +222,12 @@ reference to them. A loop's collected list is stored that way, as one value, whe
 schema, a CSV's sensitive column, a node type's config or output) travels with the run's other data in Temporal,
 encrypted with the tenant's key. Where the run is shown, the run page, the API behind it and a simulation's
 result, that field reads `[redacted]`, and so does any text that repeats its value or a secret of a connection the
-run used (values of 4 characters or more). A value computed from a sensitive one (by a formula, or put into a longer
-text) and written to a field that isn't marked is shown as it is: mark the field that receives it. A field no
-schema declares is shown as it is.
+run used (values of 4 characters or more). A step that copies the field by reference keeps it redacted, whatever
+its value (a number, a short text): a transform's field, a variable the variables schema marks, the items a filter
+keeps or a loop collects, a sub-flow's output, a simulated delay's duration. Publishing works out those positions
+from the schemas and stores them with the version. A value computed from a sensitive one (by a formula, or put into
+a longer text) and written to a field that isn't marked is shown as it is: mark the field that receives it. So is a
+`fail` step's message, apart from the text it repeats. A field no schema declares is shown as it is.
 
 A run holds its other results in Temporal. Each is at most 64 KiB, and a run that holds more than 1.5 MiB of them
 when its history grows long (about 4,000 events, or 8 MiB) fails `snapshot_too_large`: a loop of 10,000 rows whose

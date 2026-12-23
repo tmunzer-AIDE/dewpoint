@@ -68,6 +68,8 @@ class Program:
     cel_profile: str
     subflows: Mapping[str, str] = field(default_factory=dict)  # run_workflow node id -> its pinned version id
     failure_handler: str | None = None  # the pinned failure-handler version id
+    # control step id -> {"input"?, "output"?}: where its row is redacted, as publish computed it
+    step_schemas: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     @property
     def depth(self) -> int:
@@ -81,6 +83,10 @@ class Program:
             region = self.regions[region].parent
             out.append(region)
         return out
+
+    def redaction(self, step: uuid.UUID, part: str) -> Mapping[str, Any] | None:
+        """The schema that redacts a control step's `input` or `output` in its row, if anything there is marked."""
+        return self.step_schemas.get(str(step), {}).get(part)
 
     def record(self, step: uuid.UUID | None, field: str) -> ExpressionRecord:
         found = self.records.get((str(step) if step is not None else None, field))
@@ -124,6 +130,7 @@ def compile_program(
     cel_profile: str,
     subflows: Mapping[str, str] | None = None,
     failure_handler: str | None = None,
+    step_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> Program:
     graph = parse_graph(graph_json)
     structure, diagnostics = analyze_structure(graph, Catalog(spec_from_manifest(m) for m in manifests.values()))
@@ -181,6 +188,7 @@ def compile_program(
         cel_profile=cel_profile,
         subflows=dict(sorted((subflows or {}).items())),
         failure_handler=failure_handler,
+        step_schemas=dict(step_schemas or {}),
     )
 
 

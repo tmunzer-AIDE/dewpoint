@@ -7,7 +7,8 @@ from typing import Any
 
 import pytest
 
-from dewpoint.engine.sensitive import marked_positions, marked_positions_at, marked_strings, may_hold_marked
+from dewpoint.engine.runtime.projection import preview
+from dewpoint.engine.sensitive import marked_positions, marked_positions_at, marked_strings, marking, may_hold_marked
 
 SECRET = {"type": "string", "x-sensitive": True}
 PW = {"type": "object", "properties": {"pw": SECRET, "user": {"type": "string"}}}
@@ -83,3 +84,68 @@ def test_a_written_key_counts_where_keys_are_marked_even_beside_references() -> 
 )  # fmt: skip
 def test_marked_strings(value: Any, schema: dict[str, Any], expected: list[str]) -> None:
     assert marked_strings(value, schema) == expected
+
+
+FULL: dict[str, Any] = {
+    "type": "object",
+    "title": "Everything redaction reads",
+    "required": ["login"],
+    "properties": {
+        "login": {"$ref": "#/$defs/Login", "description": "behind a reference"},
+        "pins": {"type": "array", "items": {"type": "integer", "x-sensitive": True}},
+        "pair": {"type": "array", "prefixItems": [True, SECRET]},
+        "either": {"anyOf": [{"type": "null"}, PW]},
+        "all": {"allOf": [{"type": "object"}, {"oneOf": [PW]}]},
+        "names": KEYS,
+        "tags": {"type": "object", "patternProperties": {"^t": SECRET}, "properties": {"plain": {"type": "string"}}},
+        "rest": {"type": "object", "additionalProperties": SECRET, "properties": {"plain": {"type": "string"}}},
+        "closed": {"type": "object", "additionalProperties": False, "properties": {"n": {"type": "integer"}}},
+    },
+    "$defs": {
+        "Login": {"type": "object", "properties": {"user": {"type": "string"}, "inner": {"$ref": "#/$defs/a~1b"}}},
+        "a/b": {"type": "object", "properties": {"password": SECRET}, "examples": [{"password": "x"}]},
+        "Unused": {"type": "object", "properties": {"big": {"type": "string", "enum": ["a", "b"]}}},
+    },
+}
+VALUE: dict[str, Any] = {
+    "login": {"user": "ops", "inner": {"password": 1}},
+    "pins": [1, 2],
+    "pair": ["shown", 2],
+    "either": {"pw": 3, "user": "ops"},
+    "all": {"pw": 4, "user": "ops"},
+    "names": {"k": 5},
+    "tags": {"plain": 6, "t1": 7},
+    "rest": {"plain": 8, "other": 9},
+    "closed": {"n": 10, "undeclared": 11},
+    "undeclared": 12,
+}
+
+
+def test_a_schema_reduced_to_its_marks_redacts_as_the_schema_does() -> None:
+    """`marking` keeps every keyword redaction reads and the definitions still referred to, and nothing that
+    describes a value."""
+    reduced = marking(FULL)
+    assert preview(VALUE, reduced) == preview(VALUE, FULL) == {
+        "login": {"user": "ops", "inner": {"password": "[redacted]"}},
+        "pins": ["[redacted]", "[redacted]"],
+        "pair": ["shown", "[redacted]"],
+        "either": {"pw": "[redacted]", "user": "ops"},
+        "all": {"pw": "[redacted]", "user": "ops"},
+        "names": "[redacted]",
+        "tags": {"plain": "[redacted]", "t1": "[redacted]"},  # a pattern covers every key of its object
+        "rest": {"plain": 8, "other": "[redacted]"},
+        "closed": {"n": 10, "undeclared": 11},
+        "undeclared": 12,
+    }  # fmt: skip
+    assert sorted(reduced["$defs"]) == ["Login", "a/b"]
+    assert reduced["properties"]["closed"] == {"properties": {"n": {}}}
+    assert reduced["properties"]["pair"] == {"prefixItems": [{}, {"x-sensitive": True}]}
+    words = {"type", "title", "required", "description", "examples", "enum"}
+    assert not words & set(str(reduced).replace("'", " ").split())
+    assert may_hold_marked(reduced, ()) and not may_hold_marked(marking(FULL["properties"]["closed"]), ())
+
+
+def test_a_schema_that_refers_past_its_definitions_is_kept_whole() -> None:
+    schema = {"type": "object", "properties": {"a": {"$ref": "#/properties/b"}, "b": SECRET}}
+    assert marking(schema) == schema
+    assert preview({"a": 1, "b": 2}, marking(schema)) == {"a": "[redacted]", "b": "[redacted]"}

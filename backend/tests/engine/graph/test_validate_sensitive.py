@@ -495,3 +495,130 @@ def test_a_fixed_formula_into_a_sub_flows_sensitive_input_is_refused(expr: str, 
     g = G().node("r", RUN, {"workflow_id": str(child), "input": {"key": cel(expr)}})
     g.settings = {"input_schema": RUN_DATA}
     assert refusals(g, subflows={child: info}) == (["/input/key"] if refused else [])
+
+
+# ---- the schemas that redact a control step's row ------------------------------------------------------------------
+
+MARK = {"x-sensitive": True}
+KEY = {
+    "type": "object",
+    "properties": {"name": {"type": "string"}, "pin": {"type": "integer", "x-sensitive": True}},
+    "required": ["name", "pin"],
+}
+INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "pin": {"type": "integer", "x-sensitive": True},
+        "n": {"type": "integer"},
+        "vault": {
+            "type": "object",
+            "x-sensitive": True,
+            "properties": {"door": {"type": "integer"}},
+            "required": ["door"],
+        },
+        "keys": {"type": "array", "items": {"$ref": "#/$defs/Key"}},
+        "pair": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer", "x-sensitive": True}]},
+    },
+    "required": ["pin", "n", "vault", "keys", "pair"],
+    "$defs": {"Key": KEY},
+}
+KEY_MARKS = {"properties": {"name": {}, "pin": MARK}}
+
+
+def step_schemas(g: G, **ctx: Any) -> dict[str, Any]:
+    g.settings.setdefault("input_schema", INPUT)
+    result = validate(g.build(), ValidationContext(catalog=CAT, **ctx))
+    assert [d for d in result.diagnostics if d.severity == "error"] == []
+    by_id = {str(n.id): n.key for n in g.build().nodes}
+    return {by_id[node]: schemas for node, schemas in result.step_schemas.items()}
+
+
+def test_steps_that_read_nothing_sensitive_store_no_schema() -> None:
+    """Control steps whose output holds no marked position, and every plugin step (its manifest redacts it)."""
+    g = G().node("t", "flow.transform@1", {"fields": {"n": ref("trigger.n"), "lit": {"a": [1]}}})
+    g.node("i", "flow.if@1", {"condition": cel("trigger.pin > 1")})  # a formula's result isn't tracked
+    g.node("x", "flow.transform@1", {"fields": {"sum": cel("trigger.pin + 1"), "text": template({"ref": "trigger.n"})}})
+    g.node("f", "flow.filter@1", {"items": [1, 2], "predicate": cel("item > trigger.pin")})
+    g.node("d", "flow.delay@1", {"duration_s": ref("trigger.n")})
+    g.node("l", "flow.loop@1", {"items": ref("trigger.keys"), "collect": ref("item.name")})
+    g.node("s", "testkit.sensitive@1").edge("l", "s", "body")
+    g.node("v", SET, {"assignments": {"note": ref("trigger.pin")}})  # redacted by the variables' schema, not stored
+    g.settings["vars_schema"] = {"type": "object", "properties": {"note": {"type": ["integer", "null"], **MARK}}}
+    assert step_schemas(g) == {}
+
+
+def test_a_transform_stores_where_its_fields_read_a_marked_position() -> None:
+    """At the mark, under it (marked whole), over it (the part's own marks), behind a default, and in the objects and
+    lists written around a reference."""
+    fields = {
+        "at": ref("trigger.pin"),
+        "under": ref("trigger.vault.door"),
+        "over": ref("trigger.keys"),
+        "defaulted": ref("trigger.vault.door", default=None),
+        "written": {"deep": [ref("trigger.n"), ref("trigger.pin")]},
+        "plain": ref("trigger.n"),
+    }
+    assert step_schemas(G().node("t", "flow.transform@1", {"fields": fields})) == {
+        "t": {
+            "output": {
+                "properties": {
+                    "at": MARK,
+                    "under": MARK,
+                    "over": {"items": {"$ref": "#/$defs/f2.Key"}},
+                    "defaulted": {"anyOf": [{}, {}], **MARK},
+                    "written": {"properties": {"deep": {"prefixItems": [{}, MARK]}}},
+                    "plain": {},
+                },
+                "$defs": {"f2.Key": KEY_MARKS},
+            }
+        }
+    }
+
+
+def test_a_field_copied_from_a_transform_keeps_its_mark() -> None:
+    """A reference to a field that was read under a marked part: the first transform's schema marks it."""
+    g = G().node("a", "flow.transform@1", {"fields": {"door": ref("trigger.vault.door")}})
+    g.node("b", "flow.transform@1", {"fields": {"again": ref("steps.a.output.door")}}).edge("a", "b")
+    assert step_schemas(g)["b"] == {"output": {"properties": {"again": MARK}}}
+
+
+def test_a_filter_stores_its_lists_elements_at_any_position() -> None:
+    """Its output keeps some items and moves them up: a tuple's positions don't hold, so each kept item is redacted
+    where any of them is."""
+    g = G().node("f", "flow.filter@1", {"items": ref("trigger.keys"), "predicate": cel("item.name != ''")})
+    g.node("p", "flow.filter@1", {"items": ref("trigger.pair"), "predicate": cel("true")})
+    g.node("w", "flow.filter@1", {"items": [ref("trigger.n"), ref("trigger.pin")], "predicate": cel("true")})
+    assert step_schemas(g) == {
+        "f": {"output": {"properties": {"items": {"items": {"anyOf": [{"$ref": "#/$defs/f0.Key"}]}}},
+                         "$defs": {"f0.Key": KEY_MARKS}}},
+        "p": {"output": {"properties": {"items": {"items": {"anyOf": [{}, MARK]}}}}},
+        "w": {"output": {"properties": {"items": {"items": {"anyOf": [{}, MARK]}}}}},
+    }  # fmt: skip
+
+
+def test_a_loop_stores_what_its_collect_reads() -> None:
+    g = G().node("l", "flow.loop@1", {"items": ref("trigger.keys"), "collect": {"key": ref("item"), "n": ref("index")}})
+    g.node("e", "testkit.echo@1").edge("l", "e", "body")
+    assert step_schemas(g) == {
+        "l": {"output": {"properties": {"items": {"items": {"properties": {"key": KEY_MARKS, "n": {}}}}}}}
+    }
+
+
+def test_a_timer_stores_its_config_read_from_a_marked_position() -> None:
+    """A simulation shows a timer's resolved config as its row's input."""
+    g = G().node("d", "flow.delay@1", {"duration_s": ref("trigger.pin")})
+    assert step_schemas(g) == {"d": {"input": {"properties": {"duration_s": MARK}}}}
+
+
+def test_a_run_workflow_step_stores_its_sub_flows_marked_outputs() -> None:
+    """The child's output schema marks a field its outputs read at or under a marked part of its own input."""
+    child = G()
+    child.settings = {"input_schema": INPUT, "outputs": {"door": ref("trigger.vault.door"), "n": ref("trigger.n")}}
+    published = validate(child.build(), ValidationContext(catalog=CAT))
+    assert published.output_schema["properties"]["door"] == {"type": "integer", "x-sensitive": True}
+    wf = uuid.uuid4()
+    info = SubflowInfo(wf, uuid.uuid4(), INPUT, published.output_schema)
+    g = G().node("r", RUN, {"workflow_id": str(wf), "input": ref("trigger")})
+    assert step_schemas(g, subflows={wf: info}) == {"r": {"output": {"properties": {"door": MARK, "n": {}}}}}
+    plain = SubflowInfo(wf, uuid.uuid4(), INPUT, {"type": "object", "properties": {"n": {"type": "integer"}}})
+    assert step_schemas(g, subflows={wf: plain}) == {}

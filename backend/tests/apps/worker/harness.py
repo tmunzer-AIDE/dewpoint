@@ -125,6 +125,7 @@ class MemoryStore:
             subflow_version_ids=dict(result.subflow_pins),
             failure_handler_version_id=str(handler) if handler else None,
             engine_abi=engine_abi,
+            step_schemas={node: dict(schemas) for node, schemas in result.step_schemas.items()},
         )
         self.schemas[version_id] = dict(result.output_schema)
         return version_id

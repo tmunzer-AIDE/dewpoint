@@ -71,6 +71,8 @@ class WorkflowVersion(UUIDPk, Base):
     output_schema: Mapped[dict[str, Any]] = mapped_column(JSONB)
     vars_schema: Mapped[dict[str, Any]] = mapped_column(JSONB)
     expressions: Mapped[list[Any]] = mapped_column(JSONB, default=list)
+    # control step id -> {"input"?, "output"?}: the schemas that redact its row, where the validator found a mark
+    step_schemas: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     closure_version_ids: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(UUID(as_uuid=True)))
     closure_workflow_ids: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(UUID(as_uuid=True)))
     closure_node_refs: Mapped[list[str]] = mapped_column(ARRAY(Text))
@@ -110,6 +112,8 @@ class DraftSnapshot(UUIDPk, Base):
     output_schema: Mapped[dict[str, Any]] = mapped_column(JSONB)
     vars_schema: Mapped[dict[str, Any]] = mapped_column(JSONB)
     expressions: Mapped[list[Any]] = mapped_column(JSONB, default=list)
+    # control step id -> {"input"?, "output"?}: the schemas that redact its row, where the validator found a mark
+    step_schemas: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     closure_version_ids: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(UUID(as_uuid=True)))  # its pins' (no own id)
     closure_workflow_ids: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(UUID(as_uuid=True)))
     closure_node_refs: Mapped[list[str]] = mapped_column(ARRAY(Text))

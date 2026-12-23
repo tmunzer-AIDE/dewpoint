@@ -180,7 +180,8 @@ async def test_the_variables_seeded_whole_as_one_claim_are_each_read_through_it(
         result = await asyncio.wait_for(handle.result(), RESULT_TIMEOUT_S)
     assert result.status == "succeeded", result.error
     [row] = store.steps(run_id)
-    assert row.output_preview == {"count": 1, "n": {**held, "pointer": "/n"}}  # counted there, `n` its handle
+    # counted there; `n` is the claim's handle, redacted in the row: the transform's field reads a sensitive variable
+    assert row.output_preview == {"count": 1, "n": "[redacted]"}
 
 
 async def test_an_absent_item_leaves_its_loops_frame_in_place(env: WorkflowEnvironment) -> None:

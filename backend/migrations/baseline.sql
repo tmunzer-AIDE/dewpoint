@@ -1046,7 +1046,8 @@ CREATE TABLE public.draft_snapshots (
     graph_hash character varying(64) NOT NULL,
     version_hash character varying(64) NOT NULL,
     created_by uuid,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    step_schemas jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 ALTER TABLE ONLY public.draft_snapshots FORCE ROW LEVEL SECURITY;
@@ -1330,7 +1331,7 @@ CREATE TABLE public.run_inputs (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     pointer text,
     role character varying(16) DEFAULT 'claim'::character varying NOT NULL,
-    CONSTRAINT run_inputs_role CHECK (((((role)::text = 'claim'::text) AND (pointer IS NOT NULL)) OR (((role)::text = ANY ((ARRAY['envelope'::character varying, 'csv'::character varying, 'names'::character varying, 'marks'::character varying])::text[])) AND (pointer IS NULL))))
+    CONSTRAINT run_inputs_role CHECK (((((role)::text = 'claim'::text) AND (pointer IS NOT NULL)) OR (((role)::text = ANY (ARRAY[('envelope'::character varying)::text, ('csv'::character varying)::text, ('names'::character varying)::text, ('marks'::character varying)::text])) AND (pointer IS NULL))))
 );
 
 ALTER TABLE ONLY public.run_inputs FORCE ROW LEVEL SECURITY;
@@ -1944,7 +1945,8 @@ CREATE TABLE public.workflow_versions (
     graph_hash character varying(64) NOT NULL,
     version_hash character varying(64) NOT NULL,
     published_by uuid,
-    published_at timestamp with time zone DEFAULT now() NOT NULL
+    published_at timestamp with time zone DEFAULT now() NOT NULL,
+    step_schemas jsonb DEFAULT '{}'::jsonb NOT NULL
 );
 
 ALTER TABLE ONLY public.workflow_versions FORCE ROW LEVEL SECURITY;

@@ -163,7 +163,7 @@ def _schemas_at(schema: Mapping[str, Any], path: tuple[Part, ...], root: Mapping
     return schemas
 
 
-def _elements(branches: list[Mapping[str, Any]]) -> list[Any]:
+def all_elements(branches: list[Mapping[str, Any]]) -> list[Any]:
     """The schemas of any element of a list: `items` and every tuple position."""
     out: list[Any] = [b["items"] for b in branches if isinstance(b.get("items"), Mapping)]
     for b in branches:
@@ -183,7 +183,7 @@ def _values(branches: list[Mapping[str, Any]]) -> list[Any]:
 
 def _nested(branches: list[Mapping[str, Any]]) -> list[Any]:
     """The schemas of a value's parts: an element's or a key's value's."""
-    return _values(branches) + _elements(branches)
+    return _values(branches) + all_elements(branches)
 
 
 def may_hold_marked(schema: Mapping[str, Any], path: tuple[Part, ...], root: Mapping[str, Any] | None = None) -> bool:
@@ -216,6 +216,65 @@ def marked_positions_at(
     resolve_in = root if root is not None else schema
     out: list[str] = []
     _marked(value, _schemas_at(schema, path, resolve_in), resolve_in, "", out, ())
+    return out
+
+
+_ONE = ("items", "additionalProperties", "propertyNames")
+_NAMED = ("properties", "patternProperties", "$defs")
+_LISTED = ("prefixItems", "anyOf", "oneOf", "allOf")
+_DEFS = "#/$defs/"
+
+
+def _reduced(schema: Any) -> dict[str, Any]:
+    """The keywords this module reads, and nothing else. A subschema that isn't an object says nothing here: `{}`."""
+    out: dict[str, Any] = {}
+    if not isinstance(schema, Mapping):
+        return out
+    if schema.get(SENSITIVE) is True:
+        out[SENSITIVE] = True
+    if isinstance(schema.get("$ref"), str):
+        out["$ref"] = schema["$ref"]
+    for key in _ONE:
+        if isinstance(schema.get(key), Mapping):
+            out[key] = _reduced(schema[key])
+    for key in _NAMED:
+        if isinstance(schema.get(key), Mapping):
+            out[key] = {str(name): _reduced(sub) for name, sub in schema[key].items()}
+    for key in _LISTED:
+        if isinstance(schema.get(key), list):
+            out[key] = [_reduced(sub) for sub in schema[key]]
+    return out
+
+
+def _refs(node: Any) -> list[str]:
+    if isinstance(node, list):
+        return [ref for sub in node for ref in _refs(sub)]
+    if not isinstance(node, Mapping):
+        return []
+    return [
+        ref for key, sub in node.items() for ref in ([sub] if key == "$ref" and isinstance(sub, str) else _refs(sub))
+    ]
+
+
+def marking(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """`schema` reduced to where it puts sensitive values: redacting with the result redacts as with `schema`. Its
+    structure stays (every property, position and branch, emptied of what describes a value), with the definitions it
+    still refers to. A schema whose `$ref` points anywhere but at a definition is returned as it is."""
+    out = _reduced(schema)
+    defs = out.pop("$defs", {})
+    kept: dict[str, Any] = {}
+    pending = _refs(out)
+    while pending:
+        ref = pending.pop()
+        name = ref[len(_DEFS) :]
+        if not ref.startswith(_DEFS) or "/" in name:
+            return dict(schema)
+        name = name.replace("~1", "/").replace("~0", "~")
+        if name in defs and name not in kept:
+            kept[name] = defs[name]
+            pending += _refs(defs[name])
+    if kept:
+        out["$defs"] = {name: kept[name] for name in sorted(kept)}
     return out
 
 

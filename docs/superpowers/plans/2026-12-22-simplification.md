@@ -302,11 +302,17 @@ green; after each, the same.
   at the positions its schema marked when it was admitted, kept as a record beside the envelope (`marks`), and at
   each value claimed by size. In the editor's data tree and a step test's form, `sensitive` means the schema marks
   the field. Sensitive values otherwise travel in Temporal history, encrypted by the codec.
+- **Control steps:** no manifest describes what a control step shows, so the validator works it out from the
+  schemas its config reads, by position: a transform's fields, a filter's kept items, a loop's `collect`, a
+  sub-flow's output schema, a timer's config (shown by a simulation). A reference read at or under a marked part
+  marks its field. Publish and a draft snapshot store these schemas, reduced to their marks (`sensitive.marking`),
+  for the steps that have a mark (`step_schemas`, `{}` for most versions); the worker loads them with the version
+  and redacts the row with them, and an assignment with the variables schema. Derived values are still not tracked.
 - **Lost:** keeping sensitive values out of Temporal history from someone who holds the tenant key; the rule that a
-  decision over sensitive data must be declared at publish; tracking of derived values (a formula's result, a
-  template's text, a transform's field, a variable, a loop's collected items, a sub-flow's output: shown as they
-  are unless they repeat an indexed string of 4 characters or more, so a number, a boolean, a short string or a
-  transformed secret is shown); "unknown counts as sensitive" (a field no schema declares, such as the answer of a
+  decision over sensitive data must be declared at publish; tracking of derived values (a formula's result and a
+  template's text, wherever they are written: a transform's field, a variable no schema marks, a loop's collected
+  items, a sub-flow's output; shown as they are unless they repeat an indexed string of 4 characters or more, so a
+  number, a boolean, a short string or a transformed secret is shown); "unknown counts as sensitive" (a field no schema declares, such as the answer of a
   free-form Mist API call or an undeclared input key, is shown and isn't indexed); the publish refusals of a
   sensitive wait duration, failure message or sub-flow input field; the refusal of a formula that reads run data
   and writes a fixed value at a sensitive position (a formula that reads no run data is still refused).

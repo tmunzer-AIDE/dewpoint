@@ -37,6 +37,7 @@ class Resolved:
     schema: Schema | None  # None: unknown, any value
     conditional: bool  # may be missing or null at run time
     sensitive: bool = False  # a read at, under or over a part its schema marks `x-sensitive` (the validator says)
+    marked: bool = False  # a read at or under a marked part: sensitive whole, whatever `schema` says of it
     missing: bool = False  # may be absent: `navigate` and the resolver say; elsewhere `conditional` says it all
     nullable: bool = False  # the value itself may be null
 

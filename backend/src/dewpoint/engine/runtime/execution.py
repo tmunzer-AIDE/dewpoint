@@ -149,7 +149,7 @@ HISTORY_GUARD = 32 * 1024 * 1024
 HISTORY_FULL = "The run's history can't hold more of this step's requests to the CEL evaluator (over 32 MiB)."
 # Drain once an execution has added this much history, whatever Temporal suggests (the review of the M2 checkpoint, M6):
 # its own suggestion is a server setting, about 4 MB by default, which an operator may raise; HISTORY_GUARD's margin
-# rests on draining well before it (a continued run starts with at most SNAPSHOT_MAX of state)
+# rests on draining well before it (a continued run starts with at most SNAPSHOT_BYTES of state)
 DRAIN_BYTES = 8 * 1024 * 1024
 FILTER_INLINE = 1_000  # a filter's items the workflow may evaluate itself; a larger list goes to cel.evaluate (spec §6)
 SUBFLOW_GRANT = 1_000  # a sub-flow's initial grant (spec §6)
@@ -762,9 +762,9 @@ class Execution:
                     "failed" if error else "succeeded",
                     started_at=self._started.get(inst),
                     ended_at=now,
-                    input_preview=self._preview(waited) if waited is not None else None,
+                    input_preview=self._shown(step, "input", waited) if waited is not None else None,
                     outcome=SIMULATED if waited is not None else None,
-                    output_preview=self._preview(result.get("output")),
+                    output_preview=self._shown(step, "output", result.get("output")),
                     error_code=error["code"] if error else None,
                     error_message=error["message"] if error else None,
                     cel_mode=self._cel_modes.get(inst),
@@ -810,12 +810,16 @@ class Execution:
         status = "skipped" if kind == live_state.SKIPPED else "not_started"
         return self._queue(self._row(inst, status, ended_at=now))
 
-    @staticmethod
-    def _effect_of(effect: "_Effect") -> dict[str, Any] | None:
+    def _shown(self, step: Step, part: str, value: Any) -> Any:
+        """A control step's resolved config (`input`) or its output, for its row: redacted where the schema publish
+        computed for it marks a position (what it read from a sensitive field, its sub-flow's sensitive outputs)."""
+        return self._preview(value, self.program.redaction(step.id, part))
+
+    def _effect_of(self, effect: "_Effect") -> dict[str, Any] | None:
         """What a control step did besides its output (0071's `effect_preview`): the port an `if` or a `switch` took,
-        the variables a `set_variables` assigned."""
+        the variables a `set_variables` assigned, redacted where the variables' schema marks one."""
         if effect.variables:
-            return {"assignments": preview(dict(effect.variables))}
+            return {"assignments": self._preview(dict(effect.variables), self.program.graph.settings.vars_schema)}
         if effect.ports is not None and len(effect.ports) == 1:
             return {"port": effect.ports[0]}
         return None
@@ -826,15 +830,16 @@ class Execution:
         failure = effect.failure or (effect.end.failure if effect.end is not None else None)
         waited = self._not_waited.pop(inst, None)
         self._effects.pop(inst, None)
+        step = self.sched.step(inst)
         return self._queue(
             self._row(
                 inst,
                 "failed" if failure is not None else "succeeded",
                 started_at=self._started.get(inst),
                 ended_at=workflow.now().isoformat(),
-                input_preview=self._preview(waited) if waited is not None else None,
+                input_preview=self._shown(step, "input", waited) if waited is not None else None,
                 outcome=SIMULATED if waited is not None else None,
-                output_preview=None if failure is not None else self._preview(effect.output),
+                output_preview=None if failure is not None else self._shown(step, "output", effect.output),
                 error_code=failure.code if failure is not None else None,
                 error_message=failure.message if failure is not None else None,
                 cel_mode=effect.cel_mode or self._cel_modes.get(inst),
@@ -2021,6 +2026,7 @@ def program_of(data: Any) -> Program:
             data.cel_profile,
             data.subflow_version_ids,
             data.failure_handler_version_id,
+            data.step_schemas,
         )
     _PROGRAMS[key] = found  # the most recently used last
     while len(_PROGRAMS) > PROGRAM_CACHE:
