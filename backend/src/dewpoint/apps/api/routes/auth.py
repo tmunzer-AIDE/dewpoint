@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -35,11 +37,14 @@ class PasswordIn(BaseModel):
     new_password: str = Field(min_length=12, max_length=1024)
 
 
+async def has_second_factor(db: AsyncSession, user_id: uuid.UUID) -> bool:
+    """A passkey, or a confirmed TOTP."""
+    passkey = await db.execute(select(WebauthnCredential.id).where(WebauthnCredential.user_id == user_id).limit(1))
+    return passkey.first() is not None or await totp.has_totp(db, user_id)
+
+
 async def initial_state(db: AsyncSession, user: User, settings: Settings) -> str:
-    has_passkey = (
-        await db.execute(select(WebauthnCredential.id).where(WebauthnCredential.user_id == user.id).limit(1))
-    ).first() is not None
-    if has_passkey or await totp.has_totp(db, user.id):
+    if await has_second_factor(db, user.id):
         return "mfa_pending"
     return "enroll_required" if settings.mfa_required else "active"
 

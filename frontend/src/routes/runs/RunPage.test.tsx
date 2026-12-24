@@ -621,6 +621,28 @@ describe("runs that didn't run, and others (§5.4; the RunOther board)", () => {
     expect(await screen.findByText("This run is older than step-by-step results: a step it didn't record shows “not recorded”.")).toBeTruthy();
   });
 
+  it("says which connected app started it, on its bar, its start and its drawer", async () => {
+    answers.set(RUN_PATH, json({ ...RUN, started_by: "ada@example.com", started_with: "Claude Code", trigger: { source: "manual", schedule: null, endpoint: null, rerun_of: null } }));
+    show();
+    const node = await vi.waitFor(() => within(canvas()).getByRole("button", { name: "Start: by hand, ada@example.com, with \u2068Claude Code\u2069. Open the run's start" }));
+    expect(bar().textContent).toContain("by hand, ada@example.com, with \u2068Claude Code\u2069 · started");
+    expect(node.textContent).toContain("ada@example.com, with \u2068Claude Code\u2069");
+    await userEvent.click(node);
+    const side = screen.getByRole("complementary", { name: "Start" });
+    expect(within(side).getByText(/^By hand/).textContent).toBe("By hand · ada@example.com, with Claude Code · today 09:41:12");
+    expect(within(side).getByText("Claude Code").tagName).toBe("BDI");
+  });
+
+  it("keeps a direction override in an app's name from reordering the bar or the start node", async () => {
+    answers.set(RUN_PATH, json({ ...RUN, started_by: null, started_with: "Claude\u202E Code", trigger: { source: "manual", schedule: null, endpoint: null, rerun_of: null } }));
+    show();
+    const node = await vi.waitFor(() => within(canvas()).getByRole("button", { name: "Start: by hand, with \u2068Claude Code\u2069. Open the run's start" }));
+    for (const shown of [bar().textContent, node.textContent]) {
+      expect(shown).toContain("with \u2068Claude Code\u2069");
+      expect(shown).not.toContain("\u202E");
+    }
+  });
+
   describe("its start (the Start drawer)", () => {
     const byHand: Run = { ...RUN, started_by: "nadia@example.com", trigger: { source: "manual", schedule: null, endpoint: null, rerun_of: null } };
     const start = () => within(canvas()).getByRole("button", { name: "Start: by hand, nadia@example.com. Open the run's start" });

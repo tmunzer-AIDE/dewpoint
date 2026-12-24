@@ -83,9 +83,19 @@ async def load_session(
         return None
     if now - sess.last_seen_at > timedelta(minutes=settings.session_idle_minutes):
         return None
-    if now - sess.last_seen_at > TOUCH_EVERY:
-        sess.last_seen_at = now
     return sess
+
+
+def touch_due(sess: AuthSession) -> bool:
+    return datetime.now(UTC) - sess.last_seen_at > TOUCH_EVERY
+
+
+async def touch_session(s: AsyncSession, session_id: uuid.UUID) -> None:
+    """Records that the session was seen now. In a transaction of its own: one that waited for something else while it
+    held the session's row could be waited on by whoever ends the person's sessions."""
+    now = datetime.now(UTC)
+    seen = update(AuthSession).where(AuthSession.id == session_id, AuthSession.last_seen_at < now)
+    await s.execute(seen.values(last_seen_at=now))
 
 
 async def rotate(s: AsyncSession, sess: AuthSession) -> str:

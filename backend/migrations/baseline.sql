@@ -50,9 +50,15 @@ DECLARE
   v_tt text := COALESCE(p_target_type, '');
   v_tid text := COALESCE(p_target_id, '');
   v_details jsonb := COALESCE(p_details, '{}'::jsonb);
+  -- the OAuth grant the transaction acts through: never set reads null, set by an earlier transaction reads ''
+  v_grant text := NULLIF(current_setting('app.oauth_grant_id', true), '');
 BEGIN
   IF p_tenant IS NOT NULL AND p_tenant IS DISTINCT FROM app_tenant_id() THEN
     RAISE EXCEPTION 'audit tenant mismatch';
+  END IF;
+  IF v_grant IS NOT NULL THEN
+    v_details := v_details || jsonb_build_object('via', jsonb_build_object(
+      'kind', 'oauth', 'grant_id', v_grant, 'client', COALESCE(current_setting('app.oauth_client', true), '')));
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('audit:' || v_scope, 0));
   SELECT hash INTO v_prev FROM audit_log WHERE scope = v_scope ORDER BY seq DESC LIMIT 1;
@@ -1130,6 +1136,65 @@ CREATE TABLE public.node_type_versions (
 );
 
 --
+-- Name: oauth_codes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.oauth_codes (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    digest bytea NOT NULL,
+    grant_id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    client_id text NOT NULL,
+    redirect_uri text NOT NULL,
+    challenge text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    CONSTRAINT oauth_codes_digest CHECK ((octet_length(digest) = 32))
+);
+
+--
+-- Name: oauth_grants; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.oauth_grants (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    client_id text NOT NULL,
+    client_name text NOT NULL,
+    client_host text NOT NULL,
+    redirect_host text NOT NULL,
+    scopes text[] NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_used_at timestamp with time zone,
+    expires_at timestamp with time zone NOT NULL,
+    ended_at timestamp with time zone,
+    ended_by uuid,
+    end_reason text,
+    CONSTRAINT oauth_grants_ended CHECK ((((ended_at IS NULL) = (end_reason IS NULL)) AND ((ended_by IS NULL) OR (ended_at IS NOT NULL))))
+);
+
+ALTER TABLE ONLY public.oauth_grants FORCE ROW LEVEL SECURITY;
+
+--
+-- Name: oauth_tokens; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.oauth_tokens (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    kind text NOT NULL,
+    digest bytea NOT NULL,
+    grant_id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    CONSTRAINT oauth_tokens_digest CHECK ((octet_length(digest) = 32)),
+    CONSTRAINT oauth_tokens_kind CHECK ((kind = ANY (ARRAY['access'::text, 'refresh'::text])))
+);
+
+--
 -- Name: platform_keys; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1258,7 +1323,8 @@ CREATE TABLE public.retention_sweep_tenants (
     schedules bigint DEFAULT '0'::bigint NOT NULL,
     lag_s double precision,
     failed boolean DEFAULT false NOT NULL,
-    audited_at timestamp with time zone
+    audited_at timestamp with time zone,
+    oauth_grants bigint DEFAULT '0'::bigint NOT NULL
 );
 
 ALTER TABLE ONLY public.retention_sweep_tenants FORCE ROW LEVEL SECURITY;
@@ -1373,6 +1439,8 @@ CREATE TABLE public.run_requests (
     rerun_of uuid,
     trigger_id uuid,
     write_confirmed boolean DEFAULT false NOT NULL,
+    oauth_grant_id uuid,
+    oauth_client text,
     CONSTRAINT run_requests_draft_shape CHECK (((((draft_snapshot_id IS NULL) AND (target_step_id IS NULL) AND (draft_revision IS NULL) AND (admission_checks IS NULL)) OR ((draft_snapshot_id IS NOT NULL) AND (draft_revision IS NOT NULL) AND (((mode)::text = 'simulate'::text) OR (((mode)::text = 'live'::text) AND (target_step_id IS NOT NULL))))) AND ((NOT write_confirmed) OR ((draft_snapshot_id IS NOT NULL) AND ((mode)::text = 'live'::text) AND (target_step_id IS NOT NULL))))),
     CONSTRAINT run_requests_ended CHECK ((((status)::text = ANY (ARRAY[('cancelled'::character varying)::text, ('refused'::character varying)::text, ('dead'::character varying)::text])) = (ended_at IS NOT NULL))),
     CONSTRAINT run_requests_envelope_iff_admitted CHECK ((((status)::text = 'refused'::text) = (envelope_id IS NULL))),
@@ -2166,6 +2234,48 @@ ALTER TABLE ONLY public.node_type_versions
     ADD CONSTRAINT node_type_versions_pkey PRIMARY KEY (type, version);
 
 --
+-- Name: oauth_codes oauth_codes_digest_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_codes
+    ADD CONSTRAINT oauth_codes_digest_key UNIQUE (digest);
+
+--
+-- Name: oauth_codes oauth_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_codes
+    ADD CONSTRAINT oauth_codes_pkey PRIMARY KEY (id);
+
+--
+-- Name: oauth_grants oauth_grants_id_tenant; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_grants
+    ADD CONSTRAINT oauth_grants_id_tenant UNIQUE (id, tenant_id);
+
+--
+-- Name: oauth_grants oauth_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_grants
+    ADD CONSTRAINT oauth_grants_pkey PRIMARY KEY (id);
+
+--
+-- Name: oauth_tokens oauth_tokens_digest_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_tokens
+    ADD CONSTRAINT oauth_tokens_digest_key UNIQUE (digest);
+
+--
+-- Name: oauth_tokens oauth_tokens_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_tokens
+    ADD CONSTRAINT oauth_tokens_pkey PRIMARY KEY (id);
+
+--
 -- Name: platform_keys platform_keys_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2587,6 +2697,36 @@ CREATE INDEX ix_claim_grants_tree ON public.claim_grants USING btree (tenant_id,
 CREATE INDEX ix_memberships_user ON public.memberships USING btree (user_id);
 
 --
+-- Name: ix_oauth_codes_expires; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_oauth_codes_expires ON public.oauth_codes USING btree (expires_at);
+
+--
+-- Name: ix_oauth_codes_grant; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_oauth_codes_grant ON public.oauth_codes USING btree (grant_id);
+
+--
+-- Name: ix_oauth_grants_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_oauth_grants_owner ON public.oauth_grants USING btree (tenant_id, user_id);
+
+--
+-- Name: ix_oauth_tokens_expires; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_oauth_tokens_expires ON public.oauth_tokens USING btree (expires_at);
+
+--
+-- Name: ix_oauth_tokens_grant; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_oauth_tokens_grant ON public.oauth_tokens USING btree (grant_id);
+
+--
 -- Name: ix_run_inputs_tree; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2969,6 +3109,34 @@ ALTER TABLE ONLY public.memberships
 
 ALTER TABLE ONLY public.node_type_versions
     ADD CONSTRAINT node_type_versions_plugin_fkey FOREIGN KEY (plugin) REFERENCES public.plugin_manifests(name);
+
+--
+-- Name: oauth_codes oauth_codes_grant; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_codes
+    ADD CONSTRAINT oauth_codes_grant FOREIGN KEY (grant_id, tenant_id) REFERENCES public.oauth_grants(id, tenant_id) ON DELETE CASCADE;
+
+--
+-- Name: oauth_grants oauth_grants_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_grants
+    ADD CONSTRAINT oauth_grants_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+--
+-- Name: oauth_grants oauth_grants_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_grants
+    ADD CONSTRAINT oauth_grants_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: oauth_tokens oauth_tokens_grant; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_tokens
+    ADD CONSTRAINT oauth_tokens_grant FOREIGN KEY (grant_id, tenant_id) REFERENCES public.oauth_grants(id, tenant_id) ON DELETE CASCADE;
 
 --
 -- Name: plugin_calls plugin_calls_tenant_id_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -3487,6 +3655,18 @@ ALTER TABLE public.memberships ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY memberships_scope ON public.memberships USING (((tenant_id = public.app_tenant_id()) OR (user_id = public.app_user_id()))) WITH CHECK ((tenant_id = public.app_tenant_id()));
+
+--
+-- Name: oauth_grants; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.oauth_grants ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: oauth_grants oauth_grants_scope; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY oauth_grants_scope ON public.oauth_grants TO dewpoint_api, dewpoint_engine USING ((tenant_id = public.app_tenant_id())) WITH CHECK ((tenant_id = public.app_tenant_id()));
 
 --
 -- Name: plugin_calls; Type: ROW SECURITY; Schema: public; Owner: -
@@ -4586,6 +4766,25 @@ GRANT SELECT ON TABLE public.memberships TO dewpoint_engine;
 GRANT SELECT ON TABLE public.node_type_versions TO dewpoint_api;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.node_type_versions TO dewpoint_admin;
 GRANT SELECT ON TABLE public.node_type_versions TO dewpoint_engine;
+
+--
+-- Name: TABLE oauth_codes; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.oauth_codes TO dewpoint_api;
+
+--
+-- Name: TABLE oauth_grants; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.oauth_grants TO dewpoint_api;
+GRANT SELECT,DELETE ON TABLE public.oauth_grants TO dewpoint_engine;
+
+--
+-- Name: TABLE oauth_tokens; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.oauth_tokens TO dewpoint_api;
 
 --
 -- Name: TABLE platform_keys; Type: ACL; Schema: public; Owner: -

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+from collections.abc import Iterable
 from enum import StrEnum
 
 
@@ -40,3 +41,21 @@ ROLE_PERMISSIONS: dict[str, frozenset[P]] = {
     "admin": _ADMIN,
     "owner": _ADMIN,
 }
+
+# What a person may let an agent do, by OAuth scope, in the order they are shown. No scope carries any other permission:
+# an agent never publishes, nor manages connections, triggers, members or the tenant, whatever the person's role.
+SCOPES: dict[str, frozenset[P]] = {
+    "read": frozenset({P.TENANT_VIEW, P.WORKFLOW_VIEW, P.RUN_VIEW, P.CONNECTION_VIEW, P.MEMBER_VIEW}),
+    "draft": frozenset({P.WORKFLOW_EDIT, P.CONNECTION_USE}),
+    "run": frozenset({P.RUN_START, P.RUN_CANCEL}),
+}
+
+
+def scope_permissions(scopes: Iterable[str]) -> frozenset[P]:
+    """What `scopes` carry together; one that isn't in SCOPES carries nothing."""
+    return frozenset(p for scope in scopes for p in SCOPES.get(scope, ()))
+
+
+def scopes_for(permission: P) -> list[str]:
+    """The scopes that carry `permission`: none for what no agent may do."""
+    return [scope for scope, carried in SCOPES.items() if permission in carried]

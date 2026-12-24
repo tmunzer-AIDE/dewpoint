@@ -13,7 +13,7 @@ from sqlalchemy import text
 from dewpoint.core.retention import sweep
 from tests.core.retention.support import OLD, TREE_ROWS, count, request, sql, tenant, tree
 
-ZERO = {"runs": 0, "requests": 0, "events": 0, "csv_uploads": 0, "schedules": 0}
+ZERO = {"runs": 0, "requests": 0, "events": 0, "csv_uploads": 0, "schedules": 0, "oauth_grants": 0}
 
 
 async def _entries(owner: Any, tenant_id: uuid.UUID) -> list[tuple[str, dict[str, int]]]:

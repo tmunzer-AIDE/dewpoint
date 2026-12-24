@@ -25,6 +25,7 @@ dependencies = [
   "temporalio==1.33.0",
   "ahocorasick-rs>=0.22",
   "websockets>=17.1,<18",
+  "mcp>=2.4,<3",
 ]
 
 [project.scripts]

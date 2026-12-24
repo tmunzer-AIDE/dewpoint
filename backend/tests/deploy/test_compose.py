@@ -221,6 +221,26 @@ def test_web_reaches_ingress_on_a_network_of_their_own_whose_addresses_ingress_t
     assert "proxy_request_buffering off;" in hooks and "proxy_http_version 1.1;" in hooks
 
 
+def test_web_sends_what_agents_call_to_the_api_and_the_consent_page_to_the_app() -> None:
+    """The MCP endpoint, the token endpoint and the discovery documents reach the API as `/api/` does, with the client's
+    address and scheme nginx recovered. `/oauth/authorize` is a page of the web app: no location takes it from `/`."""
+    conf = NGINX.read_text()
+    locations = {
+        found[1]: [line.split("#")[0].strip() for line in found[2].strip().splitlines()]
+        for found in re.finditer(r"^  location ([^{]+) \{\n(.*?)^  \}", conf, re.MULTILINE | re.DOTALL)
+    }
+    to_api = [
+        "proxy_pass $api;",
+        "proxy_set_header Host $host;",
+        "proxy_set_header X-Forwarded-For $remote_addr;",
+        "proxy_set_header X-Forwarded-Proto $scheme;",
+    ]
+    for location in ("/api/", "= /mcp", "/mcp/", "= /oauth/token", "/.well-known/oauth-"):
+        assert locations.get(location) == to_api, location
+    assert [name for name in locations if "oauth" in name] == ["= /oauth/token", "/.well-known/oauth-"]
+    assert "try_files $uri /index.html;" in locations["/"]
+
+
 def test_the_api_and_ingress_hold_the_same_required_ingress_key() -> None:
     """The API seals endpoints' secrets under the ingress key and ingress opens them: Compose refuses to start
     without one."""

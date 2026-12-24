@@ -485,11 +485,10 @@ held then. One pull request for the phase.
 - **Left:** sweep status, a tenant-wide event list, replay, a link from an event to its runs, audit filters other
   than the action.
 
-### 4.4 The AI sub-project: not started
+### 4.4 The AI sub-project
 
-Nothing of it exists in the code, and the architecture document's section predates the single-organisation ruling.
-It needs its own design first; the owner's later direction (API tokens, then an MCP server) has a spec and a plan
-of its own, outside this plan.
+An MCP server with OAuth sign-in is being built from `docs/superpowers/specs/2026-12-23-mcp-oauth-design.md` (part 1:
+sign-in and `whoami`). The in-app assistant and an agent step remain not started.
 
 ## What to watch in review
 

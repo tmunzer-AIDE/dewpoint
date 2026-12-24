@@ -8,6 +8,8 @@ from typer.testing import CliRunner
 from dewpoint.apps.cli.main import app
 from dewpoint.core.config import get_settings
 from dewpoint.core.models.identity import User
+from tests.conftest import _url_for
+from tests.core.auth.test_oauth import connected, new_person, rows
 
 
 def _env(pg_url: str) -> dict[str, str]:
@@ -81,3 +83,25 @@ async def test_a_user_is_created_and_given_a_new_password_from_the_cli(owner_ses
         assert (await s.execute(text("select count(*) from sessions where revoked_at is null"))).scalar_one() == 0
         actions = (await s.execute(text("select action from audit_log order by seq"))).scalars().all()
     assert actions == ["user.create", "user.password_set"]
+
+
+async def test_a_password_set_from_the_cli_ends_the_persons_grants(
+    owner_sessionmaker, api_sessionmaker, api_settings, pg_url, monkeypatch
+) -> None:
+    """As the API's login, which Compose's `exec api` runs it with."""
+    import asyncio
+
+    for k, v in _env(_url_for(pg_url, "dewpoint_api")).items():
+        monkeypatch.setenv(k, v)
+    get_settings.cache_clear()
+    person = await new_person(owner_sessionmaker, api_settings)
+    await connected(api_sessionmaker, person, api_settings)
+    reset = ["admin", "reset-password", "--email", person.user.email]
+    done = await asyncio.to_thread(CliRunner().invoke, app, reset)
+    assert done.exit_code == 0, done.output
+    (grant,) = await rows(owner_sessionmaker, "select end_reason, ended_by from oauth_grants")
+    assert tuple(grant) == ("password_set", None)
+    entries = await rows(owner_sessionmaker, "select scope, action from audit_log order by seq")
+    assert [tuple(e) for e in entries[-2:]] == [
+        (str(person.tenant), "oauth.grant.revoke"), ("platform", "user.password_set")
+    ]  # fmt: skip

@@ -44,7 +44,7 @@ docker compose --project-directory deploy/compose exec api dewpoint admin create
 docker compose --project-directory deploy/compose exec api dewpoint admin reset-password --email you@example.com
 ```
 
-A new password ends that user's sessions and leaves their second factor as it is.
+A new password ends that user's sessions, disconnects their AI agents and leaves their second factor as it is.
 
 **Keep `deploy/compose/.env`.** It holds `DEWPOINT_KEK_B64`, the key that encrypts stored secrets such as API
 tokens: without it they can't be read. Rotation: [`docs/operations/key-rotation.md`](docs/operations/key-rotation.md).
@@ -63,6 +63,9 @@ Browsers require HTTPS for the session cookies and for passkeys. Put a TLS proxy
 
 Webhooks arrive on the same host, at `/hooks/<endpoint id>`
 ([`docs/operations/ingress.md`](docs/operations/ingress.md)).
+
+An AI agent that speaks MCP, such as Claude Code, connects at `/mcp` and acts as the person who approved it:
+[`docs/operations/agents.md`](docs/operations/agents.md).
 
 ## What runs
 

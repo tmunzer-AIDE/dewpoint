@@ -369,6 +369,7 @@ class Listed:
     # name) it came from, null when it was deleted or the request predates migration 0073.
     workflow_name: str | None = None
     started_by: str | None = None
+    started_with: str | None = None  # the agent's name, when one asked for the person
     cancel_requested_at: datetime | None = None
     rerun_of: uuid.UUID | None = None
     schedule_cron: str | None = None
@@ -418,7 +419,7 @@ async def list_items(
             Run.started_at, Run.ended_at, Run.error_code, Run.error_message, Run.iterations, Run.kind,
             RunRequest.status.label("request_status"), RunRequest.source, RunRequest.reason,
             func.coalesce(RunRequest.actor_id, Run.started_by).label("actor_id"), RunRequest.cancel_requested_at,
-            RunRequest.rerun_of, RunRequest.trigger_id,
+            RunRequest.rerun_of, RunRequest.trigger_id, RunRequest.oauth_client.label("started_with"),
         )
         .outerjoin(RunRequest, RunRequest.id == Run.id)
         .where(Run.parent_run_id.is_(None), or_(RunRequest.id.is_(None), RunRequest.status == "started"),
@@ -431,6 +432,7 @@ async def list_items(
         null().label("error_code"), null().label("error_message"), literal(0).label("iterations"),
         literal("run").label("kind"), RunRequest.status.label("request_status"), RunRequest.source, RunRequest.reason,
         RunRequest.actor_id, RunRequest.cancel_requested_at, RunRequest.rerun_of, RunRequest.trigger_id,
+        RunRequest.oauth_client.label("started_with"),
     ).where(RunRequest.status != "started", kept(RunRequest.ended_at, kept_after))  # fmt: skip
     if workflow_id is not None:
         runs, requests = (

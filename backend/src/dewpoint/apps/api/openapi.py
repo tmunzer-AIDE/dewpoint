@@ -16,6 +16,7 @@ from dewpoint.apps.api.routes import (
     members,
     mfa,
     node_types,
+    oauth,
     passkeys,
     retention,
     run_requests,
@@ -50,6 +51,7 @@ ROUTERS: tuple[APIRouter, ...] = (
     schedules.router,
     webhooks.router,
     simulations.router,
+    oauth.router,
 )
 
 

@@ -18,5 +18,11 @@ export default defineConfig({
       dependencies: ["workflows"],
       use: { ...devices["Desktop Chrome"], storageState: "test-results/admin-state.json" },
     },
+    {
+      name: "agents",
+      testMatch: /agents\.spec\.ts/,
+      dependencies: ["foundations"],
+      use: { ...devices["Desktop Chrome"], storageState: "test-results/admin-state.json" },
+    },
   ],
 });

@@ -1,8 +1,9 @@
 # Outbound network access
 
-Workflow steps reach the network only from the `worker` service, and only through Dewpoint's egress guard. This
-page says what the guard allows, which hosts a firewall must let the worker reach, how to open a private network,
-and the rate limits applied per connection.
+Workflow steps reach the network only from the `worker` service, and only through Dewpoint's egress guard. The `api`
+service uses the guard too, for [agents' descriptions](#agents-descriptions) only. This page says what the guard
+allows, which hosts a firewall must let the services reach, how to open a private network, and the rate limits applied
+per connection.
 
 ## What the guard does
 
@@ -37,6 +38,22 @@ private ranges included.
 | PagerDuty | `events.pagerduty.com` (US) or `events.eu.pagerduty.com` (EU) | 443 |
 | ServiceNow | the instance's host | 443 |
 | HTTP API | the base URL's host | the base URL's port (443, or 80 for `http://`, when none is written) |
+
+## Agents' descriptions
+
+The `api` service makes one kind of outbound request of its own. When a person [connects an AI agent](agents.md), it
+fetches the agent's description (its Client ID Metadata Document) from the HTTPS address the agent gives as its
+`client_id`. The request goes through the same guard, with stricter rules:
+
+- public addresses only: no allowlist entry applies, not even one for every tenant;
+- no redirect is followed;
+- 5 seconds in all, and 64 KiB at most.
+
+A description is kept in memory for as long as its cache headers say: 5 minutes when they say nothing, a day at most.
+
+In a restricted network, let the `api` service resolve and reach the host of each agent's `client_id`, on the port of
+the `client_id`: 443 unless written. The consent page shows that host as "Published by". When it can't be reached,
+nobody can connect that agent; agents already connected keep working.
 
 ## Notes per connection type
 

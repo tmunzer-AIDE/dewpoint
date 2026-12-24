@@ -804,6 +804,7 @@ class RunItemOut(_Answer):
     parent_run_id: str | None
     request: RunRequestStateOut | None  # null for a run from before 2b-2, which had no request
     started_by: str | None  # the email of the person who asked: by hand, or a re-run
+    started_with: str | None  # the name of the agent that asked for them, through the MCP server
     cancel_requested_at: str | None
     trigger: RunTriggerOut | None
 
@@ -1017,6 +1018,52 @@ class AuditEntryOut(_Answer):
     target_type: str
     target_id: str
     details: dict[str, Any]
+
+
+Scope = Literal["read", "draft", "run"]
+
+
+class AuthorizeRedirectOut(_Answer):
+    """The client's redirect URI, carrying the answer: a code, or an OAuth error."""
+
+    redirect: str
+
+
+class OAuthClientOut(_Answer):
+    name: str
+    host: str  # which published the client's metadata document
+
+
+class OAuthTenantOut(_Answer):
+    id: str
+    name: str
+    role: Role
+    scopes: list[Scope]  # what the person's role can let an agent use
+
+
+class AuthorizeCheckOut(_Answer):
+    """What the consent screen shows."""
+
+    client: OAuthClientOut
+    redirect_host: str
+    loopback: bool  # the answer goes to the person's own computer
+    scopes: list[Scope]
+    tenants: list[OAuthTenantOut]
+    second_factor: bool  # whether the person has one: without it they can't allow
+
+
+class OAuthGrantOut(_Answer):
+    """An agent a person connected to the tenant."""
+
+    id: str
+    client: str
+    client_host: str
+    scopes: list[Scope]
+    created_at: str
+    last_used_at: str | None
+    expires_at: str
+    mine: bool
+    user_email: str | None = None  # absent from a list of the caller's own
 
 
 class RetentionOut(_Answer):

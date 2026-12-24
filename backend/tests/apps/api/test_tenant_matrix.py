@@ -2,11 +2,13 @@
 import uuid
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from dewpoint.core.auth.passwords import verify_password
-from dewpoint.core.models.identity import User
+from dewpoint.core.models.identity import AuthSession, User
+from tests.apps.api.helpers import admin_of, audited
 from tests.apps.api.helpers import session_client as _as
+from tests.core.auth.test_oauth import Person, connected, new_person, resolve, rows, run
 
 PW = "violet-otter-canyon-42"
 
@@ -70,7 +72,6 @@ async def test_platform_admin_creates_tenant_and_last_owner_protected(app, owner
 
 async def test_unfiltered_query_after_require_sees_only_current_tenant(app, owner_sessionmaker, api_settings) -> None:
     from fastapi import APIRouter, Depends
-    from sqlalchemy import select
 
     from dewpoint.core.authz.permissions import P
     from dewpoint.core.http import get_db, require
@@ -173,3 +174,85 @@ async def test_platform_admin_lists_users_and_sets_a_password_which_ends_that_us
         query = text("select details::text from audit_log where action='user.password_set' and target_id=:u")
         audited = (await s.execute(query, {"u": target["id"]})).scalars().all()
     assert len(audited) == 1 and new not in audited[0]
+
+
+async def _live(owner_sessionmaker) -> set[tuple[uuid.UUID, uuid.UUID]]:
+    found = await rows(owner_sessionmaker, "select tenant_id, user_id from oauth_grants where ended_at is null")
+    return {(g.tenant_id, g.user_id) for g in found}
+
+
+async def test_removing_a_member_ends_their_grants_in_that_tenant_for_good(
+    app, owner_sessionmaker, api_sessionmaker, api_settings
+) -> None:
+    c, tid = await _as(app, owner_sessionmaker, api_settings, "owner")
+    member = await new_person(owner_sessionmaker, api_settings, tenant=tid)
+    colleague = await new_person(owner_sessionmaker, api_settings, tenant=tid)
+    host = await new_person(owner_sessionmaker, api_settings)
+    await run(owner_sessionmaker, "insert into memberships (tenant_id, user_id, role) values (:t, :u, 'viewer')",
+              t=host.tenant, u=member.user.id)  # fmt: skip
+    tokens = await connected(api_sessionmaker, member, api_settings)
+    for who in (colleague, Person(host.tenant, member.user, member.session)):
+        await connected(api_sessionmaker, who, api_settings)
+    async with c:
+        assert (await c.delete(f"/api/v1/t/{tid}/members/{member.user.id}")).status_code == 204
+        kept = {(tid, colleague.user.id), (host.tenant, member.user.id)}
+        assert await _live(owner_sessionmaker) == kept
+        again = {"email": member.user.email, "role": "viewer"}
+        assert (await c.post(f"/api/v1/t/{tid}/members", json=again)).status_code == 201
+        me = uuid.UUID((await c.get("/api/v1/auth/session")).json()["user"]["id"])
+    assert await _live(owner_sessionmaker) == kept
+    assert await resolve(api_sessionmaker, tokens.access) is None
+    ((actor, _, details),) = await audited(owner_sessionmaker, "oauth.grant.revoke")
+    assert (actor, details["reason"]) == (me, "member_removed")
+
+
+async def test_requiring_a_passkey_ends_every_grant_of_the_tenant_and_only_when_turned_on(
+    app, owner_sessionmaker, api_sessionmaker, api_settings
+) -> None:
+    c, tid = await _as(app, owner_sessionmaker, api_settings, "owner", methods=("password", "passkey"))
+    keyed = await new_person(owner_sessionmaker, api_settings, tenant=tid, methods=("password", "passkey"))
+    other = await new_person(owner_sessionmaker, api_settings, tenant=tid)
+    stranger = await new_person(owner_sessionmaker, api_settings)
+    for who in (keyed, other, stranger):
+        await connected(api_sessionmaker, who, api_settings)
+    everyone = {(who.tenant, who.user.id) for who in (keyed, other, stranger)}
+    bodies: list[dict[str, object]] = []
+
+    async def patched(**body: object) -> set[tuple[uuid.UUID, uuid.UUID]]:
+        r = await c.patch(f"/api/v1/t/{tid}", json=body)
+        assert r.status_code == 200 and body.items() <= r.json().items()
+        bodies.append(body)
+        return await _live(owner_sessionmaker)
+
+    async with c:
+        assert await patched(require_passkey=False) == everyone  # as it was
+        assert await patched(name="New", require_passkey=True) == {(stranger.tenant, stranger.user.id)}
+        await connected(api_sessionmaker, keyed, api_settings)  # connected again, from a passkey session
+        again = {(stranger.tenant, stranger.user.id), (tid, keyed.user.id)}
+        assert await patched(require_passkey=True) == again
+        assert await patched(name="Newer") == again
+        assert await patched(require_passkey=False) == again
+    ended = [details["reason"] for _, _, details in await audited(owner_sessionmaker, "oauth.grant.revoke")]
+    assert ended == ["passkey_required"] * 2
+    assert [details for _, _, details in await audited(owner_sessionmaker, "tenant.update")] == bodies
+
+
+async def test_a_password_set_by_an_admin_ends_the_persons_grants_and_their_own_change_ends_none(
+    app, owner_sessionmaker, api_sessionmaker, api_settings
+) -> None:
+    c, tid = await _as(app, owner_sessionmaker, api_settings, "editor")
+    async with owner_sessionmaker() as s:
+        user = (await s.execute(select(User))).scalar_one()
+        session = (await s.execute(select(AuthSession))).scalar_one()
+    await connected(api_sessionmaker, Person(tid, user, session), api_settings)
+    new = {"current_password": PW, "new_password": "amber-heron-valley-77"}
+    async with c:
+        assert (await c.post("/api/v1/auth/password", json=new)).status_code == 200
+    assert await _live(owner_sessionmaker) == {(tid, user.id)}
+    admin, admin_id = await admin_of(app, owner_sessionmaker, api_settings)
+    async with admin:
+        r = await admin.post(f"/api/v1/admin/users/{user.id}/password", json={"password": "copper-lantern-meadow-77"})
+    assert r.status_code == 204
+    assert await _live(owner_sessionmaker) == set()
+    ((actor, _, details),) = await audited(owner_sessionmaker, "oauth.grant.revoke")
+    assert (actor, details["reason"]) == (admin_id, "password_set")

@@ -69,6 +69,7 @@ def _item(i: service.Listed) -> dict[str, object]:
         "request": {"status": i.request_status, "source": i.source, "reason": i.reason} if i.request_status else None,
         "workflow_name": i.workflow_name,
         "started_by": i.started_by,
+        "started_with": i.started_with,
         "cancel_requested_at": _when(i.cancel_requested_at),
         "trigger": _trigger(i.source, i.rerun_of, i),
     }
@@ -216,6 +217,7 @@ async def get_run(
         **base,
         "workflow_name": named.workflow_name,
         "started_by": named.started_by,
+        "started_with": request.oauth_client if request is not None else None,
         "cancel_requested_at": _when(request.cancel_requested_at) if request is not None else None,
         "trigger": _trigger(source, request.rerun_of if request is not None else None, named),
         "draft_revision": request.draft_revision if request is not None else None,

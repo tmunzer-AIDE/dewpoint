@@ -37,9 +37,10 @@ export interface paths {
         /**
          * Set User Password
          * @description A new password for a user who lost theirs, by an admin who proved a second factor just now. Every session of
-         *     that user ends. Their second factor is untouched, so the new password alone signs in no one who has enrolled
-         *     one; a user who never enrolled is asked to at their next sign-in, as after their account was created. An admin's
-         *     own password changes only where the current one is asked for (`POST /auth/password`).
+         *     that user ends, and every agent they connected is disconnected. Their second factor is untouched, so the new
+         *     password alone signs in no one who has enrolled one; a user who never enrolled is asked to at their next sign-in,
+         *     as after their account was created. An admin's own password changes only where the current one is asked for
+         *     (`POST /auth/password`).
          */
         post: operations["set_user_password_api_v1_admin_users__user_id__password_post"];
         delete?: never;
@@ -411,6 +412,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/oauth/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Authorize
+         * @description Records the person's decision and returns the address that takes it to the client. Nothing the page was told by
+         *     `check` is trusted: every check runs again.
+         */
+        post: operations["authorize_api_v1_oauth_authorize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oauth/authorize/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check
+         * @description What the consent screen shows, or the address that takes the request's error back to the client.
+         */
+        post: operations["check_api_v1_oauth_authorize_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/t/{tenant_id}": {
         parameters: {
             query?: never;
@@ -610,6 +652,46 @@ export interface paths {
          */
         post: operations["node_options_api_v1_t__tenant_id__node_types__ref__options_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/t/{tenant_id}/oauth-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Grants
+         * @description The caller's connected apps in the tenant; with `all`, everyone's, each with its person.
+         */
+        get: operations["list_grants_api_v1_t__tenant_id__oauth_grants_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/t/{tenant_id}/oauth-grants/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Disconnect
+         * @description Ends one of the caller's grants, or anyone's with `member.manage`.
+         */
+        delete: operations["disconnect_api_v1_t__tenant_id__oauth_grants__grant_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1667,6 +1749,54 @@ export interface components {
             target_type: string;
         };
         /**
+         * AuthorizeCheckOut
+         * @description What the consent screen shows.
+         */
+        AuthorizeCheckOut: {
+            client: components["schemas"]["OAuthClientOut"];
+            /** Loopback */
+            loopback: boolean;
+            /** Redirect Host */
+            redirect_host: string;
+            /** Scopes */
+            scopes: ("read" | "draft" | "run")[];
+            /** Second Factor */
+            second_factor: boolean;
+            /** Tenants */
+            tenants: components["schemas"]["OAuthTenantOut"][];
+        };
+        /**
+         * AuthorizeIn
+         * @description An authorization request, as the agent put it in the page's address. Only what an answer can't be sent without
+         *     is required here: anything else missing is answered to the client.
+         */
+        AuthorizeIn: {
+            /** Client Id */
+            client_id: string;
+            /** Code Challenge */
+            code_challenge?: string | null;
+            /** Code Challenge Method */
+            code_challenge_method?: string | null;
+            /** Redirect Uri */
+            redirect_uri: string;
+            /** Resource */
+            resource?: string | null;
+            /** Response Type */
+            response_type?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /** State */
+            state?: string | null;
+        };
+        /**
+         * AuthorizeRedirectOut
+         * @description The client's redirect URI, carrying the answer: a code, or an OAuth error.
+         */
+        AuthorizeRedirectOut: {
+            /** Redirect */
+            redirect: string;
+        };
+        /**
          * Binding
          * @description One id of the exporting tenant's (a connection, a workflow), as a placeholder an import binds or leaves.
          */
@@ -2128,6 +2258,37 @@ export interface components {
             upload_id: string;
             /** Version Id */
             version_id: string;
+        };
+        /** DecisionIn */
+        DecisionIn: {
+            /** Client Id */
+            client_id: string;
+            /** Code Challenge */
+            code_challenge?: string | null;
+            /** Code Challenge Method */
+            code_challenge_method?: string | null;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "allow" | "deny";
+            /** Redirect Uri */
+            redirect_uri: string;
+            /** Resource */
+            resource?: string | null;
+            /** Response Type */
+            response_type?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /**
+             * Scopes
+             * @default []
+             */
+            scopes?: string[];
+            /** State */
+            state?: string | null;
+            /** Tenant Id */
+            tenant_id?: string | null;
         };
         /**
          * DiagnosticOut
@@ -2703,6 +2864,51 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** OAuthClientOut */
+        OAuthClientOut: {
+            /** Host */
+            host: string;
+            /** Name */
+            name: string;
+        };
+        /**
+         * OAuthGrantOut
+         * @description An agent a person connected to the tenant.
+         */
+        OAuthGrantOut: {
+            /** Client */
+            client: string;
+            /** Client Host */
+            client_host: string;
+            /** Created At */
+            created_at: string;
+            /** Expires At */
+            expires_at: string;
+            /** Id */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Mine */
+            mine: boolean;
+            /** Scopes */
+            scopes: ("read" | "draft" | "run")[];
+            /** User Email */
+            user_email?: string | null;
+        };
+        /** OAuthTenantOut */
+        OAuthTenantOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "editor" | "operator" | "viewer";
+            /** Scopes */
+            scopes: ("read" | "draft" | "run")[];
+        };
         /** OptionOut */
         OptionOut: {
             /** Label */
@@ -3041,6 +3247,8 @@ export interface components {
             started_at: string | null;
             /** Started By */
             started_by: string | null;
+            /** Started With */
+            started_with: string | null;
             /**
              * Status
              * @enum {string}
@@ -3097,6 +3305,8 @@ export interface components {
             started_at: string | null;
             /** Started By */
             started_by: string | null;
+            /** Started With */
+            started_with: string | null;
             /**
              * Status
              * @enum {string}
@@ -4861,6 +5071,72 @@ export interface operations {
             };
         };
     };
+    authorize_api_v1_oauth_authorize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorizeRedirectOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_api_v1_oauth_authorize_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthorizeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorizeRedirectOut"] | components["schemas"]["AuthorizeCheckOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_tenant_api_v1_t__tenant_id__get: {
         parameters: {
             query?: never;
@@ -5408,6 +5684,69 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["OptionsOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_grants_api_v1_t__tenant_id__oauth_grants_get: {
+        parameters: {
+            query?: {
+                all?: boolean;
+            };
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthGrantOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disconnect_api_v1_t__tenant_id__oauth_grants__grant_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant_id: string;
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

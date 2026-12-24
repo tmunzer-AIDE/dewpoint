@@ -56,7 +56,7 @@ from dewpoint.core.claims.cipher import ClaimCipher, ClaimUnreadableError
 from dewpoint.core.config import Settings
 from dewpoint.core.crypto.keys import KeySource
 from dewpoint.core.db import assert_read_committed, tenant_scope
-from dewpoint.core.http import TenantContext
+from dewpoint.core.http import TenantContext, agent_principal
 from dewpoint.core.models.requests import CurrentBuild, RunRequest
 from dewpoint.core.models.tenancy import Tenant
 from dewpoint.core.models.uploads import CsvUpload
@@ -780,9 +780,11 @@ async def _insert(
 ) -> Admitted:
     """The request row, queued or refused, and its audit entry; `new` False when another transaction won the key. A
     draft simulation's (`draft`) is frozen on its snapshot. The row names where it came from (the runs design §4.3):
-    the run a re-run repeats, and the schedule or endpoint of a durable source's."""
+    the run a re-run repeats, the schedule or endpoint of a durable source's, and the OAuth grant an agent asked
+    through."""
     key_version, digest = await digests.digest(keys, str(tenant_id), **fields)  # the tenant's active key (§7.2)
     status = "refused" if refused else "queued"
+    agent = agent_principal.get()
     row = {
         "id": request_id,
         "tenant_id": tenant_id,
@@ -800,6 +802,8 @@ async def _insert(
         "envelope_id": envelope_id,
         "rerun_of": rerun.of if rerun is not None else None,
         "trigger_id": trigger_id,
+        "oauth_grant_id": agent.grant_id if agent is not None else None,
+        "oauth_client": agent.client if agent is not None else None,
     }
     if draft is not None:
         row |= {"draft_snapshot_id": draft.snapshot_id, "target_step_id": draft.target,

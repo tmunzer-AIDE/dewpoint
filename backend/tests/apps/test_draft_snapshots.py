@@ -4,12 +4,14 @@ identical drafts share one (described by its first freezing), another engine bui
 refuses what can't run and reports what publish would refuse but a simulation never meets."""
 
 import uuid
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy import text
 
 from dewpoint.apps import workflow_ops
 from dewpoint.apps.worker.store import DbRunStore
+from dewpoint.core.authz.permissions import ROLE_PERMISSIONS
 from dewpoint.core.db import tenant_scope
 from dewpoint.core.http import TenantContext
 from dewpoint.core.models.workflows import DraftSnapshot
@@ -68,7 +70,7 @@ async def test_identical_drafts_share_one_snapshot_described_by_its_first(
     wf_id = await create(api_sessionmaker, ctx, ECHO_GRAPH)
     first = await snapshot(api_sessionmaker, ctx, wf_id, api_settings)
     await save(api_sessionmaker, ctx, wf_id, ECHO_GRAPH)  # revision 2, the same graph
-    other = TenantContext(tenant_id=ctx.tenant_id, user=ctx.user, role="admin", session=None)  # type: ignore[arg-type]
+    other = replace(ctx, role="admin", permissions=ROLE_PERMISSIONS["admin"])
     again = await snapshot(api_sessionmaker, other, wf_id, api_settings)
     assert (again.id, again.draft_revision) == (first.id, 1)
     await save(api_sessionmaker, ctx, wf_id, G().node("a", "testkit.echo@1", {"value": 2}).data())

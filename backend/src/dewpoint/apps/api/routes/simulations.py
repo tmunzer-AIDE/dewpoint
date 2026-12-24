@@ -42,7 +42,7 @@ from dewpoint.apps.api.routes.run_requests import (
 from dewpoint.apps.api.routes.runs import _step, read_back
 from dewpoint.apps.api.routes.workflows import _get, _revision
 from dewpoint.apps.forms import csv_form, form_fields, held_manifests
-from dewpoint.core.authz.permissions import ROLE_PERMISSIONS, P
+from dewpoint.core.authz.permissions import P
 from dewpoint.core.config import Settings
 from dewpoint.core.crypto.keys import KeySource
 from dewpoint.core.http import TenantContext, get_db, get_settings_dep, require
@@ -109,8 +109,8 @@ async def simulate(
     revision = _revision(if_match)
     target = body.target
     live = body.mode == "live"
-    if live and P.CONNECTION_USE not in ROLE_PERMISSIONS[ctx.role]:  # a live step opens the connections it names
-        raise HTTPException(403, detail={"error": "forbidden"})
+    if live and P.CONNECTION_USE not in ctx.permissions:  # a live step opens the connections it names
+        raise ctx.refusal(P.CONNECTION_USE)
     simulation = admission.Simulation(
         revision,
         target.step_id if target else None,
@@ -119,13 +119,13 @@ async def simulate(
         live,
         body.confirm,
     )
-    may_publish = P.WORKFLOW_PUBLISH in ROLE_PERMISSIONS[ctx.role]  # needed once the step is known to write
+    may_publish = P.WORKFLOW_PUBLISH in ctx.permissions  # needed once the step is known to write
     try:
         admitted = await admission.admit_draft(db, keys, ctx, workflow_id=workflow_id, idempotency_key=key,
                                                input=body.input, simulation=simulation, settings=settings,
                                                may_publish=may_publish)  # fmt: skip
     except admission.PublishRequiredError:
-        raise HTTPException(403, detail={"error": "forbidden"}) from None
+        raise ctx.refusal(P.WORKFLOW_PUBLISH) from None
     except admission.WorkflowNotFoundError:
         raise HTTPException(404, detail={"error": "not_found"}) from None
     except admission.IdempotencyConflictError:

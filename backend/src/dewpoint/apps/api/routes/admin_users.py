@@ -15,7 +15,6 @@ from dewpoint.core.auth.users import (
     EmailTakenError,
     PasswordPolicyError,
     create_user,
-    locked_user,
     set_password,
 )
 from dewpoint.core.config import Settings
@@ -83,19 +82,19 @@ async def set_user_password(
     settings: Settings = Depends(get_settings_dep),
 ) -> Response:
     """A new password for a user who lost theirs, by an admin who proved a second factor just now. Every session of
-    that user ends. Their second factor is untouched, so the new password alone signs in no one who has enrolled
-    one; a user who never enrolled is asked to at their next sign-in, as after their account was created. An admin's
-    own password changes only where the current one is asked for (`POST /auth/password`)."""
+    that user ends, and every agent they connected is disconnected. Their second factor is untouched, so the new
+    password alone signs in no one who has enrolled one; a user who never enrolled is asked to at their next sign-in,
+    as after their account was created. An admin's own password changes only where the current one is asked for
+    (`POST /auth/password`)."""
     ensure_fresh_reauth(sess, settings)
     if user_id == admin.id:
         raise HTTPException(409, detail={"error": "own_password"})
-    user = await locked_user(db, user_id)
-    if user is None:
-        raise HTTPException(404, detail={"error": "not_found"})
     try:
-        await set_password(db, user, body.password)
+        user = await set_password(db, user_id, body.password, by=admin.id)
     except PasswordPolicyError as e:
         raise HTTPException(422, detail={"error": "password_policy", "violations": e.violations}) from None
+    if user is None:
+        raise HTTPException(404, detail={"error": "not_found"})
     await record(
         db, tenant_id=None, actor_id=admin.id, action="user.password_set", target_type="user", target_id=str(user.id)
     )

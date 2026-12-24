@@ -34,7 +34,6 @@ from dewpoint.core.auth.users import (
     PasswordPolicyError,
     create_user,
     get_user_by_email,
-    locked_user,
     set_password,
 )
 from dewpoint.core.config import Settings, get_settings
@@ -166,10 +165,9 @@ async def _reset_password(email: str, password: str) -> bool:
     try:
         async with make_sessionmaker(engine)() as s, s.begin():
             found = await get_user_by_email(s, email)
-            user = await locked_user(s, found.id) if found else None  # a sign-in or another change waits for this
+            user = await set_password(s, found.id, password, by=None) if found else None
             if user is None:
                 return False
-            await set_password(s, user, password)
             await audit_log.record(s, tenant_id=None, actor_id=None, action="user.password_set", target_type="user",
                                    target_id=str(user.id), details={"by": "cli"})  # fmt: skip
             return True
@@ -179,8 +177,9 @@ async def _reset_password(email: str, password: str) -> bool:
 
 @admin.command("reset-password")
 def admin_reset_password(email: str = typer.Option(...)) -> None:
-    """Set a new password for a user, when no platform admin can reach the web app. Their sessions end; their second
-    factor stays as it is. Exit 1 when no account has the email, 2 when the password is refused."""
+    """Set a new password for a user, when no platform admin can reach the web app. Their sessions end and the agents
+    they connected are disconnected; their second factor stays as it is. Exit 1 when no account has the email, 2 when
+    the password is refused."""
     password = os.environ.get("DEWPOINT_INIT_PASSWORD") or typer.prompt(
         "New password", hide_input=True, confirmation_prompt=True
     )
@@ -192,7 +191,7 @@ def admin_reset_password(email: str = typer.Option(...)) -> None:
     if not found:
         typer.echo(f"no account has the email {email}")
         raise typer.Exit(1)
-    typer.echo(f"password set for {email}. Their sessions were ended.")
+    typer.echo(f"password set for {email}. Their sessions were ended and their agents disconnected.")
 
 
 def _signing_key() -> Ed25519PrivateKey:
