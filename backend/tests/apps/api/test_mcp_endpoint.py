@@ -7,107 +7,32 @@ import asyncio
 import json
 import logging
 import secrets
-from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
 import pytest
 
 from dewpoint.apps.api.mcp.inprocess import Api
-from dewpoint.apps.api.mcp.tools import TOOLS, Tool, ToolError
+from dewpoint.apps.api.mcp.tools import ToolError
 from dewpoint.core import logs
 from dewpoint.core.auth import oauth
 from dewpoint.core.http import agent_principal
 from tests.apps.api.helpers import session_client
+from tests.apps.api.mcp.conftest import person, served, signed_in
+from tests.apps.api.mcp.helpers import LEGACY, ORIGIN, a_tool, legacy, modern, post, told
 from tests.apps.api.test_agent_principal import bare
-from tests.core.auth.test_oauth import connected, new_person, person, run
+from tests.core.auth.test_oauth import connected, new_person, run
 from tests.support.logs import rendered, stdlib_restored
 
-__all__ = ["person"]  # another test's fixture
+__all__ = ["person", "served", "signed_in"]  # fixtures the tests name
 
-ORIGIN = "https://testserver"
-MODERN, LEGACY = "2026-07-28", "2025-06-18"
 METADATA = f'resource_metadata="{ORIGIN}/.well-known/oauth-protected-resource/mcp"'
 UNAUTHENTICATED = f'Bearer {METADATA}, scope="read draft run"'
-ALL = ("read", "draft", "run")
-ENVELOPE = {
-    "io.modelcontextprotocol/protocolVersion": MODERN,
-    "io.modelcontextprotocol/clientCapabilities": {},
-    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-}
-
-
-@pytest.fixture
-async def served(app: Any) -> AsyncIterator[Any]:
-    """The app with its lifespan entered, which the ASGI test transport skips. In one task of its own: what the
-    lifespan holds must be left by the task that entered it, and a fixture's setup and teardown are two."""
-    ready, done = asyncio.Event(), asyncio.Event()
-
-    async def live() -> None:
-        async with app.router.lifespan_context(app):
-            ready.set()
-            await done.wait()
-
-    task = asyncio.create_task(live())
-    waiting = asyncio.create_task(ready.wait())
-    await asyncio.wait({task, waiting}, return_when=asyncio.FIRST_COMPLETED)
-    if not ready.is_set():
-        waiting.cancel()
-        await task  # raises what kept it from starting
-    yield app
-    done.set()
-    await task
-
-
-@pytest.fixture
-def signed_in(person, api_sessionmaker, api_settings) -> Callable[..., Any]:
-    async def access(*scopes: str) -> str:
-        return (await connected(api_sessionmaker, person, api_settings, scopes=scopes or ALL)).access
-
-    return access
-
-
-def modern(method: str, **params: Any) -> tuple[dict[str, str], dict[str, Any]]:
-    headers = {"MCP-Protocol-Version": MODERN, "Mcp-Method": method}
-    if "name" in params:
-        headers["Mcp-Name"] = params["name"]
-    return headers, {"jsonrpc": "2.0", "id": 1, "method": method, "params": {**params, "_meta": ENVELOPE}}
-
-
-def legacy(method: str, **params: Any) -> tuple[dict[str, str], dict[str, Any]]:
-    headers = {} if method == "initialize" else {"MCP-Protocol-Version": LEGACY}
-    return headers, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-
-
-async def post(app: Any, token: str | None, call: tuple[dict[str, str], Any], path: str = "/mcp",
-               **other: str) -> httpx.Response:  # fmt: skip
-    headers = {"Accept": "application/json, text/event-stream", **call[0], **other}
-    if token is not None:
-        headers["Authorization"] = f"Bearer {token}"
-    async with bare(app) as c:
-        return await c.post(path, json=call[1], headers=headers)
-
-
-def told(answer: httpx.Response) -> tuple[bool, Any]:
-    """Whether a tool answered an error, and its JSON."""
-    assert answer.status_code == 200, answer.text
-    assert answer.headers["content-type"].startswith("application/json")
-    result = answer.json()["result"]
-    [content] = result["content"]
-    assert content["type"] == "text"
-    return bool(result.get("isError")), json.loads(content["text"])
 
 
 def endpoint_of(app: Any) -> Any:
     """The endpoint itself, called in the test's own context: the app's middleware would hide a leak in a task's."""
     return next(route.app for route in app.routes if getattr(route, "path", None) == "/mcp")
-
-
-def a_tool(monkeypatch: pytest.MonkeyPatch, run_: Any, *scopes: str) -> None:
-    monkeypatch.setitem(
-        TOOLS, "probe", Tool("probe", "A test's.", scopes, read_only=False, schema={"type": "object"}, run=run_)
-    )
 
 
 @pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
@@ -175,7 +100,7 @@ async def test_the_apps_middleware_covers_it(app) -> None:
 
 
 @pytest.mark.parametrize("revision", [modern, legacy])
-async def test_whoami_is_listed_and_answers_from_the_grant(served, signed_in, person, revision) -> None:
+async def test_the_tools_are_listed(served, signed_in, revision) -> None:
     token = await signed_in("read", "draft")
     if revision is legacy:
         start = await post(served, token, legacy("initialize", protocolVersion=LEGACY, capabilities={},
@@ -186,20 +111,9 @@ async def test_whoami_is_listed_and_answers_from_the_grant(served, signed_in, pe
         assert "mcp-session-id" not in start.headers
     listed = await post(served, token, revision("tools/list"))
     assert listed.status_code == 200, listed.text
-    [tool] = listed.json()["result"]["tools"]
-    assert (tool["name"], tool["annotations"]["readOnlyHint"]) == ("whoami", True)
-    assert tool["inputSchema"]["type"] == "object"
-    assert told(await post(served, token, revision("tools/call", name="whoami", arguments={}))) == (
-        False,
-        {
-            "email": person.user.email,
-            "tenant_id": str(person.tenant),
-            "role": "editor",
-            "scopes": ["read", "draft"],
-            "client": "Test agent",
-        },
-    )
-    assert agent_principal.get() is None
+    tools = {tool["name"]: tool for tool in listed.json()["result"]["tools"]}
+    assert tools["whoami"]["annotations"]["readOnlyHint"] is True
+    assert all(tool["inputSchema"]["type"] == "object" for tool in tools.values())
 
 
 async def test_whoami_for_a_person_no_longer_in_the_tenant_is_a_tool_error(

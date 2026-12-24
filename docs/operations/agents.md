@@ -3,8 +3,8 @@
 Dewpoint serves an MCP endpoint at `<public origin>/mcp`, so an AI agent such as Claude Code can work in a tenant. A
 person connects the agent through an OAuth sign-in; from then on it acts as that person, within what they allowed.
 
-In this release the endpoint has one tool, `whoami`: the person, the tenant, their role and the scopes they granted.
-The tools that read, write, simulate and run workflows are still to come.
+The agent can find step types, write a workflow's draft, validate it, simulate it, and start a workflow that a person
+published. The endpoint tells it how to build a draft: it needs no other documentation. A person reviews and publishes.
 
 ## Connect one
 
@@ -29,17 +29,46 @@ request.
 
 | Scope | Permissions | What it allows | Role needed |
 |---|---|---|---|
-| `read` | `tenant.view`, `workflow.view`, `run.view`, `connection.view`, `member.view` | read workflows, runs, connections (never their secrets) and members | any |
-| `draft` | `workflow.edit`, `connection.use` | create workflows, change and validate drafts, use a connection to fill a step's choices | editor |
-| `run` | `run.start`, `run.cancel` | start, re-run and cancel published workflows | operator |
+| `read` | `tenant.view`, `workflow.view`, `run.view`, `connection.view`, `member.view` | read workflows, runs and connections (never their secrets) | any |
+| `draft` | `workflow.edit`, `connection.use` | create workflows, change and validate drafts, use a connection to list a step's choices | editor |
+| `run` | `run.start`, `run.cancel` | start and cancel published workflows | operator |
 
-`read` is part of every connection. Simulating a draft, or running one of its reading steps live, needs both `draft`
-and `run`.
+`read` is part of every connection.
 
-No agent can do these, whatever its person's role:
+### The tools
+
+| Scopes | Tools | What the agent does with them |
+|---|---|---|
+| any | `whoami`, `list_step_types`, `get_step_type` | sees whom it acts as, and which steps a workflow can have |
+| `read` | `list_workflows`, `get_workflow`, `list_connections` | reads workflows, their drafts and published versions, and the connections' names and settings |
+| `read` | `list_runs`, `get_run`, `get_step_attempts`, `get_simulation` | reads what ran, step by step, redacted as on the run page |
+| `draft` | `create_workflow`, `save_draft`, `validate_draft` | creates a workflow, replaces its draft, and reads what is wrong with it |
+| `draft` | `list_options` | lists a field's choices through a connection: Mist sites, Slack channels |
+| `draft` and `run` | `get_step_inputs`, `simulate` | simulates a draft, or one of its steps: nothing is sent |
+| `draft` and `run` | `run_step_live` | runs one reading step of a draft for real |
+| `run` | `start_run`, `cancel_run` | starts a published workflow, which can write to real systems; cancels a run |
+
+A live reading step puts real data from Mist, or from another system a connection opens, in front of the agent, and so
+of the service that runs its model. It is redacted as on the run page. Leave `draft` or `run` unticked to prevent live
+steps.
+
+A draft that holds a value typed into a field marked sensitive isn't shown to an agent (`sensitive_value`). Remove the
+value, or replace it with a reference, in the editor first. Dewpoint can fully check only a draft that has no other
+problem. When validation reports any (a broken graph, an unknown step type, a value or formula that can't be read, an
+invalid schema, a sub-workflow that is unknown or not published), an agent may still be shown such a value. Never type a
+secret into a draft: put it in a connection.
+
+An agent gives each simulation, live step and run a `request_key`. Asking again with the same key, after a lost answer,
+starts nothing twice. The key belongs to the connection: once the agent has been connected again, the same key starts
+a new run. Look at the workflow's runs before letting it retry what it asked for earlier.
+
+### What no agent can do
+
+Whatever its person's role, an agent can't:
 
 - publish a workflow, or run a writing step of a draft live;
-- change connections, schedules or webhook endpoints;
+- change connections, or read their secrets;
+- change schedules or webhook endpoints;
 - manage people or the tenant, or read the audit log.
 
 An agent's token works at `/mcp` only: sent to `/api/`, it is refused.
@@ -47,8 +76,9 @@ An agent's token works at `/mcp` only: sent to `/api/`, it is refused.
 ### What an agent reads can try to steer it
 
 Run results, Mist data and webhook payloads can hold text written by someone else to give the agent orders. Dewpoint
-can't stop an agent from following it; the scopes limit what it can then do. With `run`, it can start any workflow
-that a person published, writing steps included. Leave `run` unticked for an agent that reads data you don't trust.
+can't stop an agent from following it; the scopes limit what it can then do. It can't publish, change a connection,
+read a secret or run a writing step live. With `run`, it can start any workflow that a person published, writing steps
+included. Leave `run` unticked for an agent that reads data you don't trust.
 
 ## What it needs
 
@@ -107,6 +137,8 @@ again with the same token is disconnected as `refresh_reuse`: connect it again.
   when a consent's code was never used; a connection that nobody uses again lapses without an entry.
 - **Every entry an agent's request writes** names the person, and in its details the agent:
   `"via": {"kind": "oauth", "grant_id": "…", "client": "…"}`.
+- **Creating a workflow, simulating, running a step live, starting a run and cancelling one** each write an entry.
+  Saving a draft writes none, whoever saves it, an agent or a person in the editor.
 - **A run an agent started** shows "with" and the app's name beside the person who started it.
 - **Reads aren't audited.** "Last used" under **Connected apps** is their only trace.
 
