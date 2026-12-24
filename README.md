@@ -64,7 +64,8 @@ Browsers require HTTPS for the session cookies and for passkeys. Put a TLS proxy
 Webhooks arrive on the same host, at `/hooks/<endpoint id>`
 ([`docs/operations/ingress.md`](docs/operations/ingress.md)).
 
-An AI agent that speaks MCP, such as Claude Code, connects at `/mcp` and acts as the person who approved it:
+An AI agent that speaks MCP, such as Claude Code, connects at `/mcp` and acts as the person who approved it. It writes,
+validates and simulates workflow drafts, and runs workflows that a person published:
 [`docs/operations/agents.md`](docs/operations/agents.md).
 
 ## What runs

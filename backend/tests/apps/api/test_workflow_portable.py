@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exporting a workflow and importing it into another tenant (sub-project 4, B12), fail-closed both ways."""
 
+import copy
+import secrets
 import uuid
 from collections.abc import Callable
 
@@ -241,6 +243,42 @@ async def test_a_draft_holding_a_sensitive_literal_isnt_exported(app, owner_sess
     assert (r.status_code, r.json()) == (422, {"error": "not_portable", "problems": [problem]})
     assert "tok-9f2c" not in r.text
     assert ok.status_code == 200, ok.text  # filled at run time from the run's input: nothing to carry
+
+
+@pytest.mark.parametrize(
+    "settings,field",
+    [
+        (
+            {"input_schema": {"type": "object", "properties": {"token": {"type": "string", "x-sensitive": True}}}},
+            "/settings/input_schema/properties/token",
+        ),
+        (
+            {"csv": {"columns": [{"header": "Key", "name": "key", "type": "string", "sensitive": True}]}},
+            "/settings/csv/columns/0/default",
+        ),
+    ],
+)
+async def test_a_draft_holding_a_sensitive_default_isnt_exported(
+    app, owner_sessionmaker, api_settings, settings, field
+) -> None:
+    """A default written on a sensitive input field or CSV column is a value in the file, as a step's is; without the
+    default the same draft exports."""
+    typed, given = secrets.token_hex(12), copy.deepcopy(settings)
+    marked = given["csv"]["columns"][0] if "csv" in given else given["input_schema"]["properties"]["token"]
+    marked["default"] = typed
+    c, tid = await session_client(app, owner_sessionmaker, api_settings, "editor")
+    answers = []
+    async with c:
+        for name, held in (("Leaky", given), ("Clean", settings)):
+            draft = {"graph_format": 1, "nodes": [], "edges": [], "settings": held}
+            wf = await c.post(f"/api/v1/t/{tid}/workflows", json={"name": name, "draft": draft})
+            assert wf.status_code == 201, wf.text
+            answers.append(await c.get(f"/api/v1/t/{tid}/workflows/{wf.json()['id']}/export"))
+    leaky, clean = answers
+    problem = {"reason": "sensitive_literal", "binding": None, "node": None, "field": field}
+    assert (leaky.status_code, leaky.json()) == (422, {"error": "not_portable", "problems": [problem]})
+    assert typed not in leaky.text
+    assert clean.status_code == 200, clean.text
 
 
 async def test_a_pickers_connection_travels_as_a_binding_and_binds_on_import(

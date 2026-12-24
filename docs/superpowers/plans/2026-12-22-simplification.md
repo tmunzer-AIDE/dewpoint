@@ -487,8 +487,9 @@ held then. One pull request for the phase.
 
 ### 4.4 The AI sub-project
 
-An MCP server with OAuth sign-in is being built from `docs/superpowers/specs/2026-12-23-mcp-oauth-design.md` (part 1:
-sign-in and `whoami`). The in-app assistant and an agent step remain not started.
+An MCP server with OAuth sign-in is built from `docs/superpowers/specs/2026-12-23-mcp-oauth-design.md`: part 1, the
+sign-in and `whoami`, and part 2, the tools that find step types, write, validate and simulate a draft, and start a
+published workflow. The in-app assistant and an agent step remain not started.
 
 ## What to watch in review
 

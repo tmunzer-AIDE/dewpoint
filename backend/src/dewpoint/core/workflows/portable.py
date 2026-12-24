@@ -228,13 +228,14 @@ def held(draft: Mapping[str, Any], config_schemas: Mapping[str, Mapping[str, Any
 
 
 def sensitive_problems(diagnostics: Iterable[Any]) -> list[Problem]:
-    """A value written into a field its step's type marks sensitive (the validator's `sensitive.literal`, engine 2b spec
-    §3.8) would travel in the file to whoever imports it (ledger M25, the owner's ruling): each a reason to refuse the
-    export, named by its step and field, never by its value."""
+    """A value written into a field marked sensitive (the validator's `sensitive.literal`, and `sensitive.default` for
+    the default of an input field, a variable or a CSV column; engine 2b spec §3.8) would travel in the file to whoever
+    imports it (ledger M25, the owner's ruling): each a reason to refuse the export, named by its step, None for the
+    settings, and its field, never by its value."""
     return [
         Problem("sensitive_literal", node=None if d.node is None else str(d.node), field=d.field)
         for d in diagnostics
-        if d.code == "sensitive.literal"
+        if d.code in ("sensitive.literal", "sensitive.default")
     ]
 
 
