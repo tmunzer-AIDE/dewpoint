@@ -2,12 +2,13 @@
 """Exporting a workflow and importing it into another tenant (sub-project 4, B12), fail-closed both ways."""
 
 import copy
+import json
 import secrets
 import uuid
 from collections.abc import Callable
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from dewpoint.core.models.audit import AuditEntry
 from tests.apps.api.helpers import member_client, session_client
@@ -243,6 +244,48 @@ async def test_a_draft_holding_a_sensitive_literal_isnt_exported(app, owner_sess
     assert (r.status_code, r.json()) == (422, {"error": "not_portable", "problems": [problem]})
     assert "tok-9f2c" not in r.text
     assert ok.status_code == 200, ok.text  # filled at run time from the run's input: nothing to carry
+
+
+async def test_a_draft_that_cant_be_read_isnt_exported(app, owner_sessionmaker, api_settings) -> None:
+    typed = secrets.token_hex(12)
+    typeless = _send(typed)
+    typeless["nodes"][0]["type"] = typed
+    c, tid = await session_client(app, owner_sessionmaker, api_settings, "editor")
+    async with c:
+        wf = (await c.post(f"/api/v1/t/{tid}/workflows", json={"name": "Old"})).json()
+        for unreadable in ({**_send(typed), "more": typed}, {**_send(typed), "nodes": typed}, typeless):
+            async with owner_sessionmaker() as s, s.begin():  # no route saves such a draft
+                await s.execute(
+                    text("update workflows set draft = cast(:d as jsonb) where id = :w"),
+                    {"d": json.dumps(unreadable), "w": wf["id"]},
+                )
+            r = await c.get(f"/api/v1/t/{tid}/workflows/{wf['id']}/export")
+            assert (r.status_code, r.json()) == (422, {"error": "invalid"})
+
+
+def _with_a_duplicate_key(typed: str) -> dict:
+    graph = _send(typed)
+    graph["nodes"].insert(0, {"id": SUB, "key": "send", "type": "testkit.echo@1", "config": {"value": 1}})
+    return graph
+
+
+@pytest.mark.parametrize(
+    "holding",
+    [_with_a_duplicate_key, lambda typed: _send(cel(f"'{typed}' +"))],
+    ids=["beside a duplicate key", "in a formula that can't be read"],
+)
+async def test_a_sensitive_literal_beside_another_problem_isnt_exported(
+    app, owner_sessionmaker, api_settings, holding
+) -> None:
+    typed = secrets.token_hex(12)
+    c, tid = await session_client(app, owner_sessionmaker, api_settings, "editor")
+    async with c:
+        wf = await c.post(f"/api/v1/t/{tid}/workflows", json={"name": "Leaky", "draft": holding(typed)})
+        assert wf.status_code == 201, wf.text
+        r = await c.get(f"/api/v1/t/{tid}/workflows/{wf.json()['id']}/export")
+    problem = {"reason": "sensitive_literal", "binding": None, "node": CALL, "field": "/token"}
+    assert (r.status_code, r.json()) == (422, {"error": "not_portable", "problems": [problem]})
+    assert typed not in r.text
 
 
 @pytest.mark.parametrize(

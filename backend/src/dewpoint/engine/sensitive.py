@@ -8,10 +8,11 @@ The projection and the run's input read back redact with it (`engine.runtime.pro
 positions join the run tree's secret index, and publish checks literals with it. A position the schema doesn't declare
 isn't sensitive."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from typing import Any
 
 from dewpoint.engine.handles import escape, tokens
+from dewpoint.engine.schema_refs import PREFIX, subschemas
 
 SENSITIVE = "x-sensitive"
 SECRET_INDEX_LIMIT = "secret_index_limit"  # noqa: S105 - a code: as core.claims.secret_index's (a test keeps them equal)
@@ -299,3 +300,75 @@ def marked_strings(value: Any, schema: Mapping[str, Any]) -> list[str]:
             found = found[int(token)] if isinstance(found, list) else found[token]
         out.update(_strings(found))
     return sorted(out)
+
+
+_SAME_VALUE = frozenset({"anyOf", "oneOf", "allOf"})  # what `expand` follows, beside `$ref`
+_FOLLOWED = _SAME_VALUE | {
+    "properties", "patternProperties", "additionalProperties", "items", "prefixItems", "propertyNames",
+}  # fmt: skip
+
+
+def _subschemas(schema: Mapping[str, Any]) -> Iterator[tuple[str, Any]]:
+    """`subschemas`, and those of an older draft's keywords, which mean nothing in the draft in use."""
+    yield from subschemas(schema)
+    for key in ("definitions", "dependencies"):
+        named = schema.get(key)
+        for name, sub in named.items() if isinstance(named, Mapping) else ():
+            yield f"/{key}/{name}", sub
+    if "additionalItems" in schema:
+        yield "/additionalItems", schema["additionalItems"]
+
+
+def unread_marks(schema: Mapping[str, Any]) -> tuple[list[tuple[str, str]], bool]:
+    """Where a schema whose `$ref`s all resolve holds a mark this module doesn't read: the pointer and the name of
+    each keyword it doesn't follow, the outermost, with a mark under it or behind a `$ref` there; and whether a mark
+    lies deeper than `expand` goes. An older draft's keywords count: nothing reads them, nor checks their `$ref`s. A
+    definition nothing refers to describes no value: its own mark isn't missed. Of a `propertyNames` schema only what
+    describes the key itself is read."""
+    nodes: list[tuple[Mapping[str, Any], str]] = [(schema, "")]  # every subschema, with its pointer
+    under: list[list[tuple[str, int]]] = []  # for each, its subschemas: the keyword, the subschema's index
+    defs: dict[str, int] = {}
+    for index, (node, path) in enumerate(nodes):  # grows as it's read
+        under.append([])
+        for suffix, sub in _subschemas(node):
+            if not isinstance(sub, Mapping):
+                continue
+            _, keyword, *name = suffix.split("/", 2)
+            if index == 0 and keyword == "$defs":
+                defs[name[0]] = len(nodes)
+            under[index].append((keyword, len(nodes)))
+            nodes.append((sub, "/".join((path, keyword, *map(escape, name)))))
+    same: list[list[int]] = []  # what `expand` adds to each
+    above: list[list[int]] = [[] for _ in nodes]
+    for index, (node, _) in enumerate(nodes):
+        ref = node.get("$ref")
+        target = defs.get(ref[len(PREFIX) :]) if isinstance(ref, str) and ref.startswith(PREFIX) else None
+        behind = [target] if target is not None else []
+        same.append([sub for keyword, sub in under[index] if keyword in _SAME_VALUE] + behind)
+        for sub in [sub for keyword, sub in under[index] if keyword != "$defs"] + behind:
+            above[sub].append(index)
+
+    def closure(start: list[int], edges: list[list[int]]) -> set[int]:
+        found, stack = set(start), list(start)
+        while stack:
+            new = set(edges[stack.pop()]) - found
+            found |= new
+            stack += new
+        return found
+
+    holding = closure([i for i, (node, _) in enumerate(nodes) if node.get(SENSITIVE) is True], above)
+    names = closure([sub for subs in under for keyword, sub in subs if keyword == "propertyNames"], same)
+    unread: dict[tuple[str, str], None] = {}
+    stack = [0]
+    while stack:
+        index = stack.pop()
+        followed = _SAME_VALUE if index in names else _FOLLOWED
+        for keyword, sub in under[index]:
+            if keyword == "$defs" or keyword in followed:
+                stack.append(sub)
+            elif sub in holding:
+                unread[f"{nodes[index][1]}/{keyword}", keyword] = None
+    level = {0, *(sub for subs in under for keyword, sub in subs if keyword in _FOLLOWED - _SAME_VALUE)}
+    for _ in range(_MAX_DEPTH + 1):  # each step, one further than `expand` was
+        level = {sub for index in level for sub in same[index]}
+    return sorted(unread), not level.isdisjoint(holding)

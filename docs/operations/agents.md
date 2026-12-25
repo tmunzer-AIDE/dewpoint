@@ -52,11 +52,21 @@ A live reading step puts real data from Mist, or from another system a connectio
 of the service that runs its model. It is redacted as on the run page. Leave `draft` or `run` unticked to prevent live
 steps.
 
-A draft that holds a value typed into a field marked sensitive isn't shown to an agent (`sensitive_value`). Remove the
-value, or replace it with a reference, in the editor first. Dewpoint can fully check only a draft that has no other
-problem. When validation reports any (a broken graph, an unknown step type, a value or formula that can't be read, an
-invalid schema, a sub-workflow that is unknown or not published), an agent may still be shown such a value. Never type a
-secret into a draft: put it in a connection.
+A draft that holds a value typed into a field marked sensitive isn't shown to an agent (`sensitive_value`), whatever
+else is wrong with the draft. Remove the value, or replace it with a reference, in the editor first.
+
+A published version that holds one isn't shown either, and stays refused: a version never changes. Correct the draft and
+publish it as a new version, which the agent can read.
+
+Two kinds of draft are held back because Dewpoint can't tell which of the values written in them are sensitive:
+
+- Its input or variables schema can't be read and marks a field sensitive. Correct the schema.
+- One of its steps runs a workflow, no workflow is chosen yet, and the step's input holds a typed value. Choose the
+  workflow, or use only references in the input.
+
+Dewpoint knows a field is sensitive only from the schema that marks it. It can't tell for a value written for a step type
+that isn't installed, or for a workflow that doesn't exist or has no published version: an agent is shown such a value.
+Never type a secret into a draft: put it in a connection.
 
 An agent gives each simulation, live step and run a `request_key`. Asking again with the same key, after a lost answer,
 starts nothing twice. The key belongs to the connection: once the agent has been connected again, the same key starts

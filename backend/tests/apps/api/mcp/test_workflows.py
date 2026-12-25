@@ -20,8 +20,9 @@ from dewpoint.plugins.flow import PLUGIN as FLOW
 from tests.apps.api.helpers import member_client, session_client
 from tests.apps.api.mcp.helpers import call, modern, post, told
 from tests.core.auth.test_oauth import only_grant
-from tests.support.graphs import cel
+from tests.support.graphs import cel, ref
 from tests.support.registry import sync_test_plugins
+from tests.support.workflows import seed_workflow
 
 FIXTURE = Path(__file__).parents[5] / "frontend" / "e2e" / "fixtures" / "simulate.dewpoint.json"
 GRAPH = json.loads(FIXTURE.read_text())["graph"]
@@ -283,6 +284,31 @@ async def test_a_draft_whose_settings_hold_a_sensitive_value_is_never_handed_to_
     assert typed not in answered.text
 
 
+@pytest.mark.parametrize("held", ["draft", "version"])
+@pytest.mark.parametrize("count,more", [(50, {}), (51, {"more": 1}), (200, {"more": 150})])
+async def test_only_the_first_places_of_a_sensitive_value_are_listed(
+    served, signed_in, person, owner_sessionmaker, held, count, more
+) -> None:
+    typed = secrets.token_hex(12)
+    names = [f"p{i:03}" for i in range(count)]
+    secret = secret_field(default=typed)["properties"]["token"]
+    draft = with_settings(input_schema={"type": "object", "properties": dict.fromkeys(names, secret)})
+    _, workflow, version = await seed_workflow(owner_sessionmaker, tenant_id=person.tenant, graph=draft)
+    arguments = {"workflow_id": str(workflow)}
+    token = await signed_in()
+    if held == "draft":
+        await saved(served, token, str(workflow), 1, draft)
+    else:
+        arguments["version_id"] = str(version)
+    answered = await post(served, token, modern("tools/call", name="get_workflow", arguments=arguments))
+    failed, body = told(answered)
+    assert (failed, body["error"]) == (True, "sensitive_value")
+    listed = [{"step": None, "field": f"/settings/input_schema/properties/{name}"} for name in names[:50]]
+    assert body["fields"] == listed
+    assert {key: body[key] for key in body if key == "more"} == more
+    assert typed not in answered.text
+
+
 def beside(typed: str, *shared: str) -> dict[str, Any]:
     """A draft of a plain step, then the step `send` of `leaking`, which has the plain one's `shared` fields."""
     [send] = leaking(typed)["nodes"]
@@ -303,69 +329,145 @@ def beside_an_unknown_type(typed: str) -> dict[str, Any]:
     return draft
 
 
-def given_to_an_unknown_workflow(typed: str) -> dict[str, Any]:
+def given_to(typed: str, **config: Any) -> dict[str, Any]:
+    """A draft whose step runs another workflow, giving it `typed`."""
     draft = leaking(typed)
-    config = {"workflow_id": str(uuid.uuid4()), "input": {"token": typed}}
-    draft["nodes"][0] |= {"type": "flow.run_workflow@1", "config": config}
+    draft["nodes"][0] |= {"type": "flow.run_workflow@1", "config": {**config, "input": {"token": typed}}}
     return draft
 
 
-async def text_of_a_draft_holding(app: Any, token: str, draft: dict[str, Any]) -> str:
-    workflow = await created(app, token)
-    await saved(app, token, workflow["id"], 1, draft)
-    arguments = {"workflow_id": workflow["id"]}
-    return (await post(app, token, modern("tools/call", name="get_workflow", arguments=arguments))).text
+def with_an_edge_to_a_missing_step(typed: str) -> dict[str, Any]:
+    draft = leaking(typed)
+    edge = {"from": {"node": draft["nodes"][0]["id"], "port": "out"}, "to": {"node": str(uuid.uuid4())}}
+    return {**draft, "edges": [edge]}
 
 
-@pytest.mark.xfail(
-    strict=True, reason="where a draft has another problem, the validator may not look for sensitive values"
-)
+def where_only_a_reference_goes(typed: str) -> dict[str, Any]:
+    draft = leaking(typed)
+    draft["nodes"][0]["type"] = "testkit.sealed@1"
+    return draft
+
+
+def assigned_under_an_unreadable_schema(typed: str) -> dict[str, Any]:
+    draft = leaking(typed)
+    draft["nodes"][0] |= {"type": "flow.set_variables@1", "config": {"assignments": {"token": typed}}}
+    return {**draft, "settings": {"vars_schema": secret_field(pattern="^a")}}
+
+
+def marked_under_then(typed: str) -> dict[str, Any]:
+    properties = {"note": {"type": "string", "default": typed}, "token": {"type": "string"}}
+    return with_settings(input_schema={"type": "object", "properties": properties, "then": secret_field()})
+
+
 @pytest.mark.parametrize(
-    "holding",
+    "holding,step,field",
     [
-        lambda typed: beside(typed, "key"),
-        lambda typed: beside(typed, "id"),
-        in_a_cycle,
-        beside_an_unknown_type,
-        lambda typed: leaking(cel(f"'{typed}' +")),
-        lambda typed: leaking({"$value": {"kind": "literal", "value": typed, "more": 1}}),
-        given_to_an_unknown_workflow,
+        (lambda typed: beside(typed, "key"), 1, "/token"),
+        (lambda typed: beside(typed, "id"), 1, "/token"),
+        (in_a_cycle, 1, "/token"),
+        (beside_an_unknown_type, 1, "/token"),
+        (with_an_edge_to_a_missing_step, 0, "/token"),
+        (lambda typed: leaking(cel(f"'{typed}' +")), 0, "/token"),
+        (lambda typed: leaking({"$value": {"kind": "literal", "value": typed, "more": 1}}), 0, "/token"),
+        (where_only_a_reference_goes, 0, "/token"),
+        (assigned_under_an_unreadable_schema, 0, "/assignments/token"),
+        (given_to, 0, "/input"),
+        (lambda typed: with_settings(input_schema=secret_field(default=typed, pattern="^a")), None,
+         "/settings/input_schema/properties/token"),
+        (marked_under_then, None, "/settings/input_schema/properties/note"),
     ],
     ids=[
         "another step's key",
         "another step's id",
         "a cycle",
         "beside an unknown type",
+        "an edge to a missing step",
         "a formula that can't be read",
         "a malformed value",
-        "an unknown workflow's input",
+        "a value refused for its kind",
+        "an assignment under an unreadable schema",
+        "the input of a workflow not named",
+        "a default in a schema with another problem",
+        "a default in a schema with a mark that isn't read",
     ],
-)
+)  # fmt: skip
 async def test_a_sensitive_value_beside_another_problem_is_never_handed_to_an_agent(
-    served, signed_in, admin_sessionmaker, holding
+    served, signed_in, admin_sessionmaker, holding, step, field
+) -> None:
+    await sync_test_plugins(admin_sessionmaker)
+    token = await signed_in()
+    workflow = await created(served, token)
+    typed = secrets.token_hex(12)
+    draft = holding(typed)
+    await saved(served, token, workflow["id"], 1, draft)
+    arguments = {"workflow_id": workflow["id"]}
+    answered = await post(served, token, modern("tools/call", name="get_workflow", arguments=arguments))
+    assert typed not in answered.text
+    failed, body = told(answered)
+    assert (failed, body["error"]) == (True, "sensitive_value")
+    node = None if step is None else draft["nodes"][step]["id"]
+    assert body["fields"] == [{"step": node, "field": field}]
+
+
+async def test_a_value_written_for_an_unknown_workflow_is_read(served, signed_in) -> None:
+    """No schema says which fields of a workflow that isn't there are sensitive."""
+    token = await signed_in()
+    workflow = await created(served, token)
+    draft = given_to(secrets.token_hex(12), workflow_id=str(uuid.uuid4()))
+    await saved(served, token, workflow["id"], 1, draft)
+    assert (await read(served, token, workflow["id"]))["draft"] == draft
+
+
+@pytest.mark.parametrize(
+    "written",
+    [ref, cel, lambda typed: cel(f"'{typed}'")],
+    ids=["a reference's path", "a formula", "a formula's text"],
+)
+async def test_validation_never_says_what_was_typed_into_a_sensitive_field(
+    served, signed_in, admin_sessionmaker, written
+) -> None:
+    await sync_test_plugins(admin_sessionmaker)
+    token = await signed_in()
+    workflow = await created(served, token)
+    typed = f"a{secrets.token_hex(12)}"  # a name, so that a formula made of it alone can be read
+    draft = leaking(written(typed))
+    await saved(served, token, workflow["id"], 1, draft)
+    arguments = {"workflow_id": workflow["id"]}
+    answered = await post(served, token, modern("tools/call", name="validate_draft", arguments=arguments))
+    assert typed not in answered.text
+    failed, body = told(answered)
+    assert (failed, body["valid"]) == (False, False)
+    assert {(d["node"], d["field"]) for d in body["diagnostics"]} == {(draft["nodes"][0]["id"], "/token")}
+    assert "sensitive.literal" in [d["code"] for d in body["diagnostics"]]
+
+
+async def test_a_version_holding_a_sensitive_value_is_never_handed_to_an_agent(
+    served, signed_in, person, owner_sessionmaker, admin_sessionmaker
 ) -> None:
     await sync_test_plugins(admin_sessionmaker)
     typed = secrets.token_hex(12)
-    assert typed not in await text_of_a_draft_holding(served, await signed_in(), holding(typed))
+    graph = leaking(typed)
+    # written directly: no publish allows one
+    _, workflow, version = await seed_workflow(owner_sessionmaker, tenant_id=person.tenant, graph=graph)
+    arguments = {"workflow_id": str(workflow), "version_id": str(version)}
+    token = await signed_in()
+    answered = await post(served, token, modern("tools/call", name="get_workflow", arguments=arguments))
+    assert told(answered) == (True, {
+        "error": "sensitive_value",
+        "message": "This version holds a value typed into a field marked sensitive, so an agent can't read it. A "
+        "version never changes: a person must correct the draft in Dewpoint and publish it as a new version.",
+        "fields": [{"step": graph["nodes"][0]["id"], "field": "/token"}],
+    })  # fmt: skip
+    assert typed not in answered.text
 
 
-@pytest.mark.xfail(strict=True, reason="the validator looks for sensitive values only in a schema it finds sound")
-async def test_a_sensitive_default_in_a_schema_with_another_problem_is_never_handed_to_an_agent(
-    served, signed_in
-) -> None:
-    typed = secrets.token_hex(12)
-    schema = secret_field(default=typed, pattern="^a")
-    assert typed not in await text_of_a_draft_holding(served, await signed_in(), with_settings(input_schema=schema))
-
-
-async def test_a_draft_export_refuses_for_another_reason_is_still_read(served, signed_in, monkeypatch) -> None:
-    get, exported = Api.get, []
+async def test_the_export_is_never_asked_for(served, signed_in, monkeypatch) -> None:
+    """It refuses a draft for reasons that have nothing to do with a sensitive value."""
+    get, asked = Api.get, []
 
     async def recorded(self: Api, *path: Any, **kw: Any) -> httpx.Response:
-        response = await get(self, *path, **kw)
-        if path[-1] == "export":
-            exported.append((response.status_code, response.json()))
-        return response
+        asked.append(path[-1])
+        return await get(self, *path, **kw)
 
     monkeypatch.setattr(Api, "get", recorded)
     token = await signed_in()
@@ -374,82 +476,107 @@ async def test_a_draft_export_refuses_for_another_reason_is_still_read(served, s
     draft = {**EMPTY, "nodes": [node]}
     await saved(served, token, workflow["id"], 1, draft)
     assert (await read(served, token, workflow["id"]))["draft"] == draft
-    [(status, refusal)] = exported
-    assert (status, refusal["error"]) == (422, "not_portable")
-    assert [problem["reason"] for problem in refusal["problems"]] == ["unknown_type"]
+    assert [str(segment) for segment in asked] == ["sensitive-values", workflow["id"]]
 
 
+INTERNAL = "Dewpoint failed to answer; its log says why."
+
+
+@pytest.mark.parametrize("asked", ["draft", "version"])
 @pytest.mark.parametrize(
-    "status,refusal,code,message",
+    "status,answered,code,message",
     [
         (500, {"error": "internal"}, "unavailable", "Dewpoint failed to answer; try again later."),
         (404, {"error": "not_found"}, "not_found", "Not found in this tenant."),
         (403, {"error": "forbidden"}, "forbidden", "The person who approved this connection isn't allowed to do this."),
         (409, {"error": "busy"}, "busy", "Dewpoint refused this."),
         (422, {"error": "invalid"}, "invalid", "Dewpoint refused this."),
+        (200, {}, "internal_error", INTERNAL),
+        (200, {"draft_revision": 2}, "internal_error", INTERNAL),
+        (200, {"draft_revision": 2, "fields": None}, "internal_error", INTERNAL),
+        (200, [], "internal_error", INTERNAL),
     ],
 )
-async def test_a_draft_that_cant_be_checked_is_not_handed_over(
-    served, signed_in, monkeypatch, status, refusal, code, message
+async def test_what_cant_be_checked_is_not_handed_over(
+    served, signed_in, person, owner_sessionmaker, monkeypatch, asked, status, answered, code, message
 ) -> None:
-    token = await signed_in()
-    workflow = await created(served, token)
-    await saved(served, token, workflow["id"], 1, GRAPH)
-    get = Api.get
+    _, workflow, version = await seed_workflow(owner_sessionmaker, tenant_id=person.tenant, graph=GRAPH)
+    get, others = Api.get, []
 
     async def failing(self: Api, *path: Any, **kw: Any) -> httpx.Response:
-        if path[-1] == "export":
-            return httpx.Response(status, json=refusal)
+        if path[-1] == "sensitive-values":
+            return httpx.Response(status, json=answered)
+        others.append(path)
         return await get(self, *path, **kw)
 
     monkeypatch.setattr(Api, "get", failing)
-    failed, body = await call(served, token, "get_workflow", workflow_id=workflow["id"])
+    arguments = {"workflow_id": str(workflow)} | ({"version_id": str(version)} if asked == "version" else {})
+    failed, body = await call(served, await signed_in(), "get_workflow", **arguments)
     assert (failed, body) == (True, {"error": code, "message": message})
+    assert others == []
 
 
-def saving_at_each_export(
+async def test_a_check_of_the_draft_is_none_of_a_version(
+    served, signed_in, person, owner_sessionmaker, monkeypatch
+) -> None:
+    _, workflow, version = await seed_workflow(owner_sessionmaker, tenant_id=person.tenant, graph=GRAPH)
+    get = Api.get
+
+    async def of_the_draft(self: Api, *path: Any, **kw: Any) -> httpx.Response:
+        return await get(self, *path)  # the query is lost
+
+    monkeypatch.setattr(Api, "get", of_the_draft)
+    arguments = {"workflow_id": str(workflow), "version_id": str(version)}
+    failed, body = await call(served, await signed_in(), "get_workflow", **arguments)
+    assert (failed, body) == (True, {"error": "internal_error", "message": INTERNAL})
+
+
+def saving_after_each_check(
     monkeypatch: pytest.MonkeyPatch, another: httpx.AsyncClient, url: str, drafts: list[Any]
 ) -> list[int]:
-    """Saves the next of `drafts` as another person each time the export is asked for, before it is answered, while
-    there is one. Returns the revision each export found."""
-    get, exported = Api.get, []
+    """Saves the next of `drafts` as another person each time the draft has been checked, before the tool is told so,
+    while there is one. Returns the revision each check was of."""
+    get, checked = Api.get, []
 
     async def save(draft: Any, revision: int) -> None:
         answered = await another.put(f"{url}/draft", json=draft, headers={"If-Match": f'"{revision}"'})
         assert answered.status_code == 200, answered.text
 
     async def saving(self: Api, *path: Any, **kw: Any) -> httpx.Response:
-        if path[-1] == "export":
-            revision = 2 + len(exported)
+        response = await get(self, *path, **kw)
+        if path[-1] == "sensitive-values":
+            checked.append(response.json()["draft_revision"])
             if drafts:
                 # in a context of its own: the other person's request isn't the agent's
-                await asyncio.create_task(save(drafts.pop(0), revision), context=contextvars.Context())
-                revision += 1
-            exported.append(revision)
-        return await get(self, *path, **kw)
+                await asyncio.create_task(save(drafts.pop(0), checked[-1]), context=contextvars.Context())
+        return response
 
     monkeypatch.setattr(Api, "get", saving)
-    return exported
+    return checked
 
 
-async def test_a_value_replaced_while_the_draft_is_read_is_never_handed_over(
-    served, signed_in, person, owner_sessionmaker, api_settings, admin_sessionmaker, monkeypatch
+@pytest.mark.parametrize("leaks", [False, True])
+async def test_a_draft_changed_between_check_and_read_is_checked_again(
+    served, signed_in, person, owner_sessionmaker, api_settings, admin_sessionmaker, monkeypatch, leaks
 ) -> None:
     await sync_test_plugins(admin_sessionmaker)
+    typed = secrets.token_hex(12)
     token = await signed_in()
     workflow = await created(served, token)
-    typed = secrets.token_hex(12)
-    await saved(served, token, workflow["id"], 1, leaking(typed))
+    await saved(served, token, workflow["id"], 1, GRAPH)
     editor, _ = await member_client(served, owner_sessionmaker, api_settings, person.tenant, "editor")
     async with editor:
         url = f"/api/v1/t/{person.tenant}/workflows/{workflow['id']}"
-        saving_at_each_export(monkeypatch, editor, url, [GRAPH])
+        checked = saving_after_each_check(monkeypatch, editor, url, [leaking(typed) if leaks else EMPTY])
         arguments = {"workflow_id": workflow["id"]}
         answered = await post(served, token, modern("tools/call", name="get_workflow", arguments=arguments))
     failed, body = told(answered)
-    assert not failed, body
-    assert (body["draft"], body["draft_revision"]) == (GRAPH, 3)
-    assert typed not in answered.text
+    assert (checked, body["draft_revision"]) == ([2, 3], 3)
+    if leaks:
+        assert (failed, body["error"]) == (True, "sensitive_value")
+        assert typed not in answered.text
+    else:
+        assert (failed, body["draft"]) == (False, EMPTY)
 
 
 async def test_a_draft_that_keeps_changing_is_given_up_on(
@@ -461,13 +588,13 @@ async def test_a_draft_that_keeps_changing_is_given_up_on(
     editor, _ = await member_client(served, owner_sessionmaker, api_settings, person.tenant, "editor")
     async with editor:
         url = f"/api/v1/t/{person.tenant}/workflows/{workflow['id']}"
-        exported = saving_at_each_export(monkeypatch, editor, url, [GRAPH, EMPTY, GRAPH, EMPTY])
+        checked = saving_after_each_check(monkeypatch, editor, url, [EMPTY, GRAPH, EMPTY, GRAPH])
         failed, body = await call(served, token, "get_workflow", workflow_id=workflow["id"])
     assert (failed, body) == (
         True,
         {"error": "draft_changing", "message": "The draft kept changing while it was read. Try again."},
     )
-    assert exported == [3, 4, 5]
+    assert checked == [2, 3, 4]
 
 
 @pytest.mark.parametrize(

@@ -32,7 +32,7 @@ from dewpoint.sdk import (
     options_field,
     sensitive,
 )
-from dewpoint.sdk.fields import OPTIONS
+from dewpoint.sdk.fields import KINDS, LITERAL, OPTIONS, SENSITIVE
 
 SITES_LIST = {"plugin": "Testkit", "title": "Sites", "noun": "sites"}
 
@@ -142,6 +142,23 @@ class AmbiguousSend(Node):
         if config.outcome == "rejected":
             detail = (f": {config.detail}" if config.detail else "") + (f" for {config.token}" if config.token else "")
             raise FatalError("testkit.rejected", "the receiver rejected the request" + detail)
+        return Empty()
+
+
+class SealedConfig(BaseModel):
+    pin: str = Field("", json_schema_extra={SENSITIVE: True, LITERAL: True})
+    token: str = Field("", json_schema_extra={SENSITIVE: True, KINDS: ["ref"]})
+
+
+class Sealed(Node):
+    """Sensitive fields that also restrict how they're filled: one only directly, one only by a reference."""
+
+    type = "testkit.sealed"
+    version = 1
+    title = "Sealed"
+    Config = SealedConfig
+
+    async def run(self, ctx: StepContext, config: SealedConfig) -> Empty:
         return Empty()
 
 
@@ -551,6 +568,7 @@ TESTKIT = Plugin(
         HttpRead,
         Pick,
         MistSites,
+        Sealed,
     ),  # fmt: skip
     connection_types=(TESTKIT_CONNECTION,),
 )
