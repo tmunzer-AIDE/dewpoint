@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Publish-time validation of a workflow graph (spec §4). Pure: the caller loads the catalog and sub-flow data."""
 
-import contextlib
 import dataclasses
 import re
 import uuid
@@ -13,8 +12,6 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
-from dewpoint.engine.cel import ast as cel_ast
-from dewpoint.engine.cel import runtime as cel_runtime
 from dewpoint.engine.cel.record import ExpressionRecord
 from dewpoint.engine.graph import cel_check
 from dewpoint.engine.graph import liveness as lv
@@ -45,6 +42,20 @@ from dewpoint.engine.graph.schemas import (
     target_schema,
     widen,
 )
+from dewpoint.engine.graph.sensitive_writes import (
+    _SENSITIVE_LITERAL,
+    child_schema,
+    child_workflow,
+    covered_literals,
+    declared_root,
+    graph_writes,
+    holds_mark,
+    node_writes,
+    schema_write,
+    unread_schema_writes,
+    value_root,
+    written_root,
+)
 from dewpoint.engine.graph.structure import Structure, analyze_structure
 from dewpoint.engine.graph.values import (
     CEL_KEYWORDS,
@@ -66,18 +77,15 @@ from dewpoint.engine.graph.values import (
 from dewpoint.engine.handles import RESERVED, contains_marker
 from dewpoint.engine.registry import control as C
 from dewpoint.engine.registry.catalog import Catalog, NodeTypeSpec, marked_below_top
-from dewpoint.engine.schema_refs import PREFIX as REF_PREFIX
 from dewpoint.engine.schema_refs import ref_problems, subschemas
 from dewpoint.engine.sensitive import (
     SENSITIVE,
     all_elements,
     expand,
     is_marked,
-    marked_positions,
-    marked_positions_at,
     marking,
     may_hold_marked,
-    resolve,
+    unread_marks,
 )
 from dewpoint.sdk.fields import CONNECTION, KINDS
 
@@ -162,10 +170,9 @@ def referenced_workflows(graph: Graph) -> set[uuid.UUID]:
     versions and passes them back through ValidationContext.subflows."""
     out: set[uuid.UUID] = set()
     for n in graph.nodes:
-        raw = n.config.get("workflow_id")
-        if n.type == C.RUN_WORKFLOW and isinstance(raw, str):
-            with contextlib.suppress(ValueError):
-                out.add(uuid.UUID(raw))
+        child = child_workflow(n.config) if n.type == C.RUN_WORKFLOW else None
+        if child is not None:
+            out.add(child)
     if graph.settings.failure_handler is not None:
         out.add(graph.settings.failure_handler)
     return out
@@ -241,15 +248,19 @@ def _regex_keywords(schema: Any) -> list[str]:
     return sorted(found)
 
 
+_SCHEMA_HIDDEN = "Not a valid JSON Schema. Details aren't shown for a schema that marks a field sensitive."
 _CONNECTION_INVALID = "A connection is named by its id, a UUID."
-_SENSITIVE_LITERAL = (
-    "A sensitive value can't be written into the workflow: pass it in the run's input, in a field marked sensitive."
-)
-
-
-_SCHEMA_LITERAL = (
-    "A sensitive position can't list values (`enum`, `const`, `examples`): they'd be written into the workflow in "
-    "plain text. Leave them out; check the value where it's used instead."
+_TYPED_HIDDEN = "This value isn't valid. Details aren't shown for a field marked sensitive."
+_QUOTES_NOTHING = frozenset(  # what these say is fixed, or comes from the step type: any other code may quote a value
+    {
+        "connection.invalid",
+        "subflow.csv_target",
+        "subflow.unknown",
+        "template.not_string",
+        "value.kind_not_allowed",
+        "value.literal_only",
+        "value.reserved_key",
+    }
 )
 _CSV_HEADER = "Another column already has this header: each header maps to one column."
 _CSV_NAME = "Another column already has this name: each column is one field of a row."
@@ -274,77 +285,28 @@ _CSV_TARGET = "This workflow takes a CSV file, which only a start with an upload
 _RESERVED_FIX = "Rename the key: a run's data never holds `$claim`."
 
 
-_RUN_ROOTS = frozenset((*cel_check.ROOTS, *cel_check.ITEM_ROOTS))
-
-
-def _cel_writes(expr: str) -> bool:
-    """Whether a CEL expression writes a fixed value. One that reads no run data (none of its free identifiers is a
-    root: a comprehension's own variable isn't free, and `string` or `int` is a built-in type) gives the same value
-    every run, the functions being pure: written into the workflow as a literal would be, refused wherever the caller
-    found a part could be marked. One that doesn't parse is reported where it's checked."""
-    try:
-        parsed = cel_runtime.parse(expr)
-    except cel_runtime.CompileError:
-        return False
-    names = cel_ast.global_idents(parsed.expr)
-    return not any(n.lstrip(".").split(".")[0] in _RUN_ROOTS for n in names)  # `.trigger`: the root, from the top
-
-
-def _writes_sensitive(value: Value, root: Mapping[str, Any], pointer: Pointer) -> bool:
-    """Whether a value envelope writes a literal at a sensitive position (§3.8), read from the config's root as a
-    literal written in place is (a tuple position, a union's branches, a pattern, a local `$ref`; never one resolved
-    subschema, which those defeat): the literal itself or a reference's default, at it or holding a part the schema
-    marks; a template's default or text (all of it, without a reference); a CEL expression that reads no run data
-    (`_cel_writes`), where a part may be marked. Null and the empty string are written too; empty text beside a
-    reference writes nothing."""
-    marked = is_marked(root, pointer)
-    if isinstance(value, LiteralValue):
-        return marked or bool(marked_positions_at(value.value, root, pointer))
-    if isinstance(value, RefValue):
-        return value.has_default and (marked or bool(marked_positions_at(value.default, root, pointer)))
-    if isinstance(value, CelValue):
-        return may_hold_marked(root, pointer) and _cel_writes(value.expr)
-    refs = [p for p in value.parts if isinstance(p, TemplateRef)]
-    text = "".join(p for p in value.parts if isinstance(p, str))
-    return marked and (not refs or bool(text) or any(p.default is not None for p in refs))
-
-
-_SCHEMA_LITERALS = ("default", "enum", "const", "examples")  # what a schema writes of its instances
-
-
 def _sensitive_schema_literals(label: str, schema: Mapping[str, Any]) -> list[Diagnostic]:
     """A literal a schema writes — a `default`, an `enum`'s values, a `const`, `examples` — at a position it marks
     sensitive, or holding a part it does (engine 2b spec §3.8): a secret written into the version, even null or empty;
     an omitted one is what's allowed. Each is found where it's written: nested, in a union's branch, or in a definition
-    that a sensitive position reaches through a local `$ref`. A start form masks a sensitive field's enum and default,
-    but that never protected the published graph; versions published before this rule keep their masking."""
-    found: dict[tuple[str, str], None] = {}  # (where, keyword), in document order
-    seen: set[tuple[str, bool]] = set()
+    that a sensitive position reaches through a local `$ref`; and wherever the mark itself is written. A start form
+    masks a sensitive field's enum and default, but that never protected the published graph; versions published before
+    this rule keep their masking."""
+    return [schema_write(label, where, key) for where, key in covered_literals(schema)]
 
-    def instances(node: Mapping[str, Any], key: str) -> list[Any]:
-        value = node[key]
-        return list(value) if key in ("enum", "examples") and isinstance(value, list) else [value]
 
-    def walk(node: Any, path: str, inherited: bool) -> None:
-        if not isinstance(node, Mapping) or (path, inherited) in seen:
-            return
-        seen.add((path, inherited))
-        here = inherited or any(b.get(SENSITIVE) is True for b in expand(node, schema))
-        for key in _SCHEMA_LITERALS:
-            if key in node and (here or any(marked_positions(v, node, schema) for v in instances(node, key))):
-                found[(path, key)] = None
-        for suffix, sub in subschemas(node):
-            walk(sub, path + suffix, here)
-        ref = node.get("$ref")
-        if here and isinstance(ref, str) and ref.startswith(REF_PREFIX):  # the definition, sensitive from here
-            walk(resolve(schema, ref), ref[1:], True)
-
-    walk(schema, "", False)
+def _unread_marks(label: str, schema: Mapping[str, Any]) -> list[Diagnostic]:
+    """A sensitive mark nothing would read (`sensitive.unread_marks`): what it covers would be shown."""
+    unread, too_deep = unread_marks(schema)
+    found = [
+        (where, f"`{SENSITIVE}` isn't read under `{keyword}`: mark the field where it is declared.")
+        for where, keyword in unread
+    ]
+    if too_deep:
+        found.append(("", f"This schema nests too deep for `{SENSITIVE}` to be read."))
     return [
-        Diagnostic(code="sensitive.default", field=f"/settings/{label}{where}", message=_SENSITIVE_LITERAL)
-        if key == "default"
-        else Diagnostic(code="sensitive.literal", field=f"/settings/{label}{where}/{key}", message=_SCHEMA_LITERAL)
-        for where, key in found
+        Diagnostic(code="settings.unsupported_keyword", field=f"/settings/{label}{where}", message=message)
+        for where, message in found
     ]
 
 
@@ -385,14 +347,9 @@ def _settings(graph: Graph) -> list[Diagnostic]:
     for label, schema in (("input_schema", st.input_schema), ("vars_schema", st.vars_schema)):
         try:
             Draft202012Validator.check_schema(schema)
-        except SchemaError as e:
-            out.append(
-                Diagnostic(
-                    code="settings.invalid_schema",
-                    field=f"/settings/{label}",
-                    message=f"Not a valid JSON Schema: {e.message}",
-                )
-            )
+        except SchemaError as e:  # its message quotes what's written, which a mark may cover
+            message = _SCHEMA_HIDDEN if holds_mark(schema) else f"Not a valid JSON Schema: {e.message}"
+            out.append(Diagnostic(code="settings.invalid_schema", field=f"/settings/{label}", message=message))
             continue
         if schema.get("type", "object") != "object":
             out.append(
@@ -411,13 +368,16 @@ def _settings(graph: Graph) -> list[Diagnostic]:
             for where in regexes
         ]
         # Tenant-authored schemas: only resolvable local $refs, so validation can never raise (see schema_refs).
+        unresolvable = ref_problems(schema)
         out += [
             Diagnostic(code="settings.unresolvable_ref", field=f"/settings/{label}", message=f"{problem}.")
-            for problem in ref_problems(schema)
+            for problem in unresolvable
         ]
+        if not unresolvable:
+            out += _unread_marks(label, schema)
     for label, schema in (("input_schema", st.input_schema), ("vars_schema", st.vars_schema)):
-        if not any((d.field or "").startswith(f"/settings/{label}") for d in out):
-            out += _sensitive_schema_literals(label, schema)
+        refused = any((d.field or "").startswith(f"/settings/{label}") for d in out)
+        out += (unread_schema_writes if refused else _sensitive_schema_literals)(label, schema)
     out += _csv_declaration(st.csv)
     props = st.input_schema.get("properties")
     out += [
@@ -471,9 +431,12 @@ def _settings(graph: Graph) -> list[Diagnostic]:
 
 
 class _Validator:
-    def __init__(self, graph: Graph, s: Structure, ctx: ValidationContext, settings_ok: bool) -> None:
+    def __init__(
+        self, graph: Graph, s: Structure, ctx: ValidationContext, settings_ok: bool, vars_usable: bool
+    ) -> None:
         self.g, self.s, self.ctx = graph, s, ctx
         self.diags: list[Diagnostic] = []
+        self.typed: dict[uuid.UUID, set[str]] = {}  # step -> the places its `sensitive.literal`s name
         self.live = {r: lv.analyze_region(s, r) for r in s.regions}
         self.desc = _descendants(s)
         self.out_schema: dict[uuid.UUID, Mapping[str, Any] | None] = {}
@@ -483,12 +446,9 @@ class _Validator:
         self.output_schema: dict[str, Any] = {}
         self.deferred: list[tuple[uuid.UUID, Pointer, Value | ValueSyntaxError]] = []  # every loop's `collect`
         self.step_schemas: dict[str, dict[str, Any]] = {}
-        vars_schema = graph.settings.vars_schema
-        props = vars_schema.get("properties") if settings_ok else None
-        self.vars: dict[str, Any] = dict(props) if isinstance(props, Mapping) else {}
-        self.vars_root: dict[str, Any] = {"type": "object", "properties": self.vars, "additionalProperties": False}
-        if settings_ok and isinstance(vars_schema.get("$defs"), Mapping):
-            self.vars_root["$defs"] = vars_schema["$defs"]
+        self.vars_root = declared_root(graph.settings.vars_schema, settings_ok)
+        self.vars: dict[str, Any] = self.vars_root["properties"]
+        self.written_vars = written_root(graph.settings.vars_schema, vars_usable)
         # A sensitive variable has no default (§3.8): it's null until a step sets it. Unless its type allows null,
         # every read must come after a step sure to have set it.
         self.unset = {
@@ -546,6 +506,7 @@ class _Validator:
         self._waits()
         self._outputs()
         self._failure_handler()
+        self._hide_typed()
 
     # ---- per node -------------------------------------------------------------------------------------------
 
@@ -639,12 +600,39 @@ class _Validator:
     def _value_root(
         self, n: GraphNode, spec: NodeTypeSpec, pointer: Pointer
     ) -> tuple[Mapping[str, Any] | None, Pointer]:
-        if spec.ref == C.SET_VARIABLES and pointer[0] == "assignments":
-            return self.vars_root, pointer[1:]
-        if spec.ref == C.RUN_WORKFLOW and pointer[0] == "input":
-            info = self._subflow(n)
-            return (info.input_schema if info else None), pointer[1:]
-        return spec.config_schema, pointer
+        info = self._subflow(n) if spec.ref == C.RUN_WORKFLOW else None
+        return value_root(spec, pointer, self.vars_root, info.input_schema if info else None)
+
+    def _sensitive_writes(self, n: GraphNode, spec: NodeTypeSpec) -> None:
+        found = node_writes(n, spec, self.written_vars, child_schema(n, spec, self.ctx))
+        self.typed[n.id] = {d.field for d in found if d.field is not None}
+        self.diags += found
+
+    def _hide_typed(self) -> None:
+        """A value typed at a sensitive place is in no diagnostic: any other one at or under such a place loses its
+        details, unless its message never quotes any, and names the outermost place, since a key under it may be
+        typed too. A formula's record at or under such a place is dropped for the same reason: its field would name
+        the key, and a graph with a typed value publishes nothing that could need the record."""
+        typed = {str(node): places for node, places in self.typed.items()}
+
+        def reported(node: str | None, field: str) -> str | None:
+            places = typed.get(node) if node is not None else None
+            if not places:
+                return None
+            parts = field.split("/")
+            return next((p for p in ("/".join(parts[: k + 1]) for k in range(len(parts))) if p in places), None)
+
+        self.expressions = [r for r in self.expressions if reported(r.node, r.field) is None]
+        for i, d in enumerate(self.diags):
+            if d.node is None or d.field is None or d.code.startswith("sensitive."):
+                continue
+            place = reported(str(d.node), d.field)
+            if place is not None:
+                self.diags[i] = (
+                    dataclasses.replace(d, field=place)
+                    if d.code in _QUOTES_NOTHING
+                    else dataclasses.replace(d, field=place, message=_TYPED_HIDDEN, fix=None)
+                )
 
     def _check_literals(self, n: GraphNode, spec: NodeTypeSpec) -> None:
         for key, value in n.config.items():  # the handle marker is Dewpoint's (engine 2b spec §3.2)
@@ -652,7 +640,7 @@ class _Validator:
                 self.err("value.reserved_key", RESERVED, node=n.id, fld=pointer_str((key,)), fix=_RESERVED_FIX)
         stripped, envelopes = strip_values(n.config)
         self._schema_errors(n.id, "", spec.config_schema, stripped, envelopes)
-        self._sensitive_literals(n, spec, stripped, envelopes)
+        self._sensitive_writes(n, spec)
         props = spec.config_schema.get("properties")
         for name, prop in props.items() if isinstance(props, Mapping) else ():
             kinds = prop.get(KINDS) if isinstance(prop, Mapping) else None
@@ -697,26 +685,6 @@ class _Validator:
                 self.err("connection.invalid", _CONNECTION_INVALID, node=n.id, fld=pointer_str((name,)))
                 continue
             self.connections.append((str(n.id), pointer_str((name,)), named, wanted))
-
-    def _sensitive_literals(self, n: GraphNode, spec: NodeTypeSpec, stripped: Any, envelopes: list[Pointer]) -> None:
-        """Config written as literals where a schema marks it sensitive (engine 2b spec §3.8): the node's own config,
-        a variable an assignment writes, a child's input. Envelopes are checked where they're resolved (`_value`)."""
-        own: Any = stripped
-        parts: list[tuple[str, Any, Mapping[str, Any] | None]] = []
-        if isinstance(stripped, dict) and spec.ref == C.SET_VARIABLES:
-            own = {k: v for k, v in stripped.items() if k != "assignments"}
-            parts.append(("/assignments", stripped.get("assignments"), self.vars_root))
-        elif isinstance(stripped, dict) and spec.ref == C.RUN_WORKFLOW:
-            own = {k: v for k, v in stripped.items() if k != "input"}
-            info = self._subflow(n)
-            parts.append(("/input", stripped.get("input"), info.input_schema if info else None))
-        parts.append(("", own, spec.config_schema))
-        for prefix, value, schema in parts:
-            depth = prefix.count("/")
-            holes = {pointer_str(p[depth:]) for p in envelopes if pointer_str(p[:depth]) == prefix}
-            if isinstance(schema, Mapping):
-                for where in marked_positions(value, schema, holes=holes):
-                    self.err("sensitive.literal", _SENSITIVE_LITERAL, node=n.id, fld=prefix + where)
 
     def _schema_errors(
         self, node: uuid.UUID, prefix: str, schema: Mapping[str, Any], instance: Any, envelopes: list[Pointer]
@@ -776,8 +744,6 @@ class _Validator:
                 fld=site.field,
             )
             return None
-        if root is not None and _writes_sensitive(value, root, pointer):
-            self.err("sensitive.literal", _SENSITIVE_LITERAL, node=site.node, fld=site.field)
         if isinstance(value, LiteralValue):
             self._check_instance(site, target, value.value)
             return Resolved({"type": literal_type(value.value)}, False)
@@ -1263,13 +1229,16 @@ def picker_problems(diagnostics: Sequence[Diagnostic]) -> bool:
 @dataclass(frozen=True)
 class Analysis:
     """The validator's analysis, for the questions validation itself
-    doesn't ask: what a field can read (B6, `scope.py`). `validator` is None when the graph's structure stops it."""
+    doesn't ask: what a field can read (B6, `scope.py`). `validator` is None when the graph's structure stops it.
+    `writes` is what the steps the validator doesn't check write at sensitive positions: every step when it's None,
+    else those left out of the structure because another has their id or key."""
 
     settings: tuple[Diagnostic, ...]
     pickers: tuple[tuple[str, str, str, uuid.UUID, tuple[str, ...]], ...]
     structural: tuple[Diagnostic, ...]
     structure: Structure | None
     validator: _Validator | None
+    writes: tuple[Diagnostic, ...] = ()
 
 
 def analyze(graph: Graph, ctx: ValidationContext) -> Analysis:
@@ -1280,23 +1249,26 @@ def analyze(graph: Graph, ctx: ValidationContext) -> Analysis:
     else:
         pickers = []
     structure, structural = analyze_structure(graph, ctx.catalog)
+    codes = ("settings.invalid_schema", "settings.unresolvable_ref", "settings.unsupported_keyword")
+    unusable = [d.field or "" for d in settings if d.code in codes]
+    vars_usable = not any(where.startswith("/settings/vars_schema") for where in unusable)
+    unchecked = [n for n in graph.nodes if structure is None or structure.nodes.get(n.id) is not n]
+    writes = tuple(graph_writes(graph.model_copy(update={"nodes": tuple(unchecked)}), ctx, vars_usable))
     if structure is None:
-        return Analysis(tuple(settings), tuple(pickers), tuple(structural), None, None)
-    unusable = ("settings.invalid_schema", "settings.unresolvable_ref", "settings.unsupported_keyword")
-    settings_ok = not any(d.code in unusable for d in settings)
-    v = _Validator(graph, structure, ctx, settings_ok)
+        return Analysis(tuple(settings), tuple(pickers), tuple(structural), None, None, writes)
+    v = _Validator(graph, structure, ctx, not unusable, vars_usable)
     v.run()
-    return Analysis(tuple(settings), tuple(pickers), tuple(structural), structure, v)
+    return Analysis(tuple(settings), tuple(pickers), tuple(structural), structure, v, writes)
 
 
 def validate(graph: Graph, ctx: ValidationContext) -> ValidationResult:
     a = analyze(graph, ctx)
     node_refs = tuple(sorted({n.type for n in graph.nodes}))
     if a.structure is None or a.validator is None:
-        return ValidationResult(tuple([*a.settings, *a.structural]), node_refs)
+        return ValidationResult(tuple([*a.settings, *a.structural, *a.writes]), node_refs)
     v = a.validator
     return ValidationResult(
-        diagnostics=tuple([*a.settings, *a.structural, *v.diags]),
+        diagnostics=tuple([*a.settings, *a.structural, *v.diags, *a.writes]),
         node_refs=node_refs,
         subflow_pins=dict(v.pins),
         failure_handler_version_id=v.failure_handler_version_id,

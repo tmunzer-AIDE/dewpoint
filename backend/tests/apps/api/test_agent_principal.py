@@ -96,6 +96,7 @@ SCOPE_TABLE: dict[tuple[str, str], tuple[str, ...] | None] = {
     ("GET", WF + "/versions/{version_id}"): (READ,),
     ("POST", WF + "/activate"): NOT_FOR_AGENTS,
     ("GET", WF + "/export"): (READ,),
+    ("GET", WF + "/sensitive-values"): (READ,),
     ("POST", WF + "/input-options"): (RUN,),
     ("POST", WF + "/runs"): (RUN,),
     ("GET", WF + "/start-form"): (RUN,),

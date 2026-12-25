@@ -6087,6 +6087,69 @@
         "title": "SeedPrefillOut",
         "type": "object"
       },
+      "SensitiveValueOut": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node"
+          }
+        },
+        "required": [
+          "node",
+          "field"
+        ],
+        "title": "SensitiveValueOut",
+        "type": "object"
+      },
+      "SensitiveValuesOut": {
+        "additionalProperties": false,
+        "description": "Where a draft, or a published version, holds a value typed into a field marked sensitive. Never the value.",
+        "properties": {
+          "draft_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Revision"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/SensitiveValueOut"
+            },
+            "title": "Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "draft_revision",
+          "fields"
+        ],
+        "title": "SensitiveValuesOut",
+        "type": "object"
+      },
       "SessionOut": {
         "additionalProperties": false,
         "properties": {
@@ -13289,6 +13352,77 @@
         "summary": "Create Schedule",
         "tags": [
           "schedules"
+        ]
+      }
+    },
+    "/api/v1/t/{tenant_id}/workflows/{workflow_id}/sensitive-values": {
+      "get": {
+        "description": "Where the saved draft, or with `version_id` that published version, holds a value typed into a field marked\nsensitive: each place once, by its step and field, never the value. A version is checked against the step types\nand sub-workflows of today. A graph that can't be read is refused: an empty list says it was checked.",
+        "operationId": "sensitive_values_api_v1_t__tenant_id__workflows__workflow_id__sensitive_values_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensitiveValuesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sensitive Values",
+        "tags": [
+          "workflows"
         ]
       }
     },

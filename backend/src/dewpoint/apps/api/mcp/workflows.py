@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """The tools that list, read, create, save and validate workflows."""
 
+import uuid
 from typing import Any
+
+from pydantic import ValidationError
 
 from dewpoint.apps.api.mcp.inprocess import Api, Segment
 from dewpoint.apps.api.mcp.tool import (
@@ -11,17 +14,22 @@ from dewpoint.apps.api.mcp.tool import (
     answer,
     arguments_schema,
     cut,
-    refusal,
     revision_schema,
     tenant,
 )
+from dewpoint.apps.api.responses import SensitiveValuesOut
 
 MAX_WORKFLOWS = 100
 MAX_READS = 3  # of a draft that changes while it is checked
+MAX_PLACES = 50  # listed, of those where a value was typed into a sensitive field
 
-_SENSITIVE_VALUE = (
+_SENSITIVE_DRAFT = (
     "This draft holds a value typed into a field marked sensitive. A person must remove it, or replace it with a "
     "reference, in Dewpoint before an agent can read the draft."
+)
+_SENSITIVE_VERSION = (
+    "This version holds a value typed into a field marked sensitive, so an agent can't read it. A version never "
+    "changes: a person must correct the draft in Dewpoint and publish it as a new version."
 )
 
 
@@ -36,35 +44,53 @@ async def _list_workflows(api: Api, arguments: dict[str, Any]) -> object:
 async def _get_workflow(api: Api, arguments: dict[str, Any]) -> object:
     path = ("api", "v1", "t", tenant(), "workflows", arguments["workflow_id"])
     if "version_id" in arguments:
-        return answer(await api.get(*path, "versions", arguments["version_id"]))
+        return await _checked_version(api, path, arguments["version_id"])
     return await _checked_draft(api, path)
 
 
+def _listed(fields: list[dict[str, Any]]) -> dict[str, Any]:
+    """The first of `fields`, and how many more there are, if any."""
+    more = len(fields) - MAX_PLACES
+    return {"fields": fields[:MAX_PLACES], **({"more": more} if more > 0 else {})}
+
+
+async def _checked_version(api: Api, path: tuple[Segment, ...], version_id: uuid.UUID) -> object:
+    """The version, once it has been checked: it never changes, so what was checked is what is returned."""
+    _, fields = await _sensitive_values(api, path, version_id)
+    if fields:
+        raise ToolError("sensitive_value", _SENSITIVE_VERSION, _listed(fields))
+    return answer(await api.get(*path, "versions", version_id))
+
+
 async def _checked_draft(api: Api, path: tuple[Segment, ...]) -> dict[str, Any]:
-    """The workflow, once the export has checked the very draft it holds. The export checks what is saved when it is
-    asked, so the workflow is read on both sides of it: at one revision, what was checked is what is returned."""
+    """The workflow, once the very draft it holds has been checked: the check says which revision it was of, and a
+    draft saved since is checked again."""
     for _ in range(MAX_READS):
-        revision = answer(await api.get(*path))["draft_revision"]
-        fields = await _sensitive_fields(api, path)
+        revision, fields = await _sensitive_values(api, path)
         if fields:
-            details = {"draft_revision": revision, "fields": fields}
-            raise ToolError("sensitive_value", _SENSITIVE_VALUE, details)
+            raise ToolError("sensitive_value", _SENSITIVE_DRAFT, {"draft_revision": revision, **_listed(fields)})
         workflow: dict[str, Any] = answer(await api.get(*path))
         if workflow["draft_revision"] == revision:
             return workflow
     raise ToolError("draft_changing", "The draft kept changing while it was read. Try again.")
 
 
-async def _sensitive_fields(api: Api, path: tuple[Segment, ...]) -> list[dict[str, Any]]:
-    """Where the saved draft holds a value typed into a field marked sensitive, as its export says when refusing it.
-    The step is None for a value in the workflow's settings. Any other answer means the check wasn't made: a ToolError,
-    never an empty list."""
-    response = await api.get(*path, "export")
-    if response.status_code != 422 or refusal(response).get("error") != "not_portable":
-        answer(response)  # raises unless the draft was exported
-        return []
-    problems = response.json()["problems"]
-    return [{"step": p["node"], "field": p["field"]} for p in problems if p["reason"] == "sensitive_literal"]
+async def _sensitive_values(
+    api: Api, path: tuple[Segment, ...], version_id: uuid.UUID | None = None
+) -> tuple[int | None, list[dict[str, Any]]]:
+    """The draft's revision (None for a version), and where it holds a value typed into a field marked sensitive: the
+    step is None for the workflow's settings. Raises when the route answers anything but that check: an empty list
+    always means it was made."""
+    params = {} if version_id is None else {"version_id": str(version_id)}
+    response = await api.get(*path, "sensitive-values", params=params)
+    body = answer(response)
+    try:
+        found = SensitiveValuesOut.model_validate(body)
+    except ValidationError:
+        raise RuntimeError("the check for sensitive values gave an unexpected answer") from None
+    if response.status_code != 200 or (found.draft_revision is None) != (version_id is not None):
+        raise RuntimeError("the check for sensitive values gave an unexpected answer")
+    return found.draft_revision, [{"step": place.node, "field": place.field} for place in found.fields]
 
 
 async def _create_workflow(api: Api, arguments: dict[str, Any]) -> object:
@@ -102,10 +128,10 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         name="get_workflow",
         description="One workflow: its draft graph, `draft_revision` and `active_version_id`. With `version_id`, "
-        "that published version and its graph instead. Read it before changing a draft. A draft holding a value typed "
-        "into a field marked sensitive is not shown: a person must remove it, or replace it with a reference, first. "
-        "Dewpoint can fully check only a draft that has no other problem: when validate_draft reports any, such a "
-        "value may still be shown. Never repeat one, and never type a secret into a draft: use a connection.",
+        "that published version and its graph instead. Read it before changing a draft. A draft or a version holding a "
+        "value typed into a field marked sensitive is not shown. In a draft, a person must remove it, or replace it "
+        "with a reference, first. A version never changes, so it stays refused: read the draft, or a version published "
+        "once it was corrected. Never repeat such a value, and never type a secret into a draft: use a connection.",
         scopes=("read",),
         read_only=True,
         schema=arguments_schema(

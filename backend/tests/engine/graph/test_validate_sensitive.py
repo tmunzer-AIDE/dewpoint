@@ -97,7 +97,7 @@ def test_a_template_writing_text_beside_a_reference_is_refused(token: Any) -> No
 
 def test_a_formula_deeper_than_its_ast_decodes_is_invalid_at_a_sensitive_field() -> None:
     g = G().node("s", SEND, {"token": cel(nested_maps(17))})
-    assert diagnostics(g) == [("cel.invalid", "/token")]
+    assert diagnostics(g) == [("sensitive.literal", "/token"), ("cel.invalid", "/token")]  # unread: taken as typed in
 
 
 def test_a_template_of_references_and_a_formula_that_reads_the_run_are_fine() -> None:
@@ -153,26 +153,33 @@ def test_a_default_or_a_fixed_formula_holding_a_sensitive_part_is_refused(
 
 
 @pytest.mark.parametrize(
-    ("schema", "value", "refused"),
+    ("schema", "value"),
     [
-        ({"type": ["array", "null"], "items": SECRET}, cel('["k3y-value"]'), True),
-        ({"type": ["array", "null"], "prefixItems": [SECRET]}, cel('["k3y-value"]'), True),
-        ({"type": ["object", "null"], "additionalProperties": SECRET}, cel('{"k": "k3y-value"}'), True),
-        ({"type": ["object", "null"], "propertyNames": {"x-sensitive": True}}, cel('{"k3y-value": 1}'), True),
-        ({"anyOf": [{"type": "null"}, LOGIN]}, cel('{"user": "ops"}'), True),
-        ({"type": ["string", "null"], "not": {"type": "integer", "x-sensitive": True}}, cel('"plain"'), False),
-        ({"type": ["string", "null"], "not": {"type": "integer", "x-sensitive": True}}, "plain", False),
+        ({"type": ["array", "null"], "items": SECRET}, cel('["k3y-value"]')),
+        ({"type": ["array", "null"], "prefixItems": [SECRET]}, cel('["k3y-value"]')),
+        ({"type": ["object", "null"], "additionalProperties": SECRET}, cel('{"k": "k3y-value"}')),
+        ({"type": ["object", "null"], "propertyNames": {"x-sensitive": True}}, cel('{"k3y-value": 1}')),
+        ({"anyOf": [{"type": "null"}, LOGIN]}, cel('{"user": "ops"}')),
     ],
 )
 def test_a_fixed_formula_is_refused_where_the_literal_rules_could_mark_a_part(
-    schema: dict[str, Any], value: Any, refused: bool
+    schema: dict[str, Any], value: Any
 ) -> None:
     """The rules a literal is checked with (`marked_positions`): a part under a property, `additionalProperties`,
-    `items` or a tuple position, a union's branch, or a map whose keys are sensitive. A keyword they don't read, as
-    `not`, marks no part of the value."""
+    `items` or a tuple position, a union's branch, or a map whose keys are sensitive."""
     g = G().node("v", SET, {"assignments": {"x": value}})
     g.settings = {"vars_schema": {"type": "object", "properties": {"x": {**schema, "default": None}}}}
-    assert diagnostics(g) == ([("sensitive.literal", "/assignments/x")] if refused else [])
+    assert diagnostics(g) == [("sensitive.literal", "/assignments/x")]
+
+
+@pytest.mark.parametrize("value", [cel('"plain"'), "plain"])
+def test_a_mark_under_a_keyword_the_literal_rules_dont_read_is_refused(value: Any) -> None:
+    schema = {"type": ["string", "null"], "not": {"type": "integer", "x-sensitive": True}, "default": None}
+    g = G().node("v", SET, {"assignments": {"x": value}})
+    g.settings = {"vars_schema": {"type": "object", "properties": {"x": schema}}}
+    found = diagnostics(g)
+    assert found[0] == ("settings.unsupported_keyword", "/settings/vars_schema/properties/x/not")
+    assert ("sensitive.literal", "/assignments/x") in found
 
 
 def test_a_reference_without_a_default_and_plain_literals_are_fine() -> None:

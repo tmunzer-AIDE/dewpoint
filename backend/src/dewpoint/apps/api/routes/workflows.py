@@ -19,6 +19,7 @@ from dewpoint.apps.api.responses import (
     PublishedOut,
     SamplesOut,
     ScopeOut,
+    SensitiveValuesOut,
     ValidationOut,
     VersionDetailOut,
     VersionOut,
@@ -493,6 +494,9 @@ async def export(
     approximated, when that can't be done for certain (4b ruling 18), or when the draft holds a value written into a
     field marked sensitive, which the file would carry (ledger M25): every reason at once, by the validator's rule."""
     wf = await _get(db, ctx, workflow_id)
+    checked = await workflow_ops.check_draft(db, ctx.tenant_id, wf.draft, settings)
+    if checked.graph is None:  # it can't be read, so nothing says what was typed in it
+        raise HTTPException(422, detail={"error": "invalid"})
     schemas = await _config_schemas(db, wf.draft)
     problems: list[portable.Problem] = []
     found: list[tuple[portable.Site, str]] = []
@@ -500,12 +504,37 @@ async def export(
         found = portable.held(wf.draft, schemas)
     except portable.NotPortableError as e:
         problems.extend(e.problems)
-    checked = await workflow_ops.check_draft(db, ctx.tenant_id, wf.draft, settings)
     problems.extend(portable.sensitive_problems(checked.diagnostics))
     if problems:
         raise _not_portable(portable.NotPortableError(problems))
     labels = await _labels(db, ctx.tenant_id, found)
     return portable.export_document(wf.name, wf.draft, schemas, labels)
+
+
+@router.get("/t/{tenant_id}/workflows/{workflow_id}/sensitive-values", response_model=SensitiveValuesOut)
+async def sensitive_values(
+    workflow_id: uuid.UUID,
+    version_id: uuid.UUID | None = None,
+    ctx: TenantContext = Depends(require(P.WORKFLOW_VIEW)),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, object]:
+    """Where the saved draft, or with `version_id` that published version, holds a value typed into a field marked
+    sensitive: each place once, by its step and field, never the value. A version is checked against the step types
+    and sub-workflows of today. A graph that can't be read is refused: an empty list says it was checked."""
+    wf = await _get(db, ctx, workflow_id)
+    graph = wf.draft
+    revision: int | None = wf.draft_revision
+    if version_id is not None:
+        found = await service.get_version(db, wf.id, version_id)
+        if found is None:
+            raise HTTPException(404, detail={"error": "not_found"})
+        graph, revision = found.graph, None
+    checked = await workflow_ops.check_draft(db, ctx.tenant_id, graph, settings)
+    if checked.graph is None:
+        raise HTTPException(422, detail={"error": "invalid"})
+    places = dict.fromkeys((p.node, p.field) for p in portable.sensitive_problems(checked.diagnostics))
+    return {"draft_revision": revision, "fields": [{"node": node, "field": field} for node, field in places]}
 
 
 @router.post("/t/{tenant_id}/workflows/import", status_code=201, response_model=WorkflowDetailOut)

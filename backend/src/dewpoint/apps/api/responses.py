@@ -396,6 +396,18 @@ class WorkflowDocument(_Answer):
     bindings: list[Binding] = Field(max_length=MAX_BINDINGS)
 
 
+class SensitiveValueOut(_Answer):
+    node: str | None  # the step's id; None for the workflow's settings
+    field: str | None  # a JSON pointer, as a diagnostic's
+
+
+class SensitiveValuesOut(_Answer):
+    """Where a draft, or a published version, holds a value typed into a field marked sensitive. Never the value."""
+
+    draft_revision: int | None  # the revision that was checked; None when a version was
+    fields: list[SensitiveValueOut]
+
+
 class ActivatedOut(_Answer):
     active_version_id: str
     number: int

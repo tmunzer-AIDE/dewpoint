@@ -1529,6 +1529,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/t/{tenant_id}/workflows/{workflow_id}/sensitive-values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sensitive Values
+         * @description Where the saved draft, or with `version_id` that published version, holds a value typed into a field marked
+         *     sensitive: each place once, by its step and field, never the value. A version is checked against the step types
+         *     and sub-workflows of today. A graph that can't be read is refused: an empty list says it was checked.
+         */
+        get: operations["sensitive_values_api_v1_t__tenant_id__workflows__workflow_id__sensitive_values_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/t/{tenant_id}/workflows/{workflow_id}/start-form": {
         parameters: {
             query?: never;
@@ -3800,6 +3822,23 @@ export interface components {
             state: "prefilled" | "typed";
             /** Value */
             value: unknown;
+        };
+        /** SensitiveValueOut */
+        SensitiveValueOut: {
+            /** Field */
+            field: string | null;
+            /** Node */
+            node: string | null;
+        };
+        /**
+         * SensitiveValuesOut
+         * @description Where a draft, or a published version, holds a value typed into a field marked sensitive. Never the value.
+         */
+        SensitiveValuesOut: {
+            /** Draft Revision */
+            draft_revision: number | null;
+            /** Fields */
+            fields: components["schemas"]["SensitiveValueOut"][];
         };
         /** SessionOut */
         SessionOut: {
@@ -7533,6 +7572,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sensitive_values_api_v1_t__tenant_id__workflows__workflow_id__sensitive_values_get: {
+        parameters: {
+            query?: {
+                version_id?: string | null;
+            };
+            header?: never;
+            path: {
+                workflow_id: string;
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SensitiveValuesOut"];
                 };
             };
             /** @description Validation Error */
