@@ -5,7 +5,8 @@ recursion, so it is reported as a problem instead of raising during validation."
 
 import re
 from collections.abc import Iterator, Mapping
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Final
 
 PREFIX = "#/$defs/"
 # JSON Pointer escapes (~0 ~1) and percent-encoding would make validators resolve a different name than we look up.
@@ -118,3 +119,61 @@ def ref_problems(schema: Any) -> list[str]:
         if cyclic(name):
             return [f"/$defs/{name}: `$ref` cycle that never descends into the data"]
     return []
+
+
+MAX_PARTS: Final = 10_000
+MAX_DEPTH: Final = 64  # the nesting cap of the document itself (`graph.model.MAX_DEPTH`)
+
+
+@dataclass(frozen=True)
+class Extent:
+    parts: int  # subschemas once every local `$ref` is written out; exact up to MAX_PARTS, then MAX_PARTS + 1
+    depth: int  # deepest nesting once written out; exact up to MAX_DEPTH, then MAX_DEPTH + 1
+
+
+def _own(body: Any, defs: Mapping[str, Any]) -> tuple[int, int, list[tuple[str, int]]]:
+    """The parts and depth of one schema as written, and each reference it holds to a definition with the depth it
+    is written at. `$defs` is not walked: a definition counts where a reference reaches it."""
+    parts, depth, refs = 0, 0, []
+    pending = [(body, 1)]
+    while pending:
+        node, level = pending.pop()
+        parts, depth = parts + 1, max(depth, level)
+        if not isinstance(node, Mapping) or level > MAX_DEPTH or parts > MAX_PARTS:
+            continue  # over a limit already: what lies deeper changes nothing
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith(PREFIX) and ref[len(PREFIX) :] in defs:
+            refs.append((ref[len(PREFIX) :], level))
+        pending += [(sub, level + 1) for suffix, sub in subschemas(node) if not suffix.startswith("/$defs/")]
+    return parts, depth, refs
+
+
+def extent(schema: Any) -> Extent:
+    """The size of `schema` written out in full: what a validator walks for a value, and a reader for the schema.
+    Definitions that refer to one another several times multiply (two references at each of 40 levels write out
+    2**40 parts from 1 KB), so each definition is sized once, after those it refers to. A reference back to a
+    definition being written out is one part and goes no deeper: a type that holds itself is as large as its data
+    (so a definition first sized inside such a loop may count for less than it writes out elsewhere). A definition
+    nothing refers to is measured too, and the largest wins: some readers walk every definition, used or not.
+    Linear in the schema, without recursion, and it takes any JSON."""
+    found = schema.get("$defs") if isinstance(schema, Mapping) else None
+    defs: Mapping[str, Any] = found if isinstance(found, Mapping) else {}
+    own: dict[str | None, tuple[int, int, list[tuple[str, int]]]] = {}
+    sized: dict[str | None, tuple[int, int]] = {}
+    # a definition's name, None for the schema itself, which is sized first
+    todo: list[tuple[str | None, bool]] = [*((name, False) for name in defs), (None, False)]
+    while todo:
+        unit, referred = todo.pop()
+        if unit in sized or (unit in own and not referred):
+            continue
+        if not referred:  # first those it refers to, then itself
+            own[unit] = _own(schema if unit is None else defs[unit], defs)
+            todo.append((unit, True))
+            todo += [(name, False) for name, _ in own[unit][2] if name not in own]
+            continue
+        parts, depth, refs = own[unit]
+        for name, level in refs:
+            more, deeper = sized.get(name, (1, 1))  # not sized yet: it is being written out above this one
+            parts, depth = parts + more, max(depth, level + deeper)
+        sized[unit] = min(parts, MAX_PARTS + 1), min(depth, MAX_DEPTH + 1)
+    return Extent(max(parts for parts, _ in sized.values()), max(depth for _, depth in sized.values()))

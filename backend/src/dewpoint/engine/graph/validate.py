@@ -77,7 +77,8 @@ from dewpoint.engine.graph.values import (
 from dewpoint.engine.handles import RESERVED, contains_marker
 from dewpoint.engine.registry import control as C
 from dewpoint.engine.registry.catalog import Catalog, NodeTypeSpec, marked_below_top
-from dewpoint.engine.schema_refs import ref_problems, subschemas
+from dewpoint.engine.schema_refs import MAX_DEPTH as MAX_SCHEMA_DEPTH
+from dewpoint.engine.schema_refs import MAX_PARTS, extent, ref_problems, subschemas
 from dewpoint.engine.sensitive import (
     SENSITIVE,
     all_elements,
@@ -341,10 +342,25 @@ def _csv_declaration(csv: CsvSettings | None) -> list[Diagnostic]:
     return out
 
 
+_SCHEMA_TOO_LARGE = (
+    f"Written out in full, this schema has more than {MAX_PARTS:,} parts. Refer to each definition fewer times."
+)
+_SCHEMA_TOO_DEEP = (
+    f"Written out in full, this schema nests more than {MAX_SCHEMA_DEPTH} levels deep. "
+    "Shorten its chains of references."
+)
+
+
 def _settings(graph: Graph) -> list[Diagnostic]:
     st = graph.settings
     out: list[Diagnostic] = []
     for label, schema in (("input_schema", st.input_schema), ("vars_schema", st.vars_schema)):
+        # First, and nothing else reads a schema this refuses: a validator, and our own readers, walk every part.
+        size = extent(schema)
+        if size.parts > MAX_PARTS or size.depth > MAX_SCHEMA_DEPTH:
+            message = _SCHEMA_TOO_LARGE if size.parts > MAX_PARTS else _SCHEMA_TOO_DEEP
+            out.append(Diagnostic(code="settings.schema_too_large", field=f"/settings/{label}", message=message))
+            continue
         try:
             Draft202012Validator.check_schema(schema)
         except SchemaError as e:  # its message quotes what's written, which a mark may cover
@@ -1249,7 +1265,12 @@ def analyze(graph: Graph, ctx: ValidationContext) -> Analysis:
     else:
         pickers = []
     structure, structural = analyze_structure(graph, ctx.catalog)
-    codes = ("settings.invalid_schema", "settings.unresolvable_ref", "settings.unsupported_keyword")
+    codes = (
+        "settings.invalid_schema",
+        "settings.unresolvable_ref",
+        "settings.unsupported_keyword",
+        "settings.schema_too_large",
+    )
     unusable = [d.field or "" for d in settings if d.code in codes]
     vars_usable = not any(where.startswith("/settings/vars_schema") for where in unusable)
     unchecked = [n for n in graph.nodes if structure is None or structure.nodes.get(n.id) is not n]
