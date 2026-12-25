@@ -531,11 +531,25 @@ def refusals(problem: str | None, settings: dict[str, Any]) -> list[tuple[str | 
     return [(d.field, d.message) for d in found if d.code == "settings.unsupported_keyword"]
 
 
+CHAINS = ("81 references", "one reference too many")  # as a workflow's own schema, refused whole for its depth
+
+
 @pytest.mark.parametrize("problem", [None, "a cycle"])
-@pytest.mark.parametrize("shape", UNREAD)
+@pytest.mark.parametrize("shape", [shape for shape in UNREAD if shape not in CHAINS])
 def test_a_mark_where_it_isnt_read_is_refused_and_every_assignment_reported(shape: str, problem: str | None) -> None:
     schema, where, message = UNREAD[shape]
     assert refusals(problem, {"vars_schema": schema}) == [(f"/settings/vars_schema{where}", message)]
+    assert assigning(problem, schema) == ASSIGNED
+
+
+@pytest.mark.parametrize("problem", [None, "a cycle"])
+@pytest.mark.parametrize("shape", CHAINS)
+def test_a_mark_behind_too_long_a_chain_is_refused_with_its_schema(shape: str, problem: str | None) -> None:
+    schema = UNREAD[shape][0]
+    g = G().node("n", SET, {"assignments": {"k": "tok"}})
+    g.settings = {"vars_schema": schema}
+    found = validate((broken_by(problem, g) if problem else g).build(), ValidationContext(catalog=CAT)).diagnostics
+    assert [d.field for d in found if d.code == "settings.schema_too_large"] == ["/settings/vars_schema"]
     assert assigning(problem, schema) == ASSIGNED
 
 

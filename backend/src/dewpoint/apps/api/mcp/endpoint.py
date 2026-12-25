@@ -72,6 +72,8 @@ INSTRUCTIONS = (
     "- `settings.outputs`, optional, names what a run returns, each a value as below. Variables that "
     "flow.set_variables sets are declared in settings.vars_schema, a JSON Schema too, each with a `default`, and read "
     "as `vars.<name>`.\n"
+    "- In those two schemas, a `$ref` names an entry of the schema's own `$defs`, and references may not multiply: "
+    "written out in full, a schema may have at most 10,000 parts and 64 levels.\n"
     '- A step that fails ends the run. To go on instead, give the step "options": {"on_error": "continue"}, or "port" '
     "to follow an extra port, `error`. Later steps read why at `steps.<key>.error.message` (also `code` and "
     "`attempt`). After a step set to continue, its output and its error both need a default: the run may have gone "

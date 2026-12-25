@@ -61,6 +61,9 @@ publish it as a new version, which the agent can read.
 Two kinds of draft are held back because Dewpoint can't tell which of the values written in them are sensitive:
 
 - Its input or variables schema can't be read and marks a field sensitive. Correct the schema.
+  A schema can't be read, among other reasons, when its `$ref`s multiply: written out in full it may have at most
+  10,000 parts and 64 levels, so that no schema can keep the server busy. Validation names it
+  (`settings.schema_too_large`).
 - One of its steps runs a workflow, no workflow is chosen yet, and the step's input holds a typed value. Choose the
   workflow, or use only references in the input.
 
