@@ -611,14 +611,22 @@ class _Validator:
     def _hide_typed(self) -> None:
         """A value typed at a sensitive place is in no diagnostic: any other one at or under such a place loses its
         details, unless its message never quotes any, and names the outermost place, since a key under it may be
-        typed too."""
+        typed too. A formula's record at or under such a place is dropped for the same reason: its field would name
+        the key, and a graph with a typed value publishes nothing that could need the record."""
+        typed = {str(node): places for node, places in self.typed.items()}
+
+        def reported(node: str | None, field: str) -> str | None:
+            places = typed.get(node) if node is not None else None
+            if not places:
+                return None
+            parts = field.split("/")
+            return next((p for p in ("/".join(parts[: k + 1]) for k in range(len(parts))) if p in places), None)
+
+        self.expressions = [r for r in self.expressions if reported(r.node, r.field) is None]
         for i, d in enumerate(self.diags):
-            places = self.typed.get(d.node) if d.node is not None else None
-            if not places or d.field is None or d.code.startswith("sensitive."):
+            if d.node is None or d.field is None or d.code.startswith("sensitive."):
                 continue
-            parts = d.field.split("/")
-            above = ("/".join(parts[: k + 1]) for k in range(len(parts)))
-            place = next((p for p in above if p in places), None)
+            place = reported(str(d.node), d.field)
             if place is not None:
                 self.diags[i] = (
                     dataclasses.replace(d, field=place)

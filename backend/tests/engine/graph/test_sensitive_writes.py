@@ -266,6 +266,17 @@ def test_a_key_typed_in_a_sensitive_map_is_in_no_diagnostic(schema: dict[str, An
     assert {d.field for d in found} == {"/input/m"} and key not in repr(found)
 
 
+@pytest.mark.parametrize("schema", [KEYED, WHOLE], ids=["keys", "whole"])
+def test_a_key_typed_in_a_sensitive_map_is_in_no_expression_record(schema: dict[str, Any]) -> None:
+    key = typed()
+    config = {"workflow_id": str(CHILD), "input": {"m": {key: cel("'x'")}, "n": cel("'y'")}}
+    root = {"type": "object", "properties": {"m": schema, "n": {"type": "string"}}}
+    info = SubflowInfo(CHILD, uuid.UUID(int=10), root, {"type": "object"})
+    result = validate(G().node("r", RUN, config).build(), ValidationContext(catalog=CAT, subflows={CHILD: info}))
+    assert key not in repr(result)
+    assert [r.field for r in result.expressions] == ["/input/n"]  # a formula elsewhere keeps its record
+
+
 def shapes(text: str) -> list[tuple[str, Any]]:
     return [
         ("value.syntax", ref(text)),
