@@ -89,11 +89,18 @@ export type PortableProblem = { reason: string; binding: string | null; node: st
 
 /** Why a workflow can't be exported as a portable file, as a clause ("it has …"): its steps named when `keyOf`
  * knows them (the editor), not on the list, which holds no graph; outside the steps, a start form's field by its name
- * (a picker's connection, the 4f-3 design §5.9), else the failure handler. */
+ * (a picker's connection, the 4f-3 design §5.9), a schema, an output or a CSV column by its own, else the failure
+ * handler. A reason it doesn't know is left out; with no other, the clause names none. */
 export function notPortable(problems: PortableProblem[], keyOf?: (nodeId: string) => string): string {
   const settings = (field: string | null) => {
     const input = field === null ? null : inputFieldOf(field);
-    return input === null ? "the failure handler" : `the start form's field ${input}`;
+    if (input !== null) return `the start form's field ${input}`;
+    if (field?.startsWith("/settings/input_schema")) return "the input schema";
+    if (field?.startsWith("/settings/vars_schema")) return "the variables' schema";
+    const at = /^\/settings\/(outputs|csv\/columns)\/([^/]+)/.exec(field ?? "");
+    if (at === null) return "the failure handler";
+    const name = at[2]!.replaceAll("~1", "/").replaceAll("~0", "~");
+    return at[1] === "outputs" ? `the workflow's output ${name}` : `the CSV column ${Number(name) + 1}`;
   };
   const names = (reason: string) =>
     problems.filter((p) => p.reason === reason).map((p) => (p.node === null ? settings(p.field) : keyOf ? keyOf(p.node) : p.node));
@@ -109,8 +116,9 @@ export function notPortable(problems: PortableProblem[], keyOf?: (nodeId: string
     clause("two steps sharing an id", "duplicate_node"),
     // A value written into a field marked sensitive, which the file would carry (ledger M25): named, never quoted.
     clause("a sensitive value written into a step", "sensitive_literal"),
+    clause("values that couldn't be checked for sensitive fields", "sensitive_unchecked"),
   ].filter((c): c is string => c !== null);
-  return `it has ${why.join(", and ")}`;
+  return why.length === 0 ? "it can't be exported as it is" : `it has ${why.join(", and ")}`;
 }
 
 /** What makes such a file exportable, when a sentence says it: a start form's field's name short enough (F2). */

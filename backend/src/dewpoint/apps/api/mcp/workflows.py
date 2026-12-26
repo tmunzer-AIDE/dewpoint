@@ -131,7 +131,8 @@ TOOLS: tuple[Tool, ...] = (
         "that published version and its graph instead. Read it before changing a draft. A draft or a version holding a "
         "value typed into a field marked sensitive is not shown. In a draft, a person must remove it, or replace it "
         "with a reference, first. A version never changes, so it stays refused: read the draft, or a version published "
-        "once it was corrected. Never repeat such a value, and never type a secret into a draft: use a connection.",
+        "once it was corrected. One too large to look through for such values is refused too (`too_costly`). Never "
+        "repeat such a value, and never type a secret into a draft: use a connection.",
         scopes=("read",),
         read_only=True,
         schema=arguments_schema(

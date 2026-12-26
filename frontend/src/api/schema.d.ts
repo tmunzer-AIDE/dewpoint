@@ -1421,7 +1421,8 @@ export interface paths {
          * Export
          * @description The saved draft as a file, every id of this tenant's replaced by a typed placeholder (B12). Refused, never
          *     approximated, when that can't be done for certain (4b ruling 18), or when the draft holds a value written into a
-         *     field marked sensitive, which the file would carry (ledger M25): every reason at once, by the validator's rule.
+         *     field marked sensitive, which the file would carry (ledger M25), or can't be looked through for one within the
+         *     validator's limit (`sensitive_unchecked`): every reason at once, by the validator's rule.
          */
         get: operations["export_api_v1_t__tenant_id__workflows__workflow_id__export_get"];
         put?: never;
@@ -1540,7 +1541,8 @@ export interface paths {
          * Sensitive Values
          * @description Where the saved draft, or with `version_id` that published version, holds a value typed into a field marked
          *     sensitive: each place once, by its step and field, never the value. A version is checked against the step types
-         *     and sub-workflows of today. A graph that can't be read is refused: an empty list says it was checked.
+         *     and sub-workflows of today. Refused with 422, since a list says that all of it was checked: `invalid`, a graph that
+         *     can't be read; `too_costly`, one that takes too much work to look through.
          */
         get: operations["sensitive_values_api_v1_t__tenant_id__workflows__workflow_id__sensitive_values_get"];
         put?: never;

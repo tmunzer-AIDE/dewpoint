@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 from dewpoint.apps import admission
-from dewpoint.apps.inputs import RESERVED_INPUT
+from dewpoint.apps.inputs import RESERVED_INPUT, TOO_COSTLY_TO_CHECK
 from dewpoint.apps.plugin_loader import sync_installed
 from dewpoint.core.claims import secret_index
 from dewpoint.core.claims import service as claims
@@ -25,6 +25,7 @@ from dewpoint.engine import ENGINE_ABI
 from dewpoint.plugins.flow import PLUGIN
 from dewpoint.sdk import Node, Plugin, SideEffect, StepContext, connection_field
 from tests.apps.test_admission import KEYS, OPEN_GRAPH, TOKEN, TOKEN_GRAPH, current
+from tests.apps.test_inputs import COSTLY, hard_to_look_through, looked_through, picky
 from tests.apps.test_workflow_ops import actor, create, save, update
 from tests.support.connections import add_connection
 from tests.support.graphs import G, nid, ref
@@ -159,6 +160,25 @@ async def test_the_input_is_checked_against_the_drafts_trigger_schema_and_its_se
     r = (await simulate(api_sessionmaker, ctx, wf, api_settings, key="s3", input={"token": TOKEN})).request
     assert await envelope(dispatch_sessionmaker, ctx, r.id) == {"token": TOKEN}
     assert await marked(dispatch_sessionmaker, ctx, r.id) == (["/token"], (TOKEN,))
+
+
+@pytest.mark.usefixtures("built")
+@pytest.mark.parametrize(
+    "schema,input",
+    [(picky(60), COSTLY), (hard_to_look_through(), looked_through())],
+    ids=["to check", "to look through"],
+)
+async def test_an_input_too_costly_is_refused_and_nothing_is_written(
+    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings, schema, input
+) -> None:
+    graph = G().node("a", "testkit.echo@1", {"value": 1}).data() | {"settings": {"input_schema": schema}}
+    ctx, wf = await drafted(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, graph)
+    with pytest.raises(admission.AdmissionRefusedError) as e:
+        await simulate(api_sessionmaker, ctx, wf, api_settings, input=input)
+    assert (e.value.reason, e.value.messages) == ("input_invalid", [TOO_COSTLY_TO_CHECK])
+    async with owner_sessionmaker() as s:
+        for table in ("run_requests", "run_inputs"):
+            assert (await s.execute(text(f"select count(*) from {table}"))).scalar_one() == 0  # noqa: S608
 
 
 async def test_a_simulation_needs_a_current_build_of_its_abi(

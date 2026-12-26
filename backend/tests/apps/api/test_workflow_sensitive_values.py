@@ -14,6 +14,7 @@ from dewpoint.apps import workflow_ops
 from dewpoint.engine.graph.diagnostics import Diagnostic
 from tests.apps.api.helpers import as_agent, member_client, session_client
 from tests.apps.api.test_agent_principal import bare, person, scope_refusal
+from tests.engine.graph.test_scan_budget import assigning, filled
 from tests.support.graphs import G, nid, ref
 from tests.support.registry import sync_test_plugins
 from tests.support.workflows import seed_workflow
@@ -170,3 +171,14 @@ async def test_a_step_type_no_longer_installed_doesnt_stop_the_check(app, owner_
     async with c:
         r = await c.get(url(tid, workflow), params={"version_id": str(version)})
     assert (r.status_code, r.json()["fields"]) == (200, [{"node": SENDER, "field": "/token"}])
+
+
+async def test_a_draft_that_cant_be_looked_through_is_refused_never_a_part_of_its_list(
+    app, owner_sessionmaker, api_settings
+) -> None:
+    """It holds a typed value that was found, and more that wasn't looked at."""
+    g = assigning(filled(200)).node("send", "testkit.ambiguous_send@1", {"token": secrets.token_hex(12)})
+    c, tid = await session_client(app, owner_sessionmaker, api_settings, "editor")
+    async with c:
+        r = await c.get(url(tid, await drafted(c, tid, json.loads(json.dumps(g.data())))))
+    assert (r.status_code, r.json()) == (422, {"error": "too_costly"})

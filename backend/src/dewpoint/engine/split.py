@@ -89,20 +89,18 @@ class _Splitter:
         else:
             node[key] = handle
 
-    def by_size(self, value: Any, pointer: str) -> int:
-        """Claims every part larger than SIZE_CLAIM, innermost first, below `pointer`; returns `value`'s size after."""
+    def by_size(self, value: Any, path: list[str | int]) -> int:
+        """Claims every part larger than SIZE_CLAIM, innermost first, below `path`; returns `value`'s size after. A
+        part's place is written only when it's claimed: written for each, a long name above many values would cost
+        far more than they hold."""
         if ClaimRef.of(value) is not None:
             return json_bytes(value)
-        if isinstance(value, dict):
-            for k in list(value):
-                at = pointer + "/" + escape(k)
-                if self.by_size(value[k], at) > SIZE_CLAIM:
-                    self.claim(at)
-        elif isinstance(value, list):
-            for i in range(len(value)):
-                at = pointer + "/" + str(i)
-                if self.by_size(value[i], at) > SIZE_CLAIM:
-                    self.claim(at)
+        if isinstance(value, dict | list):
+            for key in list(value) if isinstance(value, dict) else range(len(value)):
+                path.append(key)
+                if self.by_size(value[key], path) > SIZE_CLAIM:
+                    self.claim("".join("/" + escape(part) for part in path))
+                path.pop()
         return json_bytes(value)
 
     def _at(self, pointer: str) -> Any:
@@ -171,6 +169,6 @@ def split(value: Any, new_id: Callable[[str], str], *, handles: bool = False, en
         raise ForgedHandleError("An input that holds the handle marker.")
     s = _Splitter(value, new_id)
     if ClaimRef.of(s.doc) is None:
-        s.by_size(s.doc, "")
+        s.by_size(s.doc, [])
         s.envelope(envelope)
     return Split(s.doc, tuple(s.claims))

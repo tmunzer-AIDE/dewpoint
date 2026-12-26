@@ -1,0 +1,1345 @@
+{
+ "events": [
+  {
+   "eventId": "1",
+   "eventTime": "2026-12-26T19:30:10.654Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+   "workflowExecutionStartedEventAttributes": {
+    "attempt": 1,
+    "continuedExecutionRunId": "92df0c07-7037-4787-9bc2-965406fb9398",
+    "firstExecutionRunId": "f5f85b9a-eb51-4e34-8ab6-1943a31dc96d",
+    "firstWorkflowTaskBackoff": "0s",
+    "identity": "replay-recorder",
+    "input": {
+     "payloads": [
+      {
+       "data": "Bsw4C19ekDY7ifBkucxONjpe+XEYtZPtwRXKjT64bS6iek0JlwCjsDNVJykvoD8hiKbO6PWHL2DtmDMT89Xl/cWRzheoOd6FO0Eo3YJXV55crYJxJMsc1lemRu+g5OHRHQ84QTWo7oGsEBhSlySS5UZMHbpQ9joNZWpN0eIP3FJqaKWqRJtj6kV+yb0R1EEx9XUCwTzhjaSxYPQXzcbFRHceKXEu30yWg/6sH8K5ls7z/GC8OCao/xmd68uNQ70HrZLVMyNJz8oXzEujZaQ9QUFEtm1zZZK3mhnFMVFSegOODM2fe83xcxHz/icWL+otmpoz/9GJqM/hTjFwcs4+N3WxZqaWgPeW6VceBTOn5SfRh8qbfUdLpjO46XWLTQFhqOJddjPewCsbWCz322fAW/3ImhD1/z6BpZR7qorgz5ie+QuySqWouXcpL3qrbGWmwSv46vOykPxc0k9YiFSl7OV+iHeH3K3EyR0tF1c0dtYZ6+A/ZtnuDFAxm24Iqlg5VzbDUwno8l2Pf7878tN3Cx/qNvuDjLgrmXRkVc7JJc9xkxdEfS4XNCLJ6pZFAyG5/m4EWEx5dWbxyWLgrbMFLgFwvi7SkGkzlUwhUB6C8ofD1/3vmUDEI98rsJ7wuaEWdg/IBERZxS0l3Aseboclw8wb0QiyEUNM7LTlQfC2RIkjVpoGzRDYiiyDgI2TJ0kx0nw3kK8rhzK09hxKlbQnZ/bZnv+tyt/kvW5cCJiIHbsRfRhcSFzPSxe60nqWzilDE0tRfNrOyeOKQAxtMSKsHZ3Yf0xKuwCit96nEkPVQq7s8aeWK0xRMGcT0nwM58Kq9Gr7L0SFIVkk3iqgFT2pHdj4kEtgGYrLWcK9F+hnaRKHBKFkdAoB2pByWVSSC2VSdqKIqCb9LFtUSe0trqYAPJZ85mgd0sHkjD1VLy6c3BlcrcqoRHTr1ScXRVwenuw6wZXtKPCIrSpKRsg/f0SK7SsKV/bX85nvNgzBlo8m/W3Q9KM93JJ2oHQEBrRC5zwgNLz2olJeQVEgi4A7o/t4umnRb8saHmFB5JvSWaH0blzkjBI+XIZCPvQ2fi7/kDEQeKZbxczOxPhqQVcfoHok0oKhHrhQOj82Wd7BuAUdmGGcRdrqDw89INbnLmsRyh73Qg/ub3vBHR0R+Laqqy+RTFhxi/W6k+A65ZkT3nbuvSK73b9zRxEMBxBmhlX7ypuOTBaRCSEc8ep0/FFOOupNtMgOSmuQf2vU8145D+M7PJ0dCQEgO1OaSrqU0j6KKYTGrKC0KQQkZGI0N9EflY1LjpMhwqJLfBPr+OW3LUa0APVgvdFfqCYr17X9cFWEnM47R5W+kvjE4XA+T3zyFJGFRUvG1tS0iKOoP98Le1uahQcp3KDw9tLojqg0APoeVh/Qi74EQff+SYE3BkpUYLIs73zRo9N2vYgVqEbvCavsFaZa3dc3a8NhEwDTjMrkjFuX+7YhM69oPUNM81wyxFT7U8jtN6jVk23GPLQ3VO5va7LIHeYU9X1NzWyI71bBSoCAS/sHK65I4ci9Ir8mtDPCk67RwaDgbdnHOWMPEhb10VfP2yFLAheqA+pthuK2iWRn43V3Y0vFgBXXI3iSpftFmWqRmnDy5a7h9VjhzAx6Zp90qprq2zNOtoqqxbNLXUTlp2Uxts5IGfzBaCv5oxaDJp8UGQUA3SgXzPf13s09YvyY+jPV+atndHyizqeXFijpfSfUrY/rMLqGt6FrhINY4MzVRV1q8RFuNEunOrCMOdqpq5hCYvnGi5/65UG3qhMIU/IREYMU31tqnIOxfzGyMtX4ljOzXjF9hPGoRjwzR4CdhhPFa0pEIXAG96RDewGdhH2wypVwfRTJGe+ldPoBATe7PM6BL1kwL02p6ryORtBpSBG+jNqneEJE3ZDIz8pVVAgHeii79I16ochLJpV0th521HfMX4rd5AHJ4/uzQdHvf2WHfFGsU9pT9+16UTlnpA==",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "lastCompletionResult": {},
+    "originalExecutionRunId": "ee11df95-f92f-4ee7-93b9-bb0808305dcc",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    },
+    "workflowExecutionTimeout": "315360000s",
+    "workflowRunTimeout": "315360000s",
+    "workflowTaskTimeout": "10s",
+    "workflowType": {
+     "name": "RunGraph"
+    }
+   }
+  },
+  {
+   "eventId": "2",
+   "eventTime": "2026-12-26T19:30:10.654Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "3",
+   "eventTime": "2026-12-26T19:30:10.654Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "1884",
+    "identity": "replay-recorder",
+    "scheduledEventId": "2"
+   }
+  },
+  {
+   "eventId": "4",
+   "eventTime": "2026-12-26T19:30:10.661Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "2",
+    "sdkMetadata": {
+     "coreUsedFlags": [
+      2,
+      3,
+      1
+     ],
+     "sdkName": "temporal-python",
+     "sdkVersion": "1.33.0"
+    }
+   }
+  },
+  {
+   "eventId": "5",
+   "eventTime": "2026-12-26T19:30:10.661Z",
+   "eventType": "EVENT_TYPE_MARKER_RECORDED",
+   "markerRecordedEventAttributes": {
+    "details": {
+     "data": {
+      "payloads": [
+       {
+        "data": "eyJzZXEiOjEsImF0dGVtcHQiOjEsImFjdGl2aXR5X2lkIjoiMSIsImFjdGl2aXR5X3R5cGUiOiJkZXdwb2ludC5sb2FkX3ZlcnNpb24iLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTgzMTM0MTAsIm5hbm9zIjo2NTQ2MTE0NTl9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTgzMTMzOTAsIm5hbm9zIjo4MDQ0MTEwMDB9fQ==",
+        "metadata": {
+         "encoding": "anNvbi9wbGFpbg=="
+        }
+       }
+      ]
+     },
+     "result": {
+      "payloads": [
+       {
+        "data": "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",
+        "metadata": {
+         "dewpoint-key-version": "MQ==",
+         "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+         "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+        }
+       }
+      ]
+     }
+    },
+    "markerName": "core_local_activity",
+    "workflowTaskCompletedEventId": "3"
+   }
+  },
+  {
+   "eventId": "6",
+   "eventTime": "2026-12-26T19:30:10.661Z",
+   "eventType": "EVENT_TYPE_TIMER_STARTED",
+   "timerStartedEventAttributes": {
+    "startToFireTimeout": "3599.942050s",
+    "timerId": "1",
+    "workflowTaskCompletedEventId": "3"
+   }
+  },
+  {
+   "eventId": "7",
+   "eventTime": "2026-12-26T19:30:10.661Z",
+   "eventType": "EVENT_TYPE_TIMER_STARTED",
+   "timerStartedEventAttributes": {
+    "startToFireTimeout": "2591999.941389s",
+    "timerId": "2",
+    "workflowTaskCompletedEventId": "3"
+   }
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "2",
+    "activityType": {
+     "name": "testkit.echo.v1"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "iomKi80xtgkGwlZWlzXKIiR47Q+rdhT0FTYb9IVHBxwVzo0sE8LVei5nyZGHvDWy8XVq9tba9AW3jGPZEDpdzWnjgKBwDK22RH7oVBSOt4mJQ2esWrF1QEdz3xoUoL5lA0dI4APda+sClJDVHhhADEr6dsFBFIzX1EDxKh6PltklWKawnzSap2uUPj9FZXJaTdli1YPMJ+b45jSwbZisjlqn+HNYKo3m9q9Mrp0iTG6Bfuu0FIU3IpLmccJXkHypjQSQ1c95iix8zyXy/jKuVYuX+1m8SdKnCWjg3yYVJ2rhvmOPkrYD3UbE/Natf0Yxu19ElPVeFszq+Q6uxqE5z57ypcVBOAFgBCDdwO0fVJH7GHwqkCCiJ5McAKOobE5LnNxVsyZI7iY0KpFM3azwl99gONB5Q1zykprFcfcUeo+kaSTWBdQblMmBu59iHD7yJioRg+PM2L8ngXDS//Dah4xVqAxISfmGteE3f90g",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumAttempts": 1,
+     "maximumInterval": "100s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "60s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine"
+    },
+    "workflowTaskCompletedEventId": "3"
+   },
+   "eventId": "8",
+   "eventTime": "2026-12-26T19:30:10.661Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "3",
+    "activityType": {
+     "name": "dewpoint.project"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "VhuCGsQmiMAVIlQ3qA9NCV9sv+RZYUpAHZ9RPBCv3E8uAzRDvk2fWXgLhSkNaZqBC6b5SY29DK89wkfhhiPAHLWHBxhfdmccBq6vxWWJ5AVhIhGS3sX0PPzcBdpeBi8s25fF8T31AE77AMRnhRHfLvStvv/DcMPl5olvUA+4GqmXqLTLvIU72Vu76ywPTfa78q/hEmWVNILwSTNBuHlzcOhAndjcXLxJscvaS+R/+YcXAyWnT/Yf5W5dUetTiDIPZWoxq5hTbHpT94d1MPNBY8Hf70vCFJghIcQkA84cRYg4UhpDCmnB1Qm0zWbfmd06JqXcp9axJGepdiN6iB2sKt2hM2SWvtMVK9nAxRPZjk+AjlGpR2TZbbrRYdXsJgfZRAMNi09ZY10FB8oOrA294vdWQFoM5QirSdQL1lganRO9Nm0Yz6jZBbhFU8bBd8UbztZg/H21OvS9N/Uvpevu+n/BAcPU1COfa8Nq6vGRpm3HjiH9fL2R8ZmiHHpzpuBFtQ/m5IJjtjD5XKpU15i5GXaWdZz3ukzRn80yMkp7hq69wmM4CNNh4YNhoH6u38/cNxuzp7m/IgLvdYFeoE5qBYz5almxpVjoChYpyYCbPsvFr3qXS5/I3QUKJsVpBPOW88KOiG6k9n+B446BIgWu7GXAOpLdzVHlK/4gNXIUe97YDt7fnTbK7uS2O2oAjabLXu8sgg7LzqrtKnv+uPswn0gWCty0vN8XdVH4gpulwmE2RjEPSErR0xg=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumInterval": "30s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "30s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine-internal"
+    },
+    "workflowTaskCompletedEventId": "3"
+   },
+   "eventId": "9",
+   "eventTime": "2026-12-26T19:30:10.661Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "8"
+   },
+   "eventId": "10",
+   "eventTime": "2026-12-26T19:30:10.661Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "Z85y8REU5wfFM9zSNfeYvr05lC0qhO3gBnKQJBTbnNpe6EOWuR++/szwRjwcrhq/9prkBmKGBVZDpQWMNbwNrNk4oYNnDfF3MXTEEjxXF9Ozbgd3G6UPTf9m0JIYu87nHQ==",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "8",
+    "startedEventId": "10"
+   },
+   "eventId": "11",
+   "eventTime": "2026-12-26T19:30:10.662Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "12",
+   "eventTime": "2026-12-26T19:30:10.662Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "13",
+   "eventTime": "2026-12-26T19:30:10.662Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "8513",
+    "identity": "replay-recorder",
+    "scheduledEventId": "12"
+   }
+  },
+  {
+   "eventId": "14",
+   "eventTime": "2026-12-26T19:30:10.664Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "12",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "4",
+    "activityType": {
+     "name": "testkit.echo.v1"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "1Tz3oOttEZvj0e+8C7n3Nj9BMloKyAYsonX8oM4//HnxamHWHCBH8gX8OAuElHyYltUGckmuHwsdJW5DGF6ok6rgUumXHAY1JNSHv8HLB7qRvtvIHuWi55AnTO8P9Eke2JD3GFvp77nGqvEFlcpfnTP1KmOAgpailDMArpK9KrltwrMXT0GKNxrg/q6ecWoF3c/n7ZHaJVG5Nzbo45g6Nw+AqdSuyU6tsr1ueSAH8H+ZpqFLOu2GjCptumxm66w4J3eoTPDeSgj6Ybyj0FehzR5F0Zd8D+I6WCOyvFYVN6pnF77L6qYrlTsCD/3Hj05rXjzSvkLq9EkdDOx7YbWt5sUwDc9rBAsEVs1zz+JMEQhZk4AGDRGSwkuWR7mVzXXNnANjR3uhpd6vIbUjMnOqZaGq/ilDULsXW5Yt7Fc568NnWJfcH9mGiFaN7A/1pTgrgROOaihsVByFYyKeW0y6RbxaOSrMLW323IHeCy79",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumAttempts": 1,
+     "maximumInterval": "100s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "60s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine"
+    },
+    "workflowTaskCompletedEventId": "13"
+   },
+   "eventId": "15",
+   "eventTime": "2026-12-26T19:30:10.664Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "9"
+   },
+   "eventId": "16",
+   "eventTime": "2026-12-26T19:30:10.661Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "ZA4ScTg4RCx8HZJ7PN1k0JcSZVtsos1P+OgCmcy9xPloDhhHNfgRKYoywCxVbZUhudVX978=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "9",
+    "startedEventId": "14"
+   },
+   "eventId": "17",
+   "eventTime": "2026-12-26T19:30:10.664Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "18",
+   "eventTime": "2026-12-26T19:30:10.664Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 2,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "19",
+   "eventTime": "2026-12-26T19:30:10.664Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "9581",
+    "identity": "replay-recorder",
+    "scheduledEventId": "18"
+   }
+  },
+  {
+   "eventId": "20",
+   "eventTime": "2026-12-26T19:30:10.665Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "18",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "5",
+    "activityType": {
+     "name": "dewpoint.project"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "CWXmUJ34Ic8IWR2GaHwUg/rmmT32HwI8OlfzgGFkhPWi8dhZRDTGFtA626PBM9Js6beYStSP19vsTTBD/syPsEBXXT4XlKAVHxOnxi0jkz5Bs8WtAJorEkfRTGUYWFrDjTDtGAPrQ5EBviwAWdhB1tXDtkMotNrszNbFi4bLrfG4rQSBmc+Afq5z2PNSSKMx6A7U2bbtENrQTNJyFLqRjTHxkXr0tDIkcNS+dfq0Hj/9FQrZkroB4jSG1rHAvNXZzObf/EejhnG3WDlHo858aH+lTamhjfSDAzVGcmmQzFSmETho8qUGQDguCuokDyJn2MZaBBBQpccYr5L5Ez7U6yfsaLVw4Pfgh85OGAawjz6Ici43dPI55Prkd3SYbICjXhXs1KjrEvNsFSWIOeJInaPmjj943PPkIGNTfJrgfFkq/FUT2l6Y9gFhYfliCKTyrz2hOWmNpwP7rZUcfFOB7brHTpCrgs8t0a8PGZAQK1rAW2UFJwgKzQbi0um3acKcF3iR5fqoXr76k0PtfhGrWizBKVHrOjdrcPgnq8/KHayExl8llY0L1MNPwF1Hs3otL8VEuCHOzvowOo2Q12KIiPyehQJZCdDZ2A6+ITsYIZB8MtWKOOLmLSSVPMopp4IeVrYjvX8psGjGDJZczXkfP5a6oy79zSS1eRcGZYeBxDWrJ1YVnLwV9gZh08DqVGtgYDtqyLIM4lX8TEQMMO+jmQxBNG1Q0O3dYJL0u/oy3YLcLVawI1D2E1x7EQCjczO0jfKiAtY0xxBJbNaQJWKtfTaa0fNbdOaPHlzsQNMw99nkgc5lp0lhwSxz7XgdGwvuwHimX8iUeK+lMCbFSU4yY5SOzhYNe4awhRVxMRj/jg2ExprUTyrAVikTopD0sHMmS5eJeeEaq5QN9IYChy1PNC9IbEa8p07UwIWhgt8crmR6xnQqeXVX9jO/A6NOYxipuK5J8ZwODSUPRDzjc0PINX3s9KS1V3Jj/oxO16I5uf+Le3PRsOMF7ne5kgVK5RSLSn6iYSqnEa5Qf+/mQBw6HMacaAQlxbAOi44t+6UJabHmADrtYbrz4+51QGxDNYdoi10VFFN2/BFyLH/5u9Fdv6ZPthB1CjOTApPEHB3YC/0VvaGFdcOh2RLozOfeWes1cu2u9SNuurfs/HCw8AKS14aeHjkuA5C7Y2hy9jAkLRLBtuDB00bL7uUtu48skfyNw00PazpadZXLh6BhZaWJszzCEY+M6f5RZI1jpCcWKIVg5oKGAPj2+Efno1uX2zJh/KSSH+5KdY2tkYx7oLOSmx9Q6osmECn7q+55rdc=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumInterval": "30s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "30s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine-internal"
+    },
+    "workflowTaskCompletedEventId": "19"
+   },
+   "eventId": "21",
+   "eventTime": "2026-12-26T19:30:10.665Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "15"
+   },
+   "eventId": "22",
+   "eventTime": "2026-12-26T19:30:10.664Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "si9hTS3X0Odt2sUuo2Y27hPOCYyqMHYGDctbDmmzo2dBe1ffLlNVw95I0N/nzu5G0+ANtzX6Jj7H+14PoLwFhqWl4q6CXZ4L1euh5Wb/hyUwWddK4UYXZvbEyoqZNinl6A==",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "15",
+    "startedEventId": "20"
+   },
+   "eventId": "23",
+   "eventTime": "2026-12-26T19:30:10.665Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "24",
+   "eventTime": "2026-12-26T19:30:10.665Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "25",
+   "eventTime": "2026-12-26T19:30:10.665Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "11324",
+    "identity": "replay-recorder",
+    "scheduledEventId": "24"
+   }
+  },
+  {
+   "eventId": "26",
+   "eventTime": "2026-12-26T19:30:10.667Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "24",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "6",
+    "activityType": {
+     "name": "testkit.echo.v1"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "n1cYn5pBm1RfPkII2pDsL9K6dlTXJvig4uHD7IGgndoIp+Lb9xqVhfv9MQKGoF6rdRXz7ib2+6kr7B1T6OQeGfv6ast7M36xz6rPtg0oWPKijSe3UnMl55o5nohUPbav4Hq7wTZfsU1Vhbg6t7Uf8GCRvLn5BfafBlEr2EPZr7ddIepFRehOO+yS+HLjgI+f/vRYXEWSshDq1CeBo28HdT8ISlGQqDt3Tmwjm45dAU4XJYQxgqgr99Wo4Zcmgim0b8ogZBxjtjrMyiZJPWCaX3t6pRwmS71DvGtXrc5Frep/HF3h/6cJGzm5ZTDzwiQ+EAfAE42G7uRFhQjzkl/kKK48YZi3ArPHFUBDutWudptL3IPrMoTCOIUsHnZHagsKMiRtcJbiqOK+CSLGNpUTUXUn3z9a1VwCWMaLyUsfP5C3Va0Cia0+6VKgA2dS7llS58W9+f72ZcauVrBguRqHQLFFzSPH79XjGF7h/t+Y",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumAttempts": 1,
+     "maximumInterval": "100s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "60s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine"
+    },
+    "workflowTaskCompletedEventId": "25"
+   },
+   "eventId": "27",
+   "eventTime": "2026-12-26T19:30:10.667Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "21"
+   },
+   "eventId": "28",
+   "eventTime": "2026-12-26T19:30:10.665Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "dArfxAE9t6B4OGcqMn1IrpKekX7uP26Bu6LQvGbRQXDyClLsZ8E+HsTpti6b13zHFTjjvLM=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "21",
+    "startedEventId": "26"
+   },
+   "eventId": "29",
+   "eventTime": "2026-12-26T19:30:10.667Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "30",
+   "eventTime": "2026-12-26T19:30:10.667Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "31",
+   "eventTime": "2026-12-26T19:30:10.667Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "12392",
+    "identity": "replay-recorder",
+    "scheduledEventId": "30"
+   }
+  },
+  {
+   "eventId": "32",
+   "eventTime": "2026-12-26T19:30:10.669Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "30",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "7",
+    "activityType": {
+     "name": "dewpoint.project"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "YKIvpiyFuuqYfaYGVSsnajH8Akn6GRNv/wR3AB4ePt5Kb0+/Yfwvy4UDGOhlkTnStnpnPkUvLuYyFuKh6AA3xlfgajn5hkZhvWsiNDmvxPBzHffzu7TKNSxcLBZo/wrgXBQ+wKtMrP0cKjSrYMwaW1KjcW6XAO+3xjTV2MVuREXDKOTu8rqW4s4yWaEGtIgCmqE7t+N909TaZubwKVoPzkImwkye4+OdKGu8MV3oUUOOihf5CPhwYOEuk4xK/rp2NrUc3u0hT2kYwjp4Qh/GY7yWhoeoPHCpq+gAmKR9EYPILG5k9HKzjfmrzgV3HH6y+2PJujfjaluV1ir8nGlwvX/txOtb+ijF5VGpl7wx2BETa3LLwuHS8HC1iFcoi5JIOgYi4QSwi0o+fH1poE6EHo4De+A3DJHmzc30fxydSHfWApyRxfITxbIWQG9lFQ7ZGL5+MLuyHxmVoRmTXQpNw9q0kVL7lD9n7PigelV2JfP+nCsa//5uiNQYcMSCIqLK9Qh5ICh5eTxKUmpm9fJDic1s2robBPoSIY0u1H6A2V7pbz8lAlsULYNDYcOJUP2VriEgTCC0a0mf9kGULXoKvjQexUvaf6QuT6MBswVcN1mVRxR/tMoJOce69xLsqWRkosIxjQFfKFtDXBzaiY6Nnng6EaRsulS/2uvuWiV0QaFiiJj5MkVpn0HDQqaUEND/3auoggUaKjam0uVzxBHYB5QIV0rLaUjwugGVQGRzXMbFppg3z88toPkhy5189Dt4dOBz5axPAP4wHcQQteJyUtsA5VHtnv07idFyuTd284SfzTSN1iBg238Sa+bBBhsg37DUD0dU2KzOao0dYAvwsD//XeB7AHbDVfFSEM5jxcZWmmkNXU11BmDDDIMniMMaiIJBwDb+5lpcXgSjDUhwtSZCmh5djdwfsOk1GKwA1oonWpIy7h+mTkQV4NuuNA/VDleJE8DzeAsXmphLcc+aq/b4kJSEdzSykCgssq4fnCanEVG9hzExKpgCu69ZZQbEcpU4fXiHaGBMgec/iYKQcBAwf4b1L6S8jFh6an1Zh8OTvEz21r5rfdXlGCkzOHaPvCbEhhrgB5DVR9XY3NbXisY7cAImZ6yNSGgKMHXfmaie9dhuEUQFO7D6/AJNOONQ6X9ospiraTudYIkc0soVZnHVsoqT4Zt9tLR+7J1vgGO27qUdfqCS2dEXkUUOKRkj8+grZbbX411Dt7fwnAvlvIQB6No9omT2gMiY+A3R2HmObM0diOes204VB2Pxsb8ayEIwvEdBzPgRk9h9T+IiqnLpO2owcTOC0+BgRS0=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumInterval": "30s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "30s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine-internal"
+    },
+    "workflowTaskCompletedEventId": "31"
+   },
+   "eventId": "33",
+   "eventTime": "2026-12-26T19:30:10.669Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "27"
+   },
+   "eventId": "34",
+   "eventTime": "2026-12-26T19:30:10.667Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "XbtjMqxsMr85J3JXm1yI9nQTpysBV5eOOFHYxdJfHPL1fc3j+iI0ixn/0lxoNo7KskJxwLZ3i6sFuH2iKBVYritfbq+uHgVN0GirJYZDDrWooO5XV5APakDRdb+61yHKyg==",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "27",
+    "startedEventId": "32"
+   },
+   "eventId": "35",
+   "eventTime": "2026-12-26T19:30:10.669Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "36",
+   "eventTime": "2026-12-26T19:30:10.669Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "37",
+   "eventTime": "2026-12-26T19:30:10.669Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "14135",
+    "identity": "replay-recorder",
+    "scheduledEventId": "36"
+   }
+  },
+  {
+   "eventId": "38",
+   "eventTime": "2026-12-26T19:30:10.671Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "36",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "8",
+    "activityType": {
+     "name": "testkit.echo.v1"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "O4/eQFqAUQBXR089L8GB16w3+8GRUZc47cJ7lBkR8YCAxuBD5M0I6uD8Q5+7DKc81iotXSrRj1pzFQ7PMNPu2CKxU9I7Wsy5IU4lT8hEcFarIzLp56QpI9dvegfOEnvXLVl4e9/5MhzsbvOfOs0fX5Pq5Fh3pO54+UMWi/UwQkyiLziG7KeA9K6a0aRzJOxCG5bdHZGKMVNLUBt3f+qQCr3OyZbfMyKeXckcAeSj0VBep1yLnlH0LRKO5Q8qVwZM8hwKy2mNTzPxA23XNB3aGGo3MVGUWgSgyRynwTtUghrdhBAePz/G1nklRV3s+rRmBD++/C/5vz3R8YLw30dE3a1LpoDET8Hgn+yNjpPb6bI5qrYHWIx8zcii7DmHPz/k0+Cv5v3jr2LxZwBHBGHmBakR2jmqG6WNh8usfmva170oCJVwpU+9ByKJlr0eMTc0NzFr4dtWsOzplPrtbfd65oEE+OO5S7oOJoWSEqMI",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumAttempts": 1,
+     "maximumInterval": "100s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "60s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine"
+    },
+    "workflowTaskCompletedEventId": "37"
+   },
+   "eventId": "39",
+   "eventTime": "2026-12-26T19:30:10.671Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "33"
+   },
+   "eventId": "40",
+   "eventTime": "2026-12-26T19:30:10.669Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "7boaUMEinJljfp7GVGiLQl+/75dEd2TEJ3CEds5m06WtTVbCjwAKNwI00AweVa6Hiv8m7v4=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "33",
+    "startedEventId": "38"
+   },
+   "eventId": "41",
+   "eventTime": "2026-12-26T19:30:10.671Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "42",
+   "eventTime": "2026-12-26T19:30:10.671Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "43",
+   "eventTime": "2026-12-26T19:30:10.671Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "15203",
+    "identity": "replay-recorder",
+    "scheduledEventId": "42"
+   }
+  },
+  {
+   "eventId": "44",
+   "eventTime": "2026-12-26T19:30:10.673Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "42",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "9",
+    "activityType": {
+     "name": "dewpoint.project"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "jUsSHpncRBxIFWa3wKJuPrIoa/hVD7Lw16LZGKqaFdSpTfP8iMdioy4iTc6Gt57/R2QCNj3OJI6+cIyZ5XYTVP8Gab/pTjvxhfvXVxRh+sNFmCjDUcSN5TFMGCh2LFHX7FVvsMY+fiZpEz8GKG834hTjW2whaJHC55BcvtLF5f0yhNNzqv9SmoQySHnQXckBVNOQDh3KuShp/1IC8qVLLffwssUqr1qnYiYgRWQqPWcb3zZLw6q+fKLODK7QSn2a7fclzcG4PfY5G+1oXUObgxh3NTm1Vxa5+/S9HslKMQ9WTzPC99W5q2UEd8kBrsh0nndLvyXJph/+mXu+agYQOesJ4NRuQUFBmLlrdQUzolNH0Vp85EgSzsKKNROHKRipueaOocEMpq7o30vhQyCW2e5oR8DT74LgOFpoR7k3hrItfQ/3bhjye9dcZqY4pohrCXMUw2jhFm6pjrNWXY/VQY7Gkma/NIA96QEh3PEwdvzY2drQIjzZe49zsUT7ZdGU1KI+NpR42RsYd3r2JMSV3G3pkjSkVE/ujTXsCTXQDH3csqqwwbUY2kpmKV6KuUKF6H1q2YEHwP8cHdri5vrtXJTFc1FsECHbJQonuz3yLxt4nZNylOREJrW/YkYxl8ZDbRDD9YG1R5wIa/kBExfq7bGR9tt+gZbhEo9DkTcY32JvqCf5fzqF2BFC74bNw3xpRZ5nJ1U7a2XPSoehl4nxMro/SQlODeGQX7gu65NzDtTh4WUYOCMRmgNGCqONW7aIkOrNUCknu9s1+9HasNbXqXaKkxXX0cxBKpx03Mq6GAt4okWF9CL/lD9pbaYu0gCBX6/RrcrqrJQfjlV6n+vMbk3R1f4F1oVt2MEbKCf2GBlWGNHfaIDtvp3Kwi5SvUNAD7r9tf42Cwc4idwQLUwR6djDeQ/4+bUzNEGH9IZ2popLHMGOlQ4qMOHSfFHfAfYvnlv7G8lKPL5szmd+mP631Bi8mcnKqZ7C+SNdiReYag3PhRE15+ukKU+yEDQjEYlyQtQx8v3c7boLUgead+8zl4lArqxsaxwI2LeN+RIeCvOrTDyzqnDFPVZb2g/nJTdTXT+IqvsSP/AdmwCtFCjPIYNiS5FKiMyJot2ynsWRXqB7tdM/TMJylf8ZlMh8oyjTTdI9YRrQUKTAqPwUmxyWYYuYIUBQ1EA+y1cjOStTKh5QX6WjWu6goPo/2itXS5KJpVv2gKuphQI5Z8rG9Ae9tr1DK0WkprejNYZqSlXZ3a+Ib57Nh88jr5YK0KkX6W+1jehJdOx8Gvdo7ItnlBa+CkOCQmlRBuZ3/TtPI3U=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumInterval": "30s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "30s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine-internal"
+    },
+    "workflowTaskCompletedEventId": "43"
+   },
+   "eventId": "45",
+   "eventTime": "2026-12-26T19:30:10.673Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "39"
+   },
+   "eventId": "46",
+   "eventTime": "2026-12-26T19:30:10.671Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "UzAqtqBUUd1Ry6bxSx3LgA69PUGuG8icYbEQyvUiIGADkUYWzRSHeKwx/KaejhUvmemug4kveAlcR+Lx5aNen2NGesHUfJTwHIK6dpfiCWDJFelJz+/vQ3nIpLIX6lz5SA==",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "39",
+    "startedEventId": "44"
+   },
+   "eventId": "47",
+   "eventTime": "2026-12-26T19:30:10.673Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "48",
+   "eventTime": "2026-12-26T19:30:10.673Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "49",
+   "eventTime": "2026-12-26T19:30:10.673Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "16946",
+    "identity": "replay-recorder",
+    "scheduledEventId": "48"
+   }
+  },
+  {
+   "eventId": "50",
+   "eventTime": "2026-12-26T19:30:10.675Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "48",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "10",
+    "activityType": {
+     "name": "testkit.echo.v1"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "8DfaTG+ycVu8gb2LKKg8GeiYB/6f3FSF3tckdLrpEXWAwszsjmVPFdy0Pg4+gZlvN2OkKATdae1EgDIB+JF1zw8L4mjbGsBYEwA1KBk3HhwsZaz0h7OTieEcb+g4KLmxYNl62icjVn/95iQSIZ0IAiG1x0DTrulDyZbEu3tsWZvG0vXqk2V/btbyKS3tFeNzBTrXDBE5jPD+mY6xKGpwm/LwsL5rfR+K0ljyWeVyBUEpFfwJfQGIs8K7L46vTyIjdHx6Ay9I542Cg3E4WXT8ng/01fHirfrQzRipo+X9M/cgkvjdtz/eWGrshGIegAz44+KnaNJ/wEao+RpdXw7aJNdwjP6OuovV2FxZJ062uge6TQhPC68jf9DsQKyspMNcxit1NBsMwmRr/5/lfxVn/Tjf3w71ZgmG4Ll5ATdZx0s2utf2I88dL+IoJfJ3rs3GA4bLzz0CXH6SiC3iL5rEK3hynst9IDasEaoDdIMI",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumAttempts": 1,
+     "maximumInterval": "100s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "60s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine"
+    },
+    "workflowTaskCompletedEventId": "49"
+   },
+   "eventId": "51",
+   "eventTime": "2026-12-26T19:30:10.675Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "45"
+   },
+   "eventId": "52",
+   "eventTime": "2026-12-26T19:30:10.673Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "tFHEAL36CLis3NsopZnXYzT/DUMMyg1UdN48GsoS0RLEAzzWQSToJv+0THflJGicABnb1PQ=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "45",
+    "startedEventId": "50"
+   },
+   "eventId": "53",
+   "eventTime": "2026-12-26T19:30:10.675Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "54",
+   "eventTime": "2026-12-26T19:30:10.675Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "55",
+   "eventTime": "2026-12-26T19:30:10.675Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "18016",
+    "identity": "replay-recorder",
+    "scheduledEventId": "54"
+   }
+  },
+  {
+   "eventId": "56",
+   "eventTime": "2026-12-26T19:30:10.676Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "54",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "11",
+    "activityType": {
+     "name": "dewpoint.project"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "8ldhT9tbZaRq+mVm/4Ei4LOAIL5FdgTFEwD5m+9IbqcsnJcDaAMtb7Gf1HaWTTg0t9AI1DuviqMsLc9DO3CMAXeXdvi5wgP/MJSLwtUgaynxETQ4DJA3ZPTFUEMCGZ26JJoJULn9qx0RTr4St8/uxZTw0RrjTDv1NoF8eplkC+vteNLea12iBcuqWPTdeoEUrqhmxrJuHrsooo+ecvAAtKy7PAzK/WL2KckXesdlbF9omPREcJovXUM4sD4GodXCUdJmfVElUqXcGArHDHsYPOwFCS+BWKx8fMpUxUJwB3JY8rdzK8E0BI0tUApQ+Vq2pp6gcFy6J38u5s6lmw56/WzC9yhtC68sFG6WL4D+wOwNvLFEPJpjwQZcO5h9KVpI0YUs/uFeQBC9YkQbaUJlo1fUtQs/U+kMvFD2hZWcnLwd3u+UubR3/A0fiyVQl20uhdK2C3yMkjNsIYUTQwcZXssrD0IJvpvhEvSZzs6q0ko0JCqfFXOHW5RKRuueafPR8TFwELXyDL1wYn6OHyOF/P7WY9ziSRAQFyg5+M3z5GQCRpwF4AEYwVLcSflxf8H9UoR3iTKAMq2x3671bmMRhgKtrZCE8EgvYyZoPU6jSTuzHdUAwKW7R8s7pNYV65E3poOOCo0raWGr8ZCtp71Yy7QMZKsGXEIzmInhIthoEr8GxEtY52KzYr1qVv9a8EdcO86hh9PG5WBOHHC7ezWg7Kd8TYtbnuqMeddr/M34DRRkVjsgetpig1lmva9IiD6z8uxAw6h/vKKV7KjFfbjaRyLnfMWCZZS7WL1ZUAVkKuBFqD7pUsuWWQ/efjuU1CWrC00mz78ydncTUAF3ygoeRUjBG3jGkZdkurJEtBUjH0Gwr8JvPwZjagG2mtv/R4ExI74fRD6ivX3fm8H7tU4VyWFx7uQtFmosodfoQSLCbLid3sKK6oKSvKTrlM9ukQ3UcI5qNYV0PKuS2qjL56nN8GE9cVYtPC+9lXcZXv3CU8B0Xd3piKa0V6gzpCslhQj8VNOLG1c/eVpQPS7Pu9HI0xEtZmI4ZQoYYuFc7A9T6gvaH9kCyvQwZTSHBBb7ho0a/FhWeBMMCqNXJ+qwyCePvI8lhMRCFIcf+NIyqluT2oGHDcn2gQJiT+DwXdwpTzATU5uBAhVAMlTKbUrSkBpudm73ZOledF5SDDFI0MYs2xoNUAnd6D+GdjJVukkUeJd0t1KoIZDQfIwRBsWiKQN9moPwi5aYU6qvQYY3zR7Xg1yDkkZhC80nbtr8IFFKjW24Iqb+6CuO7sstgR6mx8zoOODkudK5iYkzBdb9wPU=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumInterval": "30s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "30s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine-internal"
+    },
+    "workflowTaskCompletedEventId": "55"
+   },
+   "eventId": "57",
+   "eventTime": "2026-12-26T19:30:10.676Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "51"
+   },
+   "eventId": "58",
+   "eventTime": "2026-12-26T19:30:10.675Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "ougORUHlyf80ZJjC+Dvyq/ZJIbVoKQkg6E52cpYU4kY/n0DauXjHoVwbBWCYtzfR+2FJh8EfyoKf4ipXer4cJiw03qH+QprKGiUwjrRSDOi9CGJBz+DqoqGM09NGqE2AGA==",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "51",
+    "startedEventId": "56"
+   },
+   "eventId": "59",
+   "eventTime": "2026-12-26T19:30:10.676Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "60",
+   "eventTime": "2026-12-26T19:30:10.676Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "61",
+   "eventTime": "2026-12-26T19:30:10.676Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "19761",
+    "identity": "replay-recorder",
+    "scheduledEventId": "60"
+   }
+  },
+  {
+   "eventId": "62",
+   "eventTime": "2026-12-26T19:30:10.678Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "60",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "eventId": "63",
+   "eventTime": "2026-12-26T19:30:10.678Z",
+   "eventType": "EVENT_TYPE_TIMER_CANCELED",
+   "timerCanceledEventAttributes": {
+    "startedEventId": "6",
+    "timerId": "1",
+    "workflowTaskCompletedEventId": "61"
+   }
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "57"
+   },
+   "eventId": "64",
+   "eventTime": "2026-12-26T19:30:10.676Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "FmZpeclG6Gcr0CobHMxlrHL1NIlRnyYzLhoQ7bRx/4h12wdB2KvzgvtBbzt1Y+9pw4R5fno=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "57",
+    "startedEventId": "62"
+   },
+   "eventId": "65",
+   "eventTime": "2026-12-26T19:30:10.678Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "66",
+   "eventTime": "2026-12-26T19:30:10.678Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "67",
+   "eventTime": "2026-12-26T19:30:10.678Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "20247",
+    "identity": "replay-recorder",
+    "scheduledEventId": "66"
+   }
+  },
+  {
+   "eventId": "68",
+   "eventTime": "2026-12-26T19:30:10.679Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "66",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "eventId": "69",
+   "eventTime": "2026-12-26T19:30:10.679Z",
+   "eventType": "EVENT_TYPE_TIMER_CANCELED",
+   "timerCanceledEventAttributes": {
+    "startedEventId": "7",
+    "timerId": "2",
+    "workflowTaskCompletedEventId": "67"
+   }
+  },
+  {
+   "activityTaskScheduledEventAttributes": {
+    "activityId": "12",
+    "activityType": {
+     "name": "dewpoint.project"
+    },
+    "header": {},
+    "heartbeatTimeout": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "EukJqeu+beetxnqpdj8chng//t/Jj2Rs1N3+Z/OpWlvoT6nk6C3L1R8ANBOpwFKobEO4GZg1XHB2N7+rOzNH9u7pl8CUpXbZur0AWWj8RfyaVHurEEgX+z6GUwUC8PAkal7nfA22fyOz99waS8RYOg7/pjWnOyhk2gabhHIQCSo4KP2hAbhi13H4oGXvaqGg8zxWM1Nfl9ukdJ0pqhPN/aHEVuy/Q5T6h+gjxw57p7Bse7TBkoamz+IQ41DlHsR0a05eBws0E5oNCSO6pImGNlzUlWxX60oFEkftAq8CXvZVGgEXhVXBF1eg+iJ4UwRRtmB8rzzIRUgxQ8mxfN22FfQbftghfmM6j+9uYtmnMf8mIjhRDerGavtAGoR3cMvoNTZ7EoNgRcgvXqlui/7FmoDGdn0Dacg9H9Sj2u8lQmZg3EjhTpMx2x0ECn3sim6fiuvxU45t6R9snq3MHg7XMnbXTtpwqw5t02nNoUFdC3JruuvpirMB9AkHO6NxmHtOhBDyb1FIAqz+joBZgW6XSTBHuVBAfeE/b16ZyThD/bhDVMhzHoiFqnckUZd2EcJaQ7lXjERsThF1/Rz3+byEYv2tKjeOFKGFOJoIV0i7DgiGlV0Lz9m4zM0GDjBISnI6oeMRiTmOlLAez3keoAkaA3/dRfyKouJKyTq45zcXQ96teoapQRCRa2eya9Fz6iDmYUuOLdrTZTUkv8Cct0UNN97wQ+gVGZdcW3niMGs12ewi/g3wsKzUxlRclC36WDjoS+21LglhAPFG4jCwizhuKJlYroWm5/+1PKlVf2Psy1ylDy39Jnc=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "priority": {},
+    "retryPolicy": {
+     "backoffCoefficient": 2.0,
+     "initialInterval": "1s",
+     "maximumInterval": "30s"
+    },
+    "scheduleToCloseTimeout": "315360000s",
+    "scheduleToStartTimeout": "315360000s",
+    "startToCloseTimeout": "30s",
+    "taskQueue": {
+     "kind": "TASK_QUEUE_KIND_NORMAL",
+     "name": "dewpoint-engine-internal"
+    },
+    "workflowTaskCompletedEventId": "67"
+   },
+   "eventId": "70",
+   "eventTime": "2026-12-26T19:30:10.679Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+  },
+  {
+   "activityTaskStartedEventAttributes": {
+    "attempt": 1,
+    "identity": "replay-recorder",
+    "scheduledEventId": "70"
+   },
+   "eventId": "71",
+   "eventTime": "2026-12-26T19:30:10.679Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED"
+  },
+  {
+   "activityTaskCompletedEventAttributes": {
+    "identity": "replay-recorder",
+    "result": {
+     "payloads": [
+      {
+       "data": "JnDPjRCy6xGTB95ShTDrzoUI8aOqkEADlIB2BEH/EQWX0WDalvlZ8ERFLgteNp7ijeymTPg=",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "scheduledEventId": "70",
+    "startedEventId": "71"
+   },
+   "eventId": "72",
+   "eventTime": "2026-12-26T19:30:10.679Z",
+   "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"
+  },
+  {
+   "eventId": "73",
+   "eventTime": "2026-12-26T19:30:10.679Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+   "workflowTaskScheduledEventAttributes": {
+    "attempt": 1,
+    "startToCloseTimeout": "10s",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    }
+   }
+  },
+  {
+   "eventId": "74",
+   "eventTime": "2026-12-26T19:30:10.679Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+   "workflowTaskStartedEventAttributes": {
+    "historySizeBytes": "21601",
+    "identity": "replay-recorder",
+    "scheduledEventId": "73"
+   }
+  },
+  {
+   "eventId": "75",
+   "eventTime": "2026-12-26T19:30:10.681Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+   "workflowTaskCompletedEventAttributes": {
+    "binaryChecksum": "0db7ab0ce869f3cee0d5dc4b1e670149",
+    "identity": "replay-recorder",
+    "meteringMetadata": {},
+    "scheduledEventId": "73",
+    "sdkMetadata": {}
+   }
+  },
+  {
+   "eventId": "76",
+   "eventTime": "2026-12-26T19:30:10.681Z",
+   "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_CONTINUED_AS_NEW",
+   "workflowExecutionContinuedAsNewEventAttributes": {
+    "backoffStartInterval": "0s",
+    "input": {
+     "payloads": [
+      {
+       "data": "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",
+       "metadata": {
+        "dewpoint-key-version": "MQ==",
+        "dewpoint-tenant": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx",
+        "encoding": "YmluYXJ5L2Rld3BvaW50LXRlbmFudC12MQ=="
+       }
+      }
+     ]
+    },
+    "newExecutionRunId": "8468d5a5-52cb-4d2a-92d0-c22582a161d5",
+    "taskQueue": {
+     "name": "dewpoint-engine"
+    },
+    "workflowRunTimeout": "315360000s",
+    "workflowTaskCompletedEventId": "74",
+    "workflowTaskTimeout": "10s",
+    "workflowType": {
+     "name": "RunGraph"
+    }
+   }
+  }
+ ],
+ "workflowId": "t:00000000-0000-0000-0000-000000000001:run:fd245313-9a9a-453c-bf62-27a4b7aba698"
+}

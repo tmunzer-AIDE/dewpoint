@@ -4,15 +4,13 @@
 Schemas returned by `navigate`, `target_schema` and `element_schema` are *standalone*: they carry the root's
 `$defs`, so they can be navigated again on their own."""
 
+import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal, NamedTuple
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
-from referencing.exceptions import Unresolvable
-
+from dewpoint.engine.schema_check import Budget, fits
 from dewpoint.engine.schema_refs import PREFIX, SCHEMA_LIST, SCHEMA_MAP, SCHEMA_ONE
 from dewpoint.sdk.fields import KINDS, LITERAL
 
@@ -76,9 +74,11 @@ def _strip_null(schema: Schema) -> tuple[Schema, bool]:
     return schema, False
 
 
-def standalone(root: Schema, schema: Schema) -> Schema:
+def standalone[S: Schema | bool](root: Schema, schema: S) -> S | Schema:
+    """`schema` with the root's definitions, in place of any of its own: a `$ref` names one of the root's. `true` and
+    `false`, which refer to none, as they are."""
     defs = root.get("$defs")
-    if isinstance(defs, Mapping) and "$defs" not in schema:
+    if isinstance(schema, Mapping) and isinstance(defs, Mapping):
         return {**schema, "$defs": defs}
     return schema
 
@@ -148,30 +148,75 @@ MAX_STEPS = 4096  # schemas one read unfolds in all, every position counted; pas
 Way = tuple[Schema, ...]  # one way a value may match: schemas that all apply to it (a branch, and what surrounds it)
 
 
-class _Budget:
-    """The work one read may do (4c-2a ruling 1): shared by every position it unfolds."""
+def _key(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, default=str)
 
-    def __init__(self) -> None:
+
+class Work:
+    """The work of comparing the ways values may match, spent from the budget of a validation: a step for each way made,
+    one for each 16 schemas those hold, and one for each 64 characters written to compare schemas. What a schema's
+    keyword holds is written once, and known by identity: it's kept here, so that no other object ever has it."""
+
+    def __init__(self, budget: Budget | None = None) -> None:
+        self._budget = budget
+        self._texts: dict[int, tuple[Any, bytes]] = {}
+        self._keys: dict[int, tuple[Schema, tuple[tuple[str, bytes], ...]]] = {}
+        self._types: dict[tuple[int, int], tuple[Schema, Schema, frozenset[str] | None]] = {}
+
+    def spend(self, steps: int) -> None:
+        if self._budget is not None:
+            self._budget.spend(steps)
+
+    def _text(self, value: Any) -> bytes:
+        """The same for two values that are the same JSON, and for no others."""
+        if id(value) not in self._texts:
+            self.spend(1)
+            text = _key(value)
+            self._texts[id(value)] = (value, hashlib.sha256(text.encode()).digest())
+            self.spend(len(text) // 64)
+        return self._texts[id(value)][1]
+
+    def key(self, schema: Schema) -> tuple[tuple[str, bytes], ...]:
+        if id(schema) not in self._keys:
+            self._keys[id(schema)] = (schema, tuple(sorted((k, self._text(v)) for k, v in schema.items())))
+        return self._keys[id(schema)][1]
+
+    def types(self, root: Schema, schema: Schema) -> frozenset[str] | None:
+        """`json_types` of a schema of `root`'s."""
+        key = (id(root), id(schema))
+        if key not in self._types:
+            self._types[key] = (root, schema, json_types(standalone(root, schema)))
+        return self._types[key][2]
+
+
+class _Budget:
+    """The work one read may do (4c-2a ruling 1): shared by every position it unfolds. Past it, any value."""
+
+    def __init__(self, work: Work | None = None) -> None:
         self.left = MAX_STEPS
+        self.work = work or Work()
 
     def spend(self, n: int = 1) -> bool:
         self.left -= n
         return self.left >= 0
 
 
-def _key(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, default=str)
-
-
-def _merged(ways: list[Way]) -> list[Way]:
-    return list({_key(w): w for w in ways}.values())
+def _merged(ways: list[Way], work: Work) -> list[Way]:
+    """Each way once: by the identity of its schemas, then by what they say."""
+    if len(ways) > 1:
+        ways = list({tuple(map(id, way)): way for way in ways}.values())
+    if len(ways) > 1:
+        ways = list({tuple(map(work.key, way)): way for way in ways}.values())
+    return ways
 
 
 def _product(left: list[Way], right: list[Way], budget: _Budget) -> list[Way] | None:
     """Every way of both: what one allows and the other allows too (a conjunction)."""
     if not budget.spend(len(left) * len(right)):
         return None
-    out = _merged([a + b for a in left for b in right])
+    held = len(right) * sum(map(len, left)) + len(left) * sum(map(len, right))
+    budget.work.spend(len(left) * len(right) + held // 16)
+    out = _merged([a + b for a in left for b in right], budget.work)
     return out if len(out) <= MAX_ALTERNATIVES else None
 
 
@@ -205,14 +250,14 @@ def _ways(root: Schema, schema: Any, depth: int, budget: _Budget) -> list[Way] |
         if branch is None:
             return None
         branches += branch
-    return _product(ways, _merged(branches), budget)
+    return _product(ways, _merged(branches, budget.work), budget)
 
 
-def _types(root: Schema, way: Way) -> frozenset[str] | None:
+def _types(root: Schema, way: Way, work: Work) -> frozenset[str] | None:
     """The JSON types a value matching every schema of `way` may have; None: any."""
     out: frozenset[str] | None = None
     for schema in way:
-        types = json_types(standalone(root, schema))
+        types = work.types(root, schema)
         if types is not None:
             out = types if out is None else meet(out, types)
     return out
@@ -233,7 +278,7 @@ def alternatives(root: Schema, schemas: Any, budget: _Budget | None = None) -> t
     out: list[Way] = []
     nulls = False
     for way in ways:
-        types = _types(root, way)
+        types = _types(root, way, budget.work)
         if types is not None and not types:
             continue
         if types is not None and "null" in types:
@@ -245,11 +290,11 @@ def alternatives(root: Schema, schemas: Any, budget: _Budget | None = None) -> t
     return out, nulls
 
 
-def _step(root: Schema, way: Way, seg: str | int) -> tuple[Way, bool] | PathError | None:
+def _step(root: Schema, way: Way, seg: str | int, work: Work) -> tuple[Way, bool] | PathError | None:
     """One way, one segment: the schemas there (all apply) and whether it may be absent; a PathError when this way
     can't hold it; None when it says nothing about it (any value). Object keywords (`properties`, `required`) speak only
     of objects, and `items` only of lists: a field is sure to be there only when the value is sure to be an object."""
-    types = _types(root, way)
+    types = _types(root, way, work)
     if isinstance(seg, int):
         if types is not None and "array" not in types:
             return PathError(f"[{seg}] indexes a value that isn't a list")
@@ -276,15 +321,16 @@ def _step(root: Schema, way: Way, seg: str | int) -> tuple[Way, bool] | PathErro
     return None
 
 
-def navigate(root: Any, path: Sequence[str | int], start: Any = None) -> Resolved:
+def navigate(root: Any, path: Sequence[str | int], start: Any = None, work: Work | None = None) -> Resolved:
     """Follow a reference path through an output schema. Raises PathError for a field no alternative can hold.
 
     Alternatives are followed together, on the safe side (engine-core spec §4.3; 4c-2a ruling 1): the value may be
     anything one of them allows there; it may be missing when one of them may lack it; it is any value when one of them
-    says nothing about it. What surrounds a union, and every member of an `allOf`, applies to each of its branches."""
+    says nothing about it. What surrounds a union, and every member of an `allOf`, applies to each of its branches.
+    With a `work` that has a budget, raises TooCostly when it runs out."""
     if not isinstance(root, Mapping):
         return Resolved(None, bool(path), missing=bool(path))
-    budget = _Budget()
+    budget = _Budget(work)
     frontier: list[Way] = [(root if start is None else start,)]
     missing = False
     for seg in path:
@@ -297,7 +343,7 @@ def navigate(root: Any, path: Sequence[str | int], start: Any = None) -> Resolve
             ways, nullable = unfolded
             missing |= nullable  # a null value has no fields and no items
             for way in ways or [({"type": "null"},)]:  # only null: it refuses the read, as before
-                step = _step(root, way, seg)
+                step = _step(root, way, seg, budget.work)
                 if step is None:
                     return Resolved(None, True, missing=True)
                 if isinstance(step, PathError):
@@ -307,14 +353,40 @@ def navigate(root: Any, path: Sequence[str | int], start: Any = None) -> Resolve
                 missing |= step[1]
         if not found:
             raise refused or PathError(f"there is no field `{seg}`")
-        frontier = _merged(found)
+        frontier = _merged(found, budget.work)
         if len(frontier) > MAX_ALTERNATIVES:
             return Resolved(None, True, missing=True)
     return _end(root, frontier, missing, budget)
 
 
+def _inner(schema: Schema) -> Schema:
+    """`schema` written inside another: only a root may hold `$schema`."""
+    return {k: v for k, v in schema.items() if k != "$schema"} if "$schema" in schema else schema
+
+
+def without_nested_dialects(schema: Schema) -> Schema:
+    """A copy of `schema` whose subschemas name no `$schema`, which only a root may hold. Schema positions only: data
+    (`default`, `const`, ...) is copied as is, and what isn't written as a schema is left for `unread` to say."""
+
+    def inner(node: Any) -> Any:
+        return below(_inner(node)) if isinstance(node, Mapping) else node
+
+    def below(node: Schema) -> dict[str, Any]:
+        out = dict(node)
+        for key, value in node.items():
+            if key in SCHEMA_ONE:
+                out[key] = inner(value)
+            elif key in SCHEMA_LIST and isinstance(value, list):
+                out[key] = [inner(sub) for sub in value]
+            elif key in SCHEMA_MAP and isinstance(value, Mapping):
+                out[key] = {name: inner(sub) for name, sub in value.items()}
+        return out
+
+    return below(schema)
+
+
 def _end(root: Schema, frontier: list[Way], missing: bool, budget: _Budget) -> Resolved:
-    schemas: list[Schema] = []
+    found: list[Way] = []
     nullable = False
     for position in frontier:
         known = tuple(s for s in position if _deref(root, s) is not None)
@@ -325,18 +397,18 @@ def _end(root: Schema, frontier: list[Way], missing: bool, budget: _Budget) -> R
             return Resolved(None, True, missing=True)
         ways, maybe_null = unfolded
         nullable |= maybe_null
-        schemas += [way[0] if len(way) == 1 else {"allOf": list(way)} for way in ways]
-    if not schemas:  # only null: null is its value, as before
+        found += [way if len(way) == 1 else tuple(_inner(s) for s in way) for way in ways]
+    if not found:  # only null: null is its value, as before
         return Resolved(standalone(root, {"type": "null"}), missing, missing=missing)
-    unique = list({_key(s): s for s in schemas}.values())
-    merged = unique[0] if len(unique) == 1 else {"anyOf": unique}
+    unique = [way[0] if len(way) == 1 else {"allOf": list(way)} for way in _merged(found, budget.work)]
+    merged = unique[0] if len(unique) == 1 else {"anyOf": [_inner(s) for s in unique]}
     return Resolved(standalone(root, merged), missing or nullable, missing=missing, nullable=nullable)
 
 
 Obligation = Literal["optional", "nullable", "non_object"]
 
 
-def _declared(root: Any, path: Sequence[str | int], start: Any, mode: Obligation) -> tuple[int, ...]:
+def _declared(root: Any, path: Sequence[str | int], start: Any, mode: Obligation, work: Work | None) -> tuple[int, ...]:
     """Positions in `path` of declared fields a read can fail at: one that may be absent (`optional`), null
     (`nullable`), or something other than an object (`non_object`: a scalar or a list beside an object, which has no
     fields to read).
@@ -347,7 +419,7 @@ def _declared(root: Any, path: Sequence[str | int], start: Any, mode: Obligation
     needs no guard (spec §4.3)."""
     if not isinstance(root, Mapping):
         return ()
-    budget = _Budget()
+    budget = _Budget(work)
     frontier: list[Way] = [(root if start is None else start,)]
     out: list[int] = []
     for i, seg in enumerate(path):
@@ -362,7 +434,7 @@ def _declared(root: Any, path: Sequence[str | int], start: Any, mode: Obligation
         fields: list[Way] = []
         absent = False
         for way in ways:
-            types = _types(root, way)
+            types = _types(root, way, budget.work)
             if types is not None and "object" not in types:
                 absent = True  # a scalar or a list here: no fields
                 continue
@@ -390,32 +462,40 @@ def _declared(root: Any, path: Sequence[str | int], start: Any, mode: Obligation
                 if mode == "nullable":
                     flagged |= found[1]
                 else:
-                    flagged |= any((t := _types(root, w)) is not None and bool(t - {"object"}) for w in found[0])
+                    flagged |= any(
+                        (t := _types(root, w, budget.work)) is not None and bool(t - {"object"}) for w in found[0]
+                    )
         if flagged:
             out.append(i)
-        frontier = _merged(fields)
+        frontier = _merged(fields, budget.work)
         if len(frontier) > MAX_ALTERNATIVES:
             return tuple(out)
     return tuple(out)
 
 
-def declared_optional(root: Any, path: Sequence[str | int], start: Any = None) -> tuple[int, ...]:
+def declared_optional(
+    root: Any, path: Sequence[str | int], start: Any = None, work: Work | None = None
+) -> tuple[int, ...]:
     """Positions in `path` of fields the schema declares but that may be absent: CEL guards them with `has()`."""
-    return _declared(root, path, start, "optional")
+    return _declared(root, path, start, "optional", work)
 
 
-def declared_nullable(root: Any, path: Sequence[str | int], start: Any = None) -> tuple[int, ...]:
+def declared_nullable(
+    root: Any, path: Sequence[str | int], start: Any = None, work: Work | None = None
+) -> tuple[int, ...]:
     """Positions in `path` of fields the schema declares may be null: CEL guards reads below them with `!= null`."""
-    return _declared(root, path, start, "nullable")
+    return _declared(root, path, start, "nullable", work)
 
 
-def declared_non_object(root: Any, path: Sequence[str | int], start: Any = None) -> tuple[int, ...]:
+def declared_non_object(
+    root: Any, path: Sequence[str | int], start: Any = None, work: Work | None = None
+) -> tuple[int, ...]:
     """Positions in `path` of fields the schema declares may be something other than an object (a scalar or a list,
     beside an object): CEL guards reads below them, `has()` included, with `type(x) == type({})`."""
-    return _declared(root, path, start, "non_object")
+    return _declared(root, path, start, "non_object", work)
 
 
-def element_schema(schema: Schema | None) -> Schema | None:
+def element_schema(schema: Schema | None, work: Work | None = None) -> Schema | None:
     """The item schema of a list schema, or None when unknown."""
     if schema is None:
         return None
@@ -423,7 +503,7 @@ def element_schema(schema: Schema | None) -> Schema | None:
     if types is not None and "array" not in types:
         return None
     try:
-        return navigate(schema, [0]).schema
+        return navigate(schema, [0], None, work).schema
     except PathError:
         return None
 
@@ -526,45 +606,223 @@ def _rename_refs(node: Any, names: Mapping[str, str]) -> Any:
     return out
 
 
+ROOT_ONLY = frozenset({"$defs", "$schema"})  # what a schema loses when it's written inside another
+
+
+def moved(schema: Schema, prefix: str, defs: dict[str, Any]) -> dict[str, Any]:
+    """A copy of `schema` to write inside another. Its definitions go to `defs`, the new root's, each under its name
+    after `prefix`, and its `$ref`s follow them. It loses its `$schema`, which only a root may hold."""
+    local = schema.get("$defs")
+    names = {key: prefix + key for key in local} if isinstance(local, Mapping) else {}
+    body: dict[str, Any] = _rename_refs({k: v for k, v in schema.items() if k not in ROOT_ONLY}, names)
+    for key, sub in local.items() if isinstance(local, Mapping) else ():
+        defs[names[key]] = _rename_refs(sub, names)
+    return body
+
+
 def object_schema(props: Mapping[str, Mapping[str, Any]], required: Sequence[str]) -> dict[str, Any]:
     """A closed object schema built from per-field schemas that may each carry their own `$defs`.
     Each field keeps its reference scope: its definitions move under a per-field name (`f<index>.<name>`) and its
     `$ref`s are rewritten to match, so two fields may both define `Item` differently."""
     defs: dict[str, Any] = {}
-    fields: dict[str, Any] = {}
-    for index, (name, schema) in enumerate(props.items()):
-        local = schema.get("$defs")
-        names = {key: f"f{index}.{key}" for key in local} if isinstance(local, Mapping) else {}
-        fields[name] = _rename_refs({k: v for k, v in schema.items() if k != "$defs"}, names)
-        for key, sub in local.items() if isinstance(local, Mapping) else ():
-            defs[names[key]] = _rename_refs(sub, names)
-    out: dict[str, Any] = {
-        "type": "object",
-        "properties": fields,
-        "required": list(required),
-        "additionalProperties": False,
-    }
+    out = closed_object({n: moved(s, f"f{i}.", defs) for i, (n, s) in enumerate(props.items())}, required)
     if defs:
         out["$defs"] = defs
     return out
 
 
-def widen(schema: Schema | None, default: Any) -> Schema | None:
+def closed_object(fields: Mapping[str, Any], required: Sequence[str]) -> dict[str, Any]:
+    return {"type": "object", "properties": fields, "required": list(required), "additionalProperties": False}
+
+
+MAX_BUILT_PARTS: Final = 100_000  # of a type made of others: the largest a step type installed declares has 2,358
+MAX_BUILT_DEPTH: Final = 64  # the nesting cap of the document itself (`graph.model.MAX_DEPTH`)
+MAX_BUILT_TOTAL: Final = 1_000_000  # parts of every type one validation builds, together
+
+
+class TooLarge(Exception):
+    """A type that isn't built: past a limit itself, or (`in_all`) past what one validation builds."""
+
+    def __init__(self, *, in_all: bool) -> None:
+        super().__init__()
+        self.in_all = in_all
+
+
+class Size(NamedTuple):
+    """How large a type is as it's written, which is what writing it inside another copies. Its definitions are counted
+    apart: `object_schema` moves them to the new root, so they go no deeper with it."""
+
+    parts: int  # subschemas, itself included
+    depth: int  # the deepest one's level; itself: 1
+    defs: int  # its definitions' subschemas
+    defs_depth: int  # the deepest one's level in its definition
+
+    @property
+    def too_large(self) -> bool:
+        return self.parts + self.defs > MAX_BUILT_PARTS or max(self.depth, 1 + self.defs_depth) > MAX_BUILT_DEPTH
+
+
+ONE_PART: Final = Size(1, 1, 0, 0)
+
+
+def holding(sizes: Iterable[Size]) -> Size:
+    """The size of a schema that holds these, their definitions moved to its root."""
+    parts, depth, defs, defs_depth = ONE_PART
+    for size in sizes:
+        parts, defs = parts + size.parts, defs + size.defs
+        depth, defs_depth = max(depth, 1 + size.depth), max(defs_depth, size.defs_depth)
+    return Size(parts, depth, defs, defs_depth)
+
+
+def object_size(fields: Iterable[Size]) -> Size:
+    """The size of what `object_schema` makes of fields of these sizes. Its `additionalProperties` is a part."""
+    return holding([ONE_PART, *fields])
+
+
+def _under(key: str, value: Any) -> Iterable[Any] | None:
+    """The schemas the keyword `key` holds, or None when it holds data."""
+    if key in SCHEMA_ONE:
+        return (value,)
+    if key in SCHEMA_LIST and isinstance(value, list):
+        return value
+    return value.values() if key in SCHEMA_MAP and isinstance(value, Mapping) else None
+
+
+def _named(schema: Schema) -> tuple[str, ...]:
+    """The definition `schema`'s own `$ref` names, if any."""
+    ref = schema.get("$ref")
+    return (ref[len(PREFIX) :],) if isinstance(ref, str) and ref.startswith(PREFIX) else ()
+
+
+class _Walk(NamedTuple):
+    """What schemas written side by side hold, as written."""
+
+    parts: int
+    depth: int
+    refs: tuple[str, ...]  # the definitions they refer to, each once
+
+
+class Sizes:
+    """The size of each type that others are made of, so that one is measured before it's built, in the work of its
+    fields; and how many parts may still be built, in all. Made for one validation.
+
+    A type read from a schema comes with all of that schema's definitions. It takes along only those it reaches, by its
+    `$ref`s and theirs in turn: those are measured, and copied.
+
+    Each schema is walked once and known by identity, as is what each keyword of it holds: another read of a type gives,
+    at most, a new root around the same. Each is kept here, so that no other object ever has its identity, and nothing
+    changes a type once it's built or read. A walk goes no further than the limits."""
+
+    def __init__(self) -> None:
+        self._known: dict[tuple[Any, ...], tuple[Any, Any]] = {}
+        self._left = MAX_BUILT_TOTAL
+
+    def _once[T](self, key: tuple[Any, ...], held: Any, read: Callable[[], T]) -> T:
+        """What `read` gives, read once for `key`, which holds the identity of `held`."""
+        if key not in self._known:
+            self._known[key] = (held, read())
+        return self._known[key][1]  # type: ignore[no-any-return]
+
+    def of(self, schema: Schema) -> Size:
+        """The size of `carried(schema)`: exact up to the limits; past one, more than it."""
+        return self._type(schema)[0]
+
+    def carried(self, schema: Schema) -> Schema:
+        """`schema` with only the definitions it reaches; as it is when it can't be built, being too large."""
+        return self._type(schema)[1]
+
+    def _type(self, schema: Schema) -> tuple[Size, Schema]:
+        return self._once((id(schema),), schema, lambda: self._measured(schema))
+
+    def _measured(self, schema: Schema) -> tuple[Size, Schema]:
+        parts, depth = 1, 1
+        refs = dict.fromkeys(_named(schema))
+        for key, value in schema.items():
+            if key != "$defs" and _under(key, value) is not None:
+                below = self._below(key, value)
+                parts, depth = parts + below.parts, max(depth, 1 + below.depth)
+                refs |= dict.fromkeys(below.refs)
+        defs = schema.get("$defs")
+        if not isinstance(defs, Mapping):
+            return Size(parts, depth, 0, 0), schema
+        names = tuple(refs)
+        found, reached = self._once((names, id(defs)), defs, lambda: self._reached(names, defs))
+        size = Size(parts, depth, found.parts, found.depth)
+        if size.too_large or reached is None or len(reached) == len(defs):
+            return size, schema
+        rest = {k: v for k, v in schema.items() if k != "$defs"}
+        return size, {**rest, "$defs": reached} if reached else rest
+
+    def _reached(self, names: tuple[str, ...], defs: Mapping[str, Any]) -> tuple[_Walk, dict[str, Any] | None]:
+        """The definitions that `names` lead to, and what they hold. It stops once they can't be built, past a
+        limit of a type or past what is left in all, with None for the definitions: some weren't reached."""
+        parts, depth = 0, 0
+        reached: dict[str, Any] = {}
+        pending = list(reversed(names))
+        while pending:
+            name = pending.pop()
+            if name in reached or name not in defs:
+                continue
+            reached[name] = defs[name]
+            below = self._below("items", defs[name])  # one schema
+            parts, depth = parts + below.parts, max(depth, below.depth)
+            if parts > min(MAX_BUILT_PARTS, self._left) or depth >= MAX_BUILT_DEPTH:
+                return _Walk(parts, depth, ()), None
+            pending += reversed(below.refs)
+        return _Walk(parts, depth, ()), reached
+
+    def _below(self, key: str, value: Any) -> _Walk:
+        """What the keyword `key` holds."""
+        return self._once((id(value), key in SCHEMA_ONE), value, lambda: self._walk(_under(key, value) or ()))
+
+    def _walk(self, schemas: Iterable[Any]) -> _Walk:
+        parts, depth = 0, 0
+        refs: dict[str, None] = {}
+        pending = [(schema, 1) for schema in schemas]
+        while pending:
+            node, level = pending.pop()
+            parts, depth = parts + 1, max(depth, level)
+            if parts > MAX_BUILT_PARTS or level > MAX_BUILT_DEPTH:
+                break  # over a limit already: the rest changes nothing
+            if not isinstance(node, Mapping):
+                continue
+            refs |= dict.fromkeys(_named(node))
+            for key, value in node.items():
+                known = self._known.get((id(value), key in SCHEMA_ONE))
+                if known is not None:
+                    parts, depth = parts + known[1].parts, max(depth, level + known[1].depth)
+                    refs |= dict.fromkeys(known[1].refs)
+                else:
+                    pending += [(sub, level + 1) for sub in _under(key, value) or ()]
+        return _Walk(parts, depth, tuple(refs))
+
+    def take(self, size: Size) -> None:
+        """Counts a type about to be built, or raises TooLarge: it isn't built then, and counts for nothing."""
+        parts = size.parts + size.defs
+        if size.too_large or parts > self._left:
+            raise TooLarge(in_all=not size.too_large)
+        self._left -= parts
+
+    def build(self, props: Mapping[str, Mapping[str, Any]], required: Sequence[str]) -> dict[str, Any]:
+        """`object_schema` of what each field carries. Raises TooLarge, with nothing copied, as `take` does."""
+        self.take(object_size(self.of(schema) for schema in props.values()))
+        return object_schema({name: self.carried(schema) for name, schema in props.items()}, required)
+
+
+def parts(schema: Schema) -> int:
+    """Every subschema of `schema` as written, itself and `$defs` included; past MAX_BUILT_PARTS, more than it."""
+    return Sizes()._walk([schema]).parts
+
+
+def widen(schema: Schema | None, default: Any, budget: Budget) -> Schema | None:
     """What a reference with a default can produce. When the default itself satisfies the referenced schema, that
     schema still describes every outcome. Otherwise the default adds an *open* alternative of its JSON type, so
     fields of the referenced schema (required ones included) become possibly missing, as they are when the default
-    is used."""
-    if schema is None or _fits(schema, default):
+    is used. Raises as `schema_check.fits` does."""
+    if schema is None or fits(schema, default, budget):
         return schema
     kind = literal_type(default)
-    out: dict[str, Any] = {"anyOf": [{k: v for k, v in schema.items() if k != "$defs"}, {"type": kind}]}
+    out: dict[str, Any] = {"anyOf": [{k: v for k, v in schema.items() if k not in ROOT_ONLY}, {"type": kind}]}
     if "$defs" in schema:
         out["$defs"] = schema["$defs"]
     return out
-
-
-def _fits(schema: Schema, value: Any) -> bool:
-    try:
-        return bool(Draft202012Validator(schema).is_valid(value))
-    except (SchemaError, Unresolvable):
-        return False

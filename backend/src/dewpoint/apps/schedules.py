@@ -9,6 +9,7 @@ cron usually takes either, and Dewpoint never accepts an expression under a mean
 skip a local time that doesn't exist and fire a repeated one once, at its second occurrence (pinned too). An interval
 is at least 60 s, so with cron's minutes every tick's nominal time is its own (§8.2's tick key)."""
 
+import asyncio
 import functools
 import json
 import re
@@ -23,7 +24,18 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dewpoint.apps.forms import picked_names
-from dewpoint.apps.inputs import FORGED, NOT_FINITE, RESERVED_INPUT, TOO_DEEP, holds_non_finite, nests_too_deep, reasons
+from dewpoint.apps.inputs import (
+    FORGED,
+    NOT_FINITE,
+    NOT_INT64,
+    RESERVED_INPUT,
+    TOO_DEEP,
+    InputRefusedError,
+    examined,
+    holds_non_finite,
+    holds_past_int64,
+    nests_too_deep,
+)
 from dewpoint.core.audit import service as audit
 from dewpoint.core.claims.cipher import ClaimCipher
 from dewpoint.core.crypto.keys import KeySource
@@ -155,19 +167,23 @@ async def _active_version(s: AsyncSession, workflow_id: uuid.UUID) -> WorkflowVe
     return version
 
 
-def _checked_input(version: WorkflowVersion, value: Mapping[str, Any]) -> None:
-    """The fixed input against the active version, as admission checks a trigger: a tick checks it again. Its depth
-    first: nothing recursive reads an input deeper than the limit (issue #88); then NaN and the infinities, which its
-    sealing can't encode."""
+def _checked_input(settings: Mapping[str, Any], value: Mapping[str, Any]) -> None:
+    """The fixed input against the active version's settings, as admission checks a trigger, finding its sensitive parts
+    included: a tick checks it again. CPU only. Its depth first: nothing recursive reads an input deeper than the limit;
+    then NaN and the infinities, which its sealing can't encode, and whole numbers past 64 bits, which a workflow can't
+    use."""
     if nests_too_deep(value):
         raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": [TOO_DEEP]})
     if holds_non_finite(value):
         raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": [NOT_FINITE]})
+    if holds_past_int64(value):
+        raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": [NOT_INT64]})
     if any(name in value for name in RESERVED):
         raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": [RESERVED_INPUT]})
-    refused = reasons(trigger_schema(version.graph.get("settings") or {}), value)
-    if refused:
-        raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": refused})
+    try:
+        examined(trigger_schema(settings), value)
+    except InputRefusedError as e:
+        raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": e.reasons}) from None
     if contains_marker(value):
         raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": [FORGED]})
 
@@ -216,7 +232,7 @@ async def create(
         raise ScheduleRefusedError(503, {"error": "schedule_inventory_not_cut_over"})
     version = await _active_version(s, workflow_id)
     _checked_timing(timing)
-    _checked_input(version, input)
+    await asyncio.to_thread(_checked_input, version.graph.get("settings") or {}, input)
     schedule_id = uuid.uuid4()
     schedule = Schedule(
         id=schedule_id, tenant_id=tenant_id, workflow_id=workflow_id, mode=mode, enabled=enabled, generation=1,
@@ -255,7 +271,7 @@ async def update(
     _checked_timing(timing)
     if "input" in changes:
         version = await _active_version(s, schedule.workflow_id)
-        _checked_input(version, changes["input"])
+        await asyncio.to_thread(_checked_input, version.graph.get("settings") or {}, changes["input"])
         schedule.input = await _sealed(keys, schedule.tenant_id, schedule.id, changes["input"])
         schedule.names = await _names(keys, schedule, version, changes["input"], changes.get("names") or {})
     for key in TIMING:

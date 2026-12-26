@@ -152,6 +152,7 @@ class _Reader:
         if a.structure is None or a.validator is None:
             raise ValueError("no analysis")
         self.s, self.v = a.structure, a.validator
+        self.v.read_again()
         self.site = site_of(self.s, node, field)
 
     # ---- resolution -----------------------------------------------------------------------------------------

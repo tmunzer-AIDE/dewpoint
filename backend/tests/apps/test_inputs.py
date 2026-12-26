@@ -5,22 +5,30 @@ the rule, never what's there. A place the data supplied, a map's key, shows as `
 import json
 import math
 import threading
+import tracemalloc
 from typing import Any
 
 import pytest
 
 from dewpoint.apps.inputs import (
     NOT_FINITE,
+    NOT_INT64,
+    SCHEMA_NOT_READ,
+    TOO_COSTLY_TO_CHECK,
     TOO_DEEP,
     TOO_DEEP_TO_CHECK,
     InputRefusedError,
     checked,
     holds_non_finite,
+    holds_past_int64,
     nests_too_deep,
     reasons,
 )
 from dewpoint.core.ingress.parsing import MalformedError, parse
+from dewpoint.engine import sensitive
+from dewpoint.engine.graph.csv import trigger_schema
 from dewpoint.engine.graph.model import MAX_DEPTH
+from dewpoint.engine.schema_check import Budget, errors, input_budget
 
 KEY = "".join(["canary", "-map-", "key"])  # a key the data supplied
 CREDS = {
@@ -186,3 +194,331 @@ def test_finite_numbers_and_other_values_hold_none() -> None:
     assert not holds_non_finite(value)
     assert not holds_non_finite(objects(100_000))
     assert NOT_FINITE == "The run's input holds a number that isn't finite: NaN and infinity aren't valid JSON."
+
+
+def picky(variants: int) -> dict[str, Any]:
+    """An input schema whose rows each match one of `variants` forms."""
+    forms = [{"type": "object", "properties": {"kind": {"const": f"k{i}"}}, "required": ["kind"]}
+             for i in range(variants)]  # fmt: skip
+    return {"type": "object", "properties": {"list": {"type": "array", "items": {"oneOf": forms}}}}
+
+
+COSTLY = {"list": [{"kind": "k59"}] * 3_000}  # with `picky(60)`: over a million steps, and given about half
+
+
+def test_an_input_too_costly_to_check_is_refused_with_its_reason() -> None:
+    assert reasons(picky(60), COSTLY) == [TOO_COSTLY_TO_CHECK]
+    assert reasons(picky(60), {"list": COSTLY["list"][:10]}) == []  # the same schema, an ordinary input
+    with pytest.raises(InputRefusedError) as raised:
+        checked(picky(60), COSTLY)
+    assert raised.value.reasons == [TOO_COSTLY_TO_CHECK] and raised.value.reason == "input_invalid"
+    assert TOO_COSTLY_TO_CHECK == ("The run's input takes too much work to check against the workflow's input schema.")
+
+
+def test_a_costly_input_with_a_problem_found_is_refused_too() -> None:
+    assert reasons(picky(60), {"list": [1, *COSTLY["list"]]}) == [TOO_COSTLY_TO_CHECK]
+
+
+def test_the_largest_csv_is_checked_within_half_its_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """10,000 rows, the platform's cap, of as many short columns as 5 MB holds."""
+    budgets: list[tuple[int, Budget]] = []
+
+    def given(value: Any) -> Budget:
+        budget = input_budget(value)
+        budgets.append((budget.left, budget))
+        return budget
+
+    monkeypatch.setattr("dewpoint.apps.inputs.input_budget", given)
+    columns = [{"name": f"c{i}", "header": f"C{i}", "type": "string", "required": True} for i in range(87)]
+    rows = [{f"c{i}": "abcd" for i in range(87)} for _ in range(10_000)]
+    schema = trigger_schema({"csv": {"columns": columns}})
+    assert reasons(schema, {"rows": rows, "row_count": len(rows)}) == []
+    [(steps, budget)] = budgets
+    assert steps - budget.left <= steps // 2
+
+
+def test_a_place_no_value_may_stand_reads_as_before() -> None:
+    """The rule of a `false` schema has no name: the sentence says `None`, as it always has."""
+    schema = {"type": "object", "properties": {"old": False, "pair": {"prefixItems": [{}, False]}}}
+    assert reasons(schema, {"old": 1, "pair": [1, 2]}) == [WHY.format("its root", "None"), WHY.format("pair", "None")]
+
+
+def test_an_input_schema_the_check_doesnt_read_refuses_the_input() -> None:
+    """Publishing refuses such a schema: a version holding one all the same never lets an input through unchecked."""
+    for schema in ({"patternProperties": {"^a": False}}, {"$ref": "#/$defs/gone"}, {"type": "text"}):
+        assert reasons(schema, {"a": 1}) == [SCHEMA_NOT_READ], schema
+    assert SCHEMA_NOT_READ == "The workflow's input schema can't be read; publish the workflow again."
+
+
+def test_a_whole_number_past_64_bits_is_refused_wherever_it_is() -> None:
+    """A workflow's expressions hold 64-bit whole numbers. `against_schema` False (a step's seeds) refuses it too."""
+    for number in (2**63, -(2**63) - 1, 10**400):
+        for value in ({"n": number}, {"a": [1, {"b": number}]}):
+            for against in (True, False):
+                with pytest.raises(InputRefusedError) as raised:
+                    checked({"type": "object"}, value, against_schema=against)
+                assert raised.value.reasons == [NOT_INT64] and raised.value.reason == "input_invalid"
+    assert NOT_INT64 == "The run's input holds a whole number outside the range a workflow can use."
+
+
+def test_a_whole_number_of_64_bits_a_boolean_and_a_float_are_taken() -> None:
+    value = {"n": [2**63 - 1, -(2**63), 0, True, False, 1e30, -1.5, None, str(2**63)], str(2**63): {}}
+    split, _, _ = checked({"type": "object"}, value)
+    assert split.envelope == value
+
+
+def test_the_whole_numbers_are_read_before_the_schema() -> None:
+    with pytest.raises(InputRefusedError) as raised:
+        checked({"type": "object", "properties": {"n": {"maximum": 5}}}, {"n": 2**63})
+    assert raised.value.reasons == [NOT_INT64]
+
+
+def test_whole_numbers_are_read_at_any_depth() -> None:
+    deep: Any = 2**63
+    for _ in range(100_000):
+        deep = {"n": [deep]}
+    assert holds_past_int64(deep) and not holds_past_int64(objects(100_000))
+
+
+DIALECT = "https://json-schema.org/draft/2020-12/schema"
+SITE = {"$schema": DIALECT, "type": "object", "properties": {"id": {"$schema": DIALECT, "type": "integer"}}}
+# As an older version may hold it: `$schema` inside. One naming 2020-12 constrains nothing; one naming another dialect
+# is left out too, and what it stands in is read as 2020-12.
+STORED = {
+    "$schema": DIALECT,
+    "type": "object",
+    "properties": {"site": SITE, "tags": {"items": {"$ref": "#/$defs/tag"}}, "extra": {"unevaluatedProperties": False}},
+    "$defs": {"tag": {"$schema": DIALECT, "type": "string"}},
+}
+
+
+def test_a_stored_schema_naming_its_dialect_inside_is_checked_on_its_merits() -> None:
+    before = json.dumps(STORED)
+    assert reasons(STORED, {"site": {"id": 1}, "tags": ["a"]}) == []
+    assert reasons(STORED, {"site": {"id": "x"}, "tags": ["a", 1]}) == [
+        WHY.format("site.id", "type"),
+        WHY.format("tags.1", "type"),
+    ]
+    assert json.dumps(STORED) == before
+
+
+def test_a_stored_schema_with_a_keyword_refused_on_purpose_still_cant_be_read() -> None:
+    assert reasons(STORED, {"extra": {}}) == [SCHEMA_NOT_READ]
+    draft_07 = {"$schema": "http://json-schema.org/draft-07/schema#", "type": "object"}  # at the root it has a meaning
+    assert reasons(draft_07, {}) == [SCHEMA_NOT_READ]
+
+
+def test_a_stored_schema_nested_too_deep_to_read_refuses_the_input() -> None:
+    schema: dict[str, Any] = {}
+    for _ in range(5_000):
+        schema = {"properties": {"n": schema}}
+    assert reasons(schema, {}) == [SCHEMA_NOT_READ]
+
+
+def test_a_dialect_named_inside_is_read_as_2020_12_whatever_it_is() -> None:
+    old = {"properties": {"n": {"$schema": "http://json-schema.org/draft-07/schema#", "exclusiveMinimum": 3}}}
+    assert reasons(old, {"n": 4}) == [] and reasons(old, {"n": 3}) == [WHY.format("n", "exclusiveMinimum")]
+
+
+class Read(dict[str, Any]):
+    """A schema that counts how many times one of its kind is looked into."""
+
+    times = 0
+
+    def get(self, key: str, default: Any = None) -> Any:
+        Read.times += 1
+        return super().get(key, default)
+
+
+LEVELS = 58
+
+
+def branching(width: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A recursive type of `width` branches that ask nothing, and an input holding 100 wrong items at its bottom."""
+    link = {
+        "allOf": [Read(title="t") for _ in range(width)],
+        "properties": {"n": {"$ref": "#/$defs/link"}, "bad": {"items": {"type": "string"}}},
+    }
+    value: dict[str, Any] = {"bad": [1] * 100}
+    for _ in range(LEVELS):
+        value = {"n": value}
+    return {"properties": {"v": {"$ref": "#/$defs/link"}}, "$defs": {"link": link}}, {"v": value}
+
+
+def checking(schema: dict[str, Any], value: Any) -> int:
+    """The steps the check alone takes."""
+    budget = Budget(10_000_000)
+    list(errors(schema, value, budget))
+    return 10_000_000 - budget.left
+
+
+def given(monkeypatch: pytest.MonkeyPatch, steps: int) -> Budget:
+    budget = Budget(steps)
+    monkeypatch.setattr("dewpoint.apps.inputs.input_budget", lambda value: budget)
+    return budget
+
+
+@pytest.mark.parametrize("width", [1_000, 4_000])
+def test_a_hundred_problems_are_worded_by_one_walk_of_the_schema(width: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    schema, value = branching(width)
+    given(monkeypatch, 10_000_000)
+    Read.times = 0
+    bottom = ".".join(["v", *["n"] * LEVELS, "bad"])
+    assert reasons(schema, value) == [WHY.format(f"{bottom}.{i}", "type") for i in (0, 1, 10, 11, 12)]
+    assert Read.times <= 20 * width * (LEVELS + 2)  # a branch is looked into a few times a visit; not a hundred walks
+
+
+@pytest.mark.parametrize("width", [1_000, 4_000])
+def test_wording_past_the_budget_is_too_costly(width: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    schema, value = branching(width)
+    given(monkeypatch, checking(schema, value) + width)  # the check fits, and a level or so of the wording
+    Read.times = 0
+    assert reasons(schema, value) == [TOO_COSTLY_TO_CHECK]
+    assert Read.times <= 20 * width * 3
+
+
+def test_wording_an_ordinary_refusal_spends_a_handful_of_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    schema = {"type": "object", "properties": {f"f{i}": {"type": "string", "maxLength": 3} for i in range(50)}}
+    value: dict[str, Any] = {f"f{i}": "abc" for i in range(50)} | {
+        "f1": 1,
+        "f2": "long",
+        "f3": 3,
+        "f4": 4,
+        "f5": "long",
+    }
+    before = 1_000_000
+    budget = given(monkeypatch, before)
+    assert reasons(schema, value) == [
+        WHY.format("f1", "type"),
+        WHY.format("f2", "maxLength"),
+        WHY.format("f3", "type"),
+        WHY.format("f4", "type"),
+        WHY.format("f5", "maxLength"),
+    ]
+    assert 0 < before - budget.left - checking(schema, value) <= 20
+
+
+def long_named(length: int, levels: int, wrong: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A recursive type whose property has a name of `length` characters, and `wrong` wrong items `levels` below it."""
+    name = "k" * length
+    link = {"properties": {name: {"$ref": "#/$defs/link"}, "bad": {"items": {"type": "string"}}}}
+    value: dict[str, Any] = {"bad": [1] * wrong}
+    for _ in range(levels):
+        value = {name: value}
+    return {"$ref": "#/$defs/link", "$defs": {"link": link}}, value
+
+
+LONG = WHY.format("k" * 299 + "…", "type")
+
+
+@pytest.mark.parametrize(
+    ("wrong", "expected"),
+    [(100, [TOO_COSTLY_TO_CHECK]), (3, [LONG])],  # the places' text is paid for; three are within the budget, and cut
+)
+def test_long_places_are_paid_for_and_cut(wrong: int, expected: list[str]) -> None:
+    schema, value = long_named(15_000, 62, wrong)
+    tracemalloc.start()
+    try:
+        told = reasons(schema, value)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert [len(r) for r in told] == [len(r) for r in expected] and told == expected
+    assert peak < 10_000_000
+
+
+def test_a_place_is_cut_past_300_characters_and_told_once() -> None:
+    fits, over = "a" * 300, "b" * 301
+    schema = {"properties": {name: {"type": "string"} for name in (fits, over, over + "c")}}
+    assert reasons(schema, {fits: 1, over: 1, over + "c": 1}) == [
+        WHY.format(fits, "type"),
+        WHY.format("b" * 299 + "…", "type"),
+    ]
+
+
+def test_a_places_text_is_paid_for_by_its_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    spent = []
+    for length in (1, 64_000):
+        schema, value = long_named(length, 1, 1)
+        budget = given(monkeypatch, 1_000_000)
+        reasons(schema, value)
+        spent.append(1_000_000 - budget.left - checking(schema, value))
+    assert 1_000 <= spent[1] - spent[0] <= 1_001
+
+
+# ---- finding the sensitive values, within the same budget ------------------------------------------------------------
+
+
+def hard_to_look_through(width: int = 8_890, names: int = 46, others: int = 1_000) -> dict[str, Any]:
+    """A schema within every limit, against which any value is fast to check. The values of its first names fill what
+    a reader of marks remembers, and each value after them is read against all `width` schemas again."""
+    declared = {f"f{i}": {} for i in range(names)} | {f"s{i}": {} for i in range(others)}
+    return {
+        "type": "object",
+        "properties": {**declared, "zz": {"x-sensitive": True}, "list": {}},
+        "allOf": [{"additionalProperties": {"$ref": "#/$defs/T"}}],
+        "$defs": {"T": {"anyOf": [{} for _ in range(width)], "items": {"$ref": "#/$defs/T"}}},
+    }
+
+
+def looked_through(size: int = 100, names: int = 46, others: int = 1_000) -> dict[str, Any]:
+    """An input for it, of 9 KB."""
+    return {f"f{i}": [] for i in range(names)} | {f"s{i}": 1 for i in range(others)} | {"list": [1] * size}
+
+
+def visits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """How many schemas the readers of marks followed, kept up to date."""
+    count, followed = [0], sensitive._same_value
+
+    def counted(schema: Any, root: Any) -> Any:
+        count[0] += 1
+        return followed(schema, root)
+
+    monkeypatch.setattr(sensitive, "_same_value", counted)
+    return count
+
+
+def test_an_input_too_costly_to_look_through_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It fits its schema, and the check itself is cheap: finding what to encrypt is what costs."""
+    schema, value = json.loads(json.dumps([hard_to_look_through(), looked_through()]))
+    assert len(json.dumps(value, separators=(",", ":"))) < 10_000
+    given = input_budget(value).left
+    assert reasons(schema, value) == []
+    read = visits(monkeypatch)
+    for against_schema in (True, False):
+        with pytest.raises(InputRefusedError) as raised:
+            checked(schema, value, against_schema=against_schema)
+        assert (raised.value.reasons, raised.value.reason) == ([TOO_COSTLY_TO_CHECK], "input_invalid")
+        assert read[0] <= given + 8_900  # and at most the place it was reading
+        read[0] = 0
+
+
+def test_one_budget_checks_an_input_and_looks_through_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    schema = {"type": "object", "properties": {"a": {"type": "string", "x-sensitive": True}, "b": {"type": "string"}}}
+    value = {"a": "s3cret", "b": "x"}
+    whole = Budget(10_000)
+    monkeypatch.setattr("dewpoint.apps.inputs.input_budget", lambda _: whole)
+    assert checked(schema, value)[1:] == (["s3cret"], ["/a"])
+    spent = 10_000 - whole.left
+    whole.left = spent
+    assert checked(schema, value)[1:] == (["s3cret"], ["/a"])
+    assert whole.left == 0
+    checking = Budget(10_000)
+    list(errors(schema, value, checking))
+    assert 0 < spent - (10_000 - checking.left) < 50  # an ordinary input's look through is a handful of schemas
+    whole.left = spent - 1
+    with pytest.raises(InputRefusedError) as raised:
+        checked(schema, value)
+    assert raised.value.reasons == [TOO_COSTLY_TO_CHECK]
+
+
+def test_looking_through_the_largest_csv_costs_no_more_than_a_few_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    columns = [{"name": f"c{i}", "header": f"C{i}", "type": "string", "sensitive": i == 5} for i in range(20)]
+    schema = trigger_schema({"csv": {"columns": columns}})
+    read, spent = visits(monkeypatch), []
+    for rows in (10, 5_000):
+        read[0] = 0
+        value = {"rows": [{f"c{i}": f"value{i}" for i in range(20)}] * rows, "row_count": rows}
+        assert checked(schema, value)[1:] == (["value5"], [])
+        spent.append(read[0])
+    assert spent[0] == spent[1] < 500

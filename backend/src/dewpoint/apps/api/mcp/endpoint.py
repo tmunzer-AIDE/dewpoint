@@ -74,6 +74,10 @@ INSTRUCTIONS = (
     "as `vars.<name>`.\n"
     "- In those two schemas, a `$ref` names an entry of the schema's own `$defs`, and references may not multiply: "
     "written out in full, a schema may have at most 10,000 parts and 64 levels.\n"
+    "- Neither may use regular expressions (`pattern`), `uniqueItems`, the `unevaluated` keywords, `$id`, `$anchor`, "
+    "another dialect or an unknown keyword (settings.unsupported_keyword).\n"
+    "- Keep schemas plain; pick the fields you need instead of whole outputs. A schema or output that is too large is "
+    "answered with check.too_costly or step.output_too_large: simplify it at the place named.\n"
     '- A step that fails ends the run. To go on instead, give the step "options": {"on_error": "continue"}, or "port" '
     "to follow an extra port, `error`. Later steps read why at `steps.<key>.error.message` (also `code` and "
     "`attempt`). After a step set to continue, its output and its error both need a default: the run may have gone "

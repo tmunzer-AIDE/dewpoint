@@ -10,7 +10,8 @@ from jsonschema.exceptions import SchemaError
 
 from dewpoint.engine.canonical import sha256_hex
 from dewpoint.engine.registry.control import CONTROL_TYPES
-from dewpoint.engine.schema_refs import SCHEMA_LIST, SCHEMA_MAP, SCHEMA_ONE, ref_problems
+from dewpoint.engine.schema_check import unread
+from dewpoint.engine.schema_refs import SCHEMA_LIST, SCHEMA_MAP, SCHEMA_ONE, UNSUPPORTED, ref_problems
 from dewpoint.sdk.connections import (
     HEADER_RE,
     HOST_RE,
@@ -121,7 +122,12 @@ def _schema_problems(ref: str, label: str, schema: Any) -> list[str]:
         return [f"{ref}: {label} is not a valid JSON Schema ({e.message})"]
     if schema.get("type") != "object":
         return [f"{ref}: {label} must describe an object"]
-    return [f"{ref}: {label}: {p}" for p in ref_problems(schema)]
+    found = [f"{ref}: {label}: {p}" for p in ref_problems(schema)]
+    for u in unread(schema):  # values are checked by Dewpoint's own check, which must read the whole schema
+        if u.keyword not in UNSUPPORTED:  # those, `ref_problems` says
+            why = "isn't supported" if u.why == "unsupported" else "isn't written as JSON Schema expects"
+            found.append(f"{ref}: {label}: {u.pointer or '/'}: `{u.keyword}` {why}")
+    return found
 
 
 _RETRY_KEYS = frozenset({"max_attempts", "initial_interval_s", "backoff", "max_interval_s", "non_retryable"})

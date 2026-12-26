@@ -23,7 +23,7 @@ from typing import Any, Protocol, cast
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from dewpoint.apps.inputs import FORGED, TOO_DEEP, nests_too_deep, reasons
+from dewpoint.apps.inputs import FORGED, TOO_DEEP, InputRefusedError, examined, nests_too_deep
 from dewpoint.core.claims.secret_index import SECRET_INDEX_LIMIT, Index, SecretIndexLimitError
 from dewpoint.core.claims.service import CLAIM_UNAVAILABLE, ClaimUnavailableError, NewClaim
 from dewpoint.engine.canonical import canonical_json
@@ -629,10 +629,10 @@ async def child_input(data: ChildInput, store: ClaimStore) -> ChildInputResult:
             resolved = await resolve_value(data.value, fetch, max_depth=MAX_DEPTH)
         except InputTooDeepError:
             return ChildInputResult(reasons=[TOO_DEEP])
-        refused = reasons(schema, resolved)
-        if refused:
-            return ChildInputResult(reasons=refused)
-        secrets = marked_strings(resolved, schema)
+        try:
+            secrets, _ = await asyncio.to_thread(examined, schema, resolved)
+        except InputRefusedError as e:
+            return ChildInputResult(reasons=e.reasons)
     except UNREADABLE:
         raise ApplicationError(UNAVAILABLE, type=CLAIM_UNAVAILABLE, non_retryable=True) from None
     del held, fetch, resolved  # the values kept: the split and the writes need only the handles

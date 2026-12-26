@@ -7,12 +7,16 @@ never a `RecursionError`, never `claim_unavailable`, and nothing is granted to t
 import uuid
 from typing import Any
 
-from dewpoint.apps.inputs import TOO_DEEP
+import pytest
+
+from dewpoint.apps.inputs import TOO_COSTLY_TO_CHECK, TOO_DEEP
 from dewpoint.apps.worker.store import DbRunStore
 from dewpoint.core.claims import service
 from dewpoint.engine.handles import ClaimRef
 from tests.apps.test_admission import OPEN_GRAPH, published
+from tests.apps.test_inputs import COSTLY, hard_to_look_through, looked_through, picky
 from tests.apps.worker.test_store_claims import crossed, granted_to
+from tests.support.graphs import G
 from tests.support.keys import FixtureKeys
 
 
@@ -30,7 +34,7 @@ def chain(count: int, levels: int) -> Any:
 
 
 async def crossing(
-    stack: Any, count: int, values: Any, envelope_of: Any, seen: list[str] | None = None
+    stack: Any, count: int, values: Any, envelope_of: Any, seen: list[str] | None = None, graph: Any = OPEN_GRAPH
 ) -> tuple[Any, uuid.UUID, uuid.UUID]:
     """A child version taking any object; `count` claims of a root run, `values(ids)` theirs, each granted to the
     crossing run; then the crossing of `envelope_of(ids)`, its statements appended to `seen`."""
@@ -39,7 +43,7 @@ async def crossing(
     from tests.core.claims.test_service import statements
 
     owner, api, admin, worker, settings = stack
-    ctx, wf = await published(owner, api, admin, settings, OPEN_GRAPH)
+    ctx, wf = await published(owner, api, admin, settings, graph)
     async with owner() as s:
         version = (await s.execute(text("select id from workflow_versions where workflow_id = :w"), {"w": wf})).scalar()
     root, run, child = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -114,3 +118,21 @@ async def test_a_value_at_the_limit_whose_deepest_leaf_is_a_handle_crosses(
                                            lambda ids: nest(64, ClaimRef(ids[0]).to_json()))  # fmt: skip
     assert result.reasons == []
     assert await granted_to(worker_sessionmaker, tenant, child) == 1
+
+
+@pytest.mark.parametrize(
+    "schema,value",
+    [(picky(60), COSTLY), (hard_to_look_through(), looked_through())],
+    ids=["to check", "to look through"],
+)
+async def test_a_value_too_costly_for_the_childs_schema_is_refused(
+    owner_sessionmaker, api_sessionmaker, admin_sessionmaker, worker_sessionmaker, api_settings, schema, value
+) -> None:  # fmt: skip
+    """Its lists are claims: what they expand to is what is counted. Nothing is granted to the child."""
+    stack = (owner_sessionmaker, api_sessionmaker, admin_sessionmaker, worker_sessionmaker, api_settings)
+    graph = G().node("a", "testkit.echo@1", {"value": 1}).data() | {"settings": {"input_schema": schema}}
+    result, tenant, child = await crossing(
+        stack, 1, lambda ids: [value["list"]], lambda ids: {**value, "list": ClaimRef(ids[0]).to_json()}, graph=graph
+    )
+    assert result.reasons == [TOO_COSTLY_TO_CHECK] and result.trigger is None
+    assert await granted_to(worker_sessionmaker, tenant, child) == 0

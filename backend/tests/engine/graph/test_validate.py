@@ -4,6 +4,7 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from jsonschema import Draft202012Validator
@@ -305,6 +306,29 @@ def test_tenant_schemas_cannot_use_regular_expressions_yet() -> None:
     input_pattern = G().node("a", ECHO)
     input_pattern.settings["input_schema"] = {"type": "object", "patternProperties": {"^x": {"type": "string"}}}
     assert codes(input_pattern) == ["settings.unsupported_keyword"]
+
+
+@pytest.mark.parametrize("defs", [{}, {"$defs": {"a": {"type": "string"}}}])
+@pytest.mark.parametrize(("schema", "refused"), [(True, []), (False, [("config.invalid", "/assignments/v")])])
+def test_a_variable_described_by_a_boolean_can_be_assigned(
+    schema: bool, refused: list[tuple[str, str]], defs: dict[str, Any]
+) -> None:
+    g = G().node("s", SET, {"assignments": {"v": {"k": 1}}}).node("e", ECHO, {"value": ref("vars.v")}).edge("s", "e")
+    g.settings["vars_schema"] = {"type": "object", "properties": {"v": schema}, **defs}
+    found = [(d.code, d.field) for d in check(g).diagnostics]
+    assert found == [("vars.no_default", "/settings/vars_schema/properties/v"), *refused]
+
+
+@pytest.mark.parametrize("schema", [True, False])
+def test_an_input_field_described_by_a_boolean_can_be_read_and_given(schema: bool) -> None:
+    described = {"type": "object", "properties": {"v": schema}, "$defs": {"a": {"type": "string"}}}
+    info = SubflowInfo(uuid.UUID(int=9), uuid.UUID(int=10), described, described)
+    g = G().node("e", ECHO, {"value": ref("trigger.v", default=1)})
+    g.node("r", "flow.run_workflow@1", {"workflow_id": str(info.workflow_id), "input": {"v": 1}}).edge("e", "r")
+    g.node("o", ECHO, {"value": ref("steps.r.output.v", default=1)}).edge("r", "o")
+    g.settings["input_schema"] = described
+    found = [d.field for d in check(g, subflows={info.workflow_id: info}).diagnostics]
+    assert found == ([] if schema else ["/input"])  # a `false` field is told at the object holding it
 
 
 def test_type_mismatch() -> None:

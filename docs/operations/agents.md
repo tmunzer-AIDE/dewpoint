@@ -165,6 +165,39 @@ The audit log keeps its entries.
 - A person's consent requests are limited to 30 in 15 minutes. Opening the page counts as one, and so does each
   **Allow** or **Cancel**.
 
+## What a workflow's schemas may hold
+
+These rules apply to a person in the editor as much as to an agent.
+
+A workflow's input and variables schemas may use: `type`, `enum`, `const`, `properties`, `required`,
+`additionalProperties`, `propertyNames`, `items`, `prefixItems`, `contains`, `minContains`, `maxContains`, `minItems`,
+`maxItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`,
+`minProperties`, `maxProperties`, `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`, `dependentRequired`,
+`dependentSchemas`, and `$ref` to the schema's own `$defs`. They may also describe fields with `title`, `description`,
+`default`, `examples`, `deprecated`, `readOnly`, `writeOnly`, `$comment`, `format` and keys starting with `x-`. `format`
+is a hint only: it isn't checked. `$schema` may stand at the root and name JSON Schema 2020-12.
+
+Everything else is refused. That includes `pattern`, `patternProperties`, `uniqueItems`, `unevaluatedProperties`,
+`unevaluatedItems`, `$id`, `$anchor`, `$dynamicRef`, a `$schema` below the root or naming another dialect, the keywords
+of older drafts (`dependencies`, `definitions`, `additionalItems`) and any keyword Dewpoint doesn't know.
+
+Dewpoint also limits the work a check may take. These are the refusals, and what to do.
+
+| What is refused | What to do |
+|---|---|
+| `settings.unsupported_keyword`: a keyword that isn't supported | Remove it from the schema. `x-sensitive` under a keyword that doesn't read it: put it on the field where it is declared; don't remove it. |
+| `settings.invalid_schema`: a keyword written in the wrong form | Write it as JSON Schema does. |
+| `settings.schema_too_large`: written out in full, the schema has more than 10,000 parts or 64 levels | Use fewer `$ref`s to the same definitions, or nest less. |
+| `check.too_costly`: checking a value, or reading a reference into a type with very many alternatives, takes too much work. It names the place | Simplify the schema or the value there. Only one is reported, and no later value is checked in that validation, so correcting it can reveal more. |
+| `sensitive.too_costly`: looking for values typed into sensitive fields takes too much work. It names the step's field, or the schema | Simplify the schema there, or shorten the value. The draft is invalid until then, and what else is wrong with it is told without details, since they could quote a sensitive value. An agent can't read such a draft: `get_workflow` answers `too_costly`. |
+| An export refused with `sensitive_unchecked`: the same draft could hold a sensitive value that wasn't found | Correct what `sensitive.too_costly` names, then export again. |
+| `step.output_too_large`: a step's output, or the workflow's outputs, would be too large to describe (100,000 parts or 64 levels for one, 1,000,000 parts for all of a workflow's together) | Read fewer whole outputs: pick the fields you need. For a step that runs a workflow, simplify that workflow's outputs. When the workflow's steps together describe too many parts, read fewer whole outputs across the workflow. |
+| `check.unreadable_schema`: a step runs a workflow that was published with a schema Dewpoint no longer reads | Correct that workflow's schema and publish it again. If it runs other workflows, publish those first. |
+| A step's value shown whole as `[redacted]` on a run's page, though only part of it, or none, is sensitive | Finding its sensitive parts takes too much work, so none of it is shown. The run itself used the real value. Simplify the schema that describes it: the workflow's variables, or the output of the workflow it runs. |
+| A run start: "The workflow's input schema can't be read; publish the workflow again." | Correct the schema and publish the workflow again. |
+| A run start or a schedule's stored input: "The run's input takes too much work to check against the workflow's input schema." Finding its sensitive values counts too. | Send a smaller input, or simplify the input schema and publish again. |
+| A run start or a schedule's stored input: "The run's input holds a whole number outside the range a workflow can use." | Keep whole numbers within 64 bits, or send a larger one as text, which works only if the input schema declares that field as a string. |
+
 ## When an agent can't connect
 
 | What the person or the agent sees | Cause |

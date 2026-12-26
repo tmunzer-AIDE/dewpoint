@@ -345,11 +345,11 @@ async def test_a_check_that_runs_out_of_steps_counts_the_rest_unchecked(
     ]
 
 
-async def test_a_dialect_declared_inside_is_budgeted_through_validate(
+async def test_a_draft_with_a_dialect_declared_inside_is_refused_and_no_schedule_is_checked(
     keyed_app, workflow, owner_sessionmaker, api_settings, monkeypatch
 ) -> None:
-    """The review of revision 4, through validate: a fitting input beneath a nested `$schema` spends the check's
-    steps; when they run out, the schedule is counted unchecked, never silently passed."""
+    """A nested `$schema` isn't supported in a workflow's schemas: validate names each one, and doesn't check the
+    schedules against a schema it refuses. Checked with so few steps, the schedule would be counted unchecked."""
     monkeypatch.setattr(schedule_checks, "MAX_STEPS", 4)
     ctx, wf = workflow
     editor = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
@@ -360,9 +360,9 @@ async def test_a_dialect_declared_inside_is_budgeted_through_validate(
     await drafted(editor, ctx, wf, {"input_schema": nested})
     body = (await editor.post(url(ctx, f"/workflows/{wf}/validate"))).json()
     assert body["schedule_breaks"] == []
-    assert [d["message"] for d in body["diagnostics"] if d["code"] == "schedule.unchecked"] == [
-        schedule_checks.UNCHECKED.format(n=1, s="")
-    ]
+    assert [d["code"] for d in body["diagnostics"] if d["code"].startswith("schedule.")] == []
+    refused = {d["field"] for d in body["diagnostics"] if d["code"] == "settings.unsupported_keyword"}
+    assert refused == {f"/settings/input_schema/properties/{name}/$schema" for name in ("token", "site")}
 
 
 def unchecked(diagnostics: list[dict[str, Any]]) -> list[str]:

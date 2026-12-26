@@ -10,7 +10,7 @@ from typing import Any, Protocol
 from dewpoint.engine.cel import ast, classify, functions, guards, record, runtime
 from dewpoint.engine.cel import types as T
 from dewpoint.engine.graph.diagnostics import Severity
-from dewpoint.engine.graph.schemas import Resolved, compatible, describe, element_schema, json_types
+from dewpoint.engine.graph.schemas import Resolved, compatible, describe, json_types
 from dewpoint.engine.graph.values import RefPath, RefSyntaxError, parse_ref
 
 ROOTS = ("trigger", "steps", "vars", "loops", "run")
@@ -42,6 +42,10 @@ class CelContext(Protocol):
         """Positions in `path.rest` of fields its schema declares may be something other than an object."""
         ...
 
+    def element(self, schema: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+        """The item schema of a list schema, or None when unknown."""
+        ...
+
     def error(self, code: str, message: str, *, fix: str | None = None, severity: Severity = "error") -> None: ...
 
 
@@ -51,8 +55,8 @@ class CelResult:
     record: record.ExpressionRecord | None  # None when the expression has errors
 
 
-def _element_signature(schema: Mapping[str, Any] | None) -> str:
-    types = json_types(element_schema(schema))
+def _element_signature(element: Mapping[str, Any] | None) -> str:
+    types = json_types(element)
     return _ELEMENT.get(next(iter(types)), T.DYN) if types is not None and len(types) == 1 else T.DYN
 
 
@@ -65,7 +69,7 @@ def _typed(path: ast.Path, ctx: CelContext) -> str | None:
     r = ctx.resolve(ref, report=False)
     if r is None or r.conditional or json_types(r.schema) != frozenset({"array"}):
         return None
-    return T.list_of(_element_signature(r.schema))
+    return T.list_of(_element_signature(ctx.element(r.schema)))
 
 
 def declarations(parsed: ast.Expr, ctx: CelContext) -> dict[str, str]:

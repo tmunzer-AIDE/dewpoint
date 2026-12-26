@@ -12,8 +12,9 @@ from sqlalchemy import select, text
 
 from dewpoint.core.models.audit import AuditEntry
 from tests.apps.api.helpers import member_client, session_client
+from tests.engine.graph.test_scan_budget import assigning, filled
 from tests.support.connections import add_connection
-from tests.support.graphs import cel, ref
+from tests.support.graphs import cel, nid, ref
 from tests.support.registry import sync_test_plugins
 
 CALL, SUB = str(uuid.uuid4()), str(uuid.uuid4())
@@ -244,6 +245,22 @@ async def test_a_draft_holding_a_sensitive_literal_isnt_exported(app, owner_sess
     assert (r.status_code, r.json()) == (422, {"error": "not_portable", "problems": [problem]})
     assert "tok-9f2c" not in r.text
     assert ok.status_code == 200, ok.text  # filled at run time from the run's input: nothing to carry
+
+
+async def test_a_draft_whose_typed_values_cant_all_be_looked_for_isnt_exported(
+    app, owner_sessionmaker, api_settings
+) -> None:
+    typed = secrets.token_hex(12)
+    draft = json.loads(json.dumps(assigning({**filled(200), "typed": typed}).data()))
+    c, tid = await session_client(app, owner_sessionmaker, api_settings, "editor")
+    async with c:
+        wf = (await c.post(f"/api/v1/t/{tid}/workflows", json={"name": "Wide", "draft": draft})).json()
+        r = await c.get(f"/api/v1/t/{tid}/workflows/{wf['id']}/export")
+        checked = (await c.post(f"/api/v1/t/{tid}/workflows/{wf['id']}/validate")).json()
+    problem = {"reason": "sensitive_unchecked", "binding": None, "node": str(nid("n")), "field": "/assignments"}
+    assert (r.status_code, r.json()) == (422, {"error": "not_portable", "problems": [problem]})
+    assert [d["code"] for d in checked["diagnostics"] if d["severity"] == "error"] == ["sensitive.too_costly"]
+    assert typed not in r.text and typed not in json.dumps(checked)
 
 
 async def test_a_draft_that_cant_be_read_isnt_exported(app, owner_sessionmaker, api_settings) -> None:

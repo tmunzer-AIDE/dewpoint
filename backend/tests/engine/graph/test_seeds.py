@@ -3,7 +3,12 @@
 obligations, normalized; and the seeds checked against it."""
 
 import copy
+import sys
+import tracemalloc
+from collections.abc import Callable
 from typing import Any
+
+import pytest
 
 from dewpoint.engine.graph.seeds import (
     NOT_ALONE,
@@ -12,6 +17,8 @@ from dewpoint.engine.graph.seeds import (
     SEED_MISSING,
     SEED_UNKNOWN,
     SeedContract,
+    SeedEntry,
+    SeedProblem,
     check,
     contract,
 )
@@ -349,3 +356,114 @@ def test_a_whole_number_is_a_number_and_null_needs_a_nullable_path() -> None:
     c = of(g, "t")
     assert check(c, {"/trigger/ratio": 2}, []) == [] and check(c, {"/trigger/ratio": 2.5}, []) == []
     assert [p.code for p in check(c, {"/trigger/ratio": "2"}, [])] == [SEED_INVALID]
+
+
+def entry(pointer: str, schema: dict[str, Any], **fields: Any) -> SeedEntry:
+    return SeedEntry(pointer, (), required=True, nullable=False, sensitive=False, schema=schema, **fields)
+
+
+def said(schema: dict[str, Any], value: Any, **fields: Any) -> list[str]:
+    return [p.message for p in check(SeedContract((entry("/item", schema, **fields),)), {"/item": value}, [])]
+
+
+def doubled(levels: int) -> dict[str, Any]:
+    """A type applied 2**levels times to the same value."""
+    defs = {f"d{i}": {"allOf": [{"$ref": f"#/$defs/d{i + 1}"}] * 2} for i in range(levels)}
+    return {"$ref": "#/$defs/d0", "$defs": {**defs, f"d{levels}": {"type": "string"}}}
+
+
+def test_a_seed_too_costly_to_check_is_its_entrys_problem_and_the_rest_are_not_checked() -> None:
+    contract = SeedContract((entry("/a", {"type": "string"}), entry("/b", doubled(20)), entry("/c", {"type": "null"})))
+    assert check(contract, {"/a": 1, "/b": "x", "/c": 1}, []) == [
+        SeedProblem(SEED_INVALID, "/a", "Must be a string."),
+        SeedProblem(
+            SEED_INVALID,
+            "/b",
+            "Checking this value against its schema takes too much work. Simplify the schema, or the value.",
+        ),
+    ]
+
+
+def test_the_seeds_share_one_budget() -> None:
+    """Each entry alone is within what the call is given; ten of them aren't."""
+    entries = [entry(f"/{i}", doubled(13)) for i in range(10)]
+    for e in entries:
+        assert check(SeedContract((e,)), {e.pointer: "x"}, []) == []
+    [problem] = check(SeedContract(tuple(entries)), {e.pointer: "x" for e in entries}, [])
+    assert problem.message.startswith("Checking this value")
+
+
+def test_a_seed_whose_schema_the_check_doesnt_read_is_refused() -> None:
+    assert said({"patternProperties": {"^a": False}}, {"a": 1}) == [
+        "This value can't be checked: the schema it must match uses a keyword Dewpoint doesn't read."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("schema", "value", "message"),
+    [
+        ({"properties": {"b": {"type": "string"}, "a": {"minimum": 3}}}, {"b": 1, "a": 1},
+         "At /a: Must be at least 3."),
+        ({"items": {"type": "string"}}, [*"aaaaaaaaaa", 1, *"aaaaaaaaa", 2], "At /10: Must be a string."),
+        ({"properties": {"a": False}}, {"a": 1}, "Isn't allowed here."),
+        ({"propertyNames": {"maxLength": 1}}, {"ab": 1}, "Has a property whose name its schema doesn't allow."),
+        ({"properties": {"propertyNames": {"maxLength": 1}}}, {"propertyNames": "ab"},
+         "At /propertyNames: Must be at most 1 character long."),
+        ({"oneOf": [{}, {"type": "string"}]}, "x", "Matches more than one of the forms its schema allows."),
+        ({"oneOf": [{"type": "null"}, {"type": "string"}]}, 1, "Matches none of the forms its schema allows."),
+        ({"properties": {"a/b": {"enum": [1, "two"]}}}, {"a/b": 2}, 'At /a~1b: Must be one of 1, "two".'),
+    ],
+)  # fmt: skip
+def test_the_first_problem_by_place_is_said_as_before(schema: dict[str, Any], value: Any, message: str) -> None:
+    assert said(schema, value) == [message]
+
+
+def test_a_problem_after_many_excused_ones_is_found() -> None:
+    """What the uses excuse takes no other problem's room."""
+    schema = {"items": {"properties": {"n": {"type": "string"}}, "required": ["m"]}}
+    rows: list[Any] = [{"n": None}] * 500
+    assert said(schema, rows, null_ok=("/*/n",)) == []
+    assert said(schema, [*rows, {"n": 5}], null_ok=("/*/n",)) == ["At /500/n: Must be a string."]
+
+
+def test_a_choice_inside_a_choice_is_excused_branch_by_branch() -> None:
+    named = {"type": "object", "properties": {"n": {"type": "string"}}, "required": ["m"]}
+    schema = {"anyOf": [{"type": "string"}, {"oneOf": [{"type": "integer"}, named]}]}
+    assert said(schema, {"n": None}, null_ok=("/n",)) == []
+    assert said(schema, {"n": None}) == ["Matches none of the forms its schema allows."]
+    assert said(schema, {"n": 5}, null_ok=("/n",)) == ["Matches none of the forms its schema allows."]
+    assert said(schema, {}, keeps_required=True) == ["Matches none of the forms its schema allows."]
+
+
+NAME = "k" * 100_000
+TOO_COSTLY = "Checking this value against its schema takes too much work. Simplify the schema, or the value."
+
+
+@pytest.mark.parametrize(
+    ("inner", "expected"),
+    [(1, f"At /{NAME}/0: Must be a string."), (None, TOO_COSTLY)],  # each null's place is written out, and paid for
+    ids=["a wrong value", "a null"],
+)
+def test_a_long_name_is_not_written_out_for_each_problem_under_it(inner: Any, expected: str) -> None:
+    schema = {"properties": {NAME: {"items": {"type": "string"}}}}
+    tracemalloc.start()
+    try:
+        [message] = said(schema, {NAME: [inner] * 1_000}, null_ok=("/x/*",))
+        assert tracemalloc.get_traced_memory()[1] < 10_000_000
+    finally:
+        tracemalloc.stop()
+    assert message == expected
+
+
+def below(frames: int, call: Callable[[], Any]) -> Any:
+    """`call`'s answer, asked with `frames` more calls on the stack."""
+    return call() if not frames else below(frames - 1, call)
+
+
+def test_choices_nested_past_the_stack_are_too_costly() -> None:
+    """Whether a choice is excused is read a few calls a level, on whatever stack the caller left."""
+    schema: dict[str, Any] = {"type": "string"}
+    for _ in range(230):
+        schema = {"anyOf": [schema]}
+    assert said(schema, 1) == ["Matches none of the forms its schema allows."]
+    assert below(sys.getrecursionlimit() - 700, lambda: said(schema, 1)) == [TOO_COSTLY]

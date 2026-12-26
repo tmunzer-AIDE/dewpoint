@@ -5,7 +5,6 @@ one another several times multiply, and a validator walks every part for each va
 from typing import Any
 
 import pytest
-from jsonschema import Draft202012Validator
 
 from dewpoint.engine.graph.validate import ValidationContext, ValidationResult, validate
 from dewpoint.plugins.flow import PLUGIN
@@ -62,28 +61,6 @@ def test_two_definitions_each_nested_deep_are_refused_together() -> None:
     part = {"k": nested(30, {"$ref": "#/$defs/more"})}
     schema = {"type": "object", "properties": part, "$defs": {"more": nested(40, {"type": "string"})}}
     assert told(with_schema("input_schema", schema)) == [("settings.schema_too_large", "/settings/input_schema", DEPTH)]
-
-
-@pytest.mark.parametrize("label", LABELS)
-def test_a_refused_schema_is_never_handed_to_the_library(label: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    refused = doubling(18, "allOf")
-    refused["properties"]["k"]["default"] = "a"
-    seen: list[Any] = []
-    checking, building = Draft202012Validator.check_schema, Draft202012Validator.__init__
-
-    def checked(schema: Any, *args: Any, **kwargs: Any) -> Any:
-        seen.append(schema)
-        return checking(schema, *args, **kwargs)
-
-    def built(self: Any, schema: Any, *args: Any, **kwargs: Any) -> None:
-        seen.append(schema)
-        building(self, schema, *args, **kwargs)
-
-    monkeypatch.setattr(Draft202012Validator, "check_schema", checked)
-    monkeypatch.setattr(Draft202012Validator, "__init__", built)
-    check(with_schema(label, refused))
-    assert seen  # the other schema is checked, against the library's own
-    assert not [schema for schema in seen if isinstance(schema, dict) and "d0" in schema.get("$defs", {})]
 
 
 def test_a_step_reading_or_assigning_through_a_refused_schema_validates_at_once() -> None:
