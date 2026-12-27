@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A draft whose schema is too large written out in full is answered about at once by every route that checks a draft:
-the schema is refused before anything reads it, so none of them walks what it writes out."""
+the schema is refused before anything reads it, so none of them walks what it writes out. A draft that would take too
+much work to check, or whose steps build too large a type, is answered about by them too."""
 
 import uuid
 from typing import Any
@@ -11,6 +12,7 @@ from tests.apps.api.helpers import session_client
 from tests.apps.api.mcp.conftest import person, served, signed_in  # noqa: F401
 from tests.apps.api.mcp.helpers import modern, post, told
 from tests.apps.api.mcp.test_workflows import created, saved
+from tests.engine.graph.test_validate_budget import COSTLY, TWICE, A, chained
 from tests.engine.test_schema_refs import doubling
 from tests.support.graphs import G, nid, ref
 from tests.support.registry import sync_test_plugins
@@ -86,3 +88,54 @@ async def test_an_agent_reads_and_validates_such_a_draft(served, signed_in, labe
     assert (failed, read["draft_revision"]) == (False, 2)
     failed, checked = told(await post(served, token, modern("tools/call", name="validate_draft", arguments=arguments)))
     assert not failed and TOO_LARGE in [d["code"] for d in checked["diagnostics"]]
+
+
+def checked_twice() -> dict[str, Any]:
+    """A variable whose type applies itself twice to the same data, with a default deep enough to take more work than a
+    validation is given."""
+    g = G().node("read", "flow.transform@1", {"fields": {"a": ref("vars.v")}})
+    g.settings = {"vars_schema": {"type": "object", "properties": {"v": {**A, "default": COSTLY}}, **TWICE}}
+    return g.data()
+
+
+def doubled_outputs() -> dict[str, Any]:
+    """16 steps, each keeping the whole output of the one before it twice: the last is past the limit."""
+    return chained(16, "ab").data()
+
+
+EXPENSIVE = [
+    (checked_twice, ("check.too_costly", None, "/settings/vars_schema/properties/v")),
+    (doubled_outputs, ("step.output_too_large", str(nid("t15")), None)),
+]
+
+
+def told_of(diagnostics: list[dict[str, Any]]) -> list[tuple[str, str | None, str | None]]:
+    return [(d["code"], d["node"], d["field"]) for d in diagnostics]
+
+
+@pytest.mark.parametrize(("costly", "found"), EXPENSIVE)
+async def test_the_routes_answer_about_a_costly_draft(app, owner_sessionmaker, api_settings, costly, found) -> None:
+    c, tid = await session_client(app, owner_sessionmaker, api_settings, "owner")
+    async with c:
+        made = await c.post(f"/api/v1/t/{tid}/workflows", json={"name": "W", "draft": costly()})
+        assert made.status_code == 201, made.text
+        path = f"/api/v1/t/{tid}/workflows/{made.json()['id']}"
+        checked = await c.post(f"{path}/validate")
+        sensitive = await c.get(f"{path}/sensitive-values")
+    assert checked.status_code == 200, checked.text
+    assert (checked.json()["valid"], told_of(checked.json()["diagnostics"])) == (False, [found])
+    assert sensitive.status_code == 200, sensitive.text
+    assert sensitive.json()["fields"] == []
+
+
+@pytest.mark.parametrize(("costly", "found"), EXPENSIVE)
+async def test_an_agent_reads_and_validates_a_costly_draft(served, signed_in, costly, found) -> None:  # noqa: F811
+    token = await signed_in()
+    workflow = await created(served, token)
+    await saved(served, token, workflow["id"], 1, costly())
+    arguments = {"workflow_id": workflow["id"]}
+    failed, read = told(await post(served, token, modern("tools/call", name="get_workflow", arguments=arguments)))
+    assert (failed, read["draft_revision"]) == (False, 2)
+    failed, checked = told(await post(served, token, modern("tools/call", name="validate_draft", arguments=arguments)))
+    assert not failed, checked
+    assert (checked["valid"], told_of(checked["diagnostics"])) == (False, [found])

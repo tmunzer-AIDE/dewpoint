@@ -5,6 +5,8 @@ is claimed for being sensitive or undeclared."""
 
 import itertools
 import json
+import random
+import tracemalloc
 import uuid
 from typing import Any
 
@@ -13,9 +15,10 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from dewpoint.engine.handles import ClaimRef, contains_marker, handles_in
+from dewpoint.engine import split as split_module
+from dewpoint.engine.handles import ClaimRef, contains_marker, escape, handles_in
 from dewpoint.engine.matcher import Matcher
-from dewpoint.engine.split import TRIGGER_INLINE, ForgedHandleError, sized, split
+from dewpoint.engine.split import TRIGGER_INLINE, ForgedHandleError, json_bytes, sized, split
 
 
 def ids() -> Any:
@@ -165,3 +168,107 @@ def test_a_spill_claims_parts_no_larger_than_its_bound_and_keeps_handles() -> No
 def test_a_spill_of_a_value_that_fits_claims_nothing() -> None:
     done = sized({"a": "x" * 100}, ids(), envelope=2_000, part=10_000)
     assert (done.envelope, done.claims) == ({"a": "x" * 100}, ())
+
+
+# --- where a part is, written only when it's claimed ------------------------------------------------------------------
+
+
+class Written(str):
+    """Text that counts the characters written each time it's joined to more."""
+
+    characters = 0
+
+    def __add__(self, other: str) -> "Written":
+        out = Written(str.__add__(self, other))
+        Written.characters += len(out)
+        return out
+
+    def __radd__(self, other: str) -> "Written":
+        out = Written(str.__add__(other, self))
+        Written.characters += len(out)
+        return out
+
+
+def test_a_parts_place_is_written_only_when_it_is_claimed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name of 500,000 characters above 250,000 numbers: one part is claimed, not a place written for each number."""
+    escape = split_module.escape
+    monkeypatch.setattr(split_module, "escape", lambda token: Written(escape(token)))
+    name = "k" * 500_000
+    Written.characters = 0
+    tracemalloc.start()
+    try:
+        done = split({name: [1] * 250_000}, ids())
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert [c.pointer for c in done.claims] == ["/" + name, ""]
+    assert Written.characters < 10 * len(name)
+    assert peak < 20_000_000
+
+
+class _AsItWas(split_module._Splitter):
+    """`by_size` before it carried its place as parts, word for word."""
+
+    def by_size(self, value: Any, pointer: str) -> int:  # type: ignore[override]
+        if ClaimRef.of(value) is not None:
+            return json_bytes(value)
+        if isinstance(value, dict):
+            for k in list(value):
+                at = pointer + "/" + escape(k)
+                if self.by_size(value[k], at) > split_module.SIZE_CLAIM:
+                    self.claim(at)
+        elif isinstance(value, list):
+            for i in range(len(value)):
+                at = pointer + "/" + str(i)
+                if self.by_size(value[i], at) > split_module.SIZE_CLAIM:
+                    self.claim(at)
+        return json_bytes(value)
+
+
+def _split_as_it_was(value: Any, new_id: Any, *, envelope: int) -> Any:
+    s = _AsItWas(value, new_id)
+    if ClaimRef.of(s.doc) is None:
+        s.by_size(s.doc, "")
+        s.envelope(envelope)
+    return split_module.Split(s.doc, tuple(s.claims))
+
+
+def _some_value(rng: random.Random, depth: int, limit: int) -> Any:
+    kind = rng.random()
+    if depth == 0 or kind < 0.3:
+        around = "x" * max(
+            0, limit - 2 + rng.randint(-2, 2)
+        )  # as JSON, its quotes too: at the limit, or just beside it
+        handle = ClaimRef(str(uuid.UUID(int=rng.randint(1, 9)))).to_json()
+        return rng.choice([around, "é" * (limit // 6), "", 1, 2.5, None, True, {}, [], handle, "y" * (2 * limit)])
+    if kind < 0.7:
+        names = rng.sample(["a", "a/b", "~", "~1", "", "0", "10", "k" * 90, "é", "x~/y"], rng.randint(0, 5))
+        return {name: _some_value(rng, depth - 1, limit) for name in names}
+    return [_some_value(rng, depth - 1, limit) for _ in range(rng.choice([0, 1, 3, 12]))]
+
+
+@pytest.mark.parametrize(("limit", "cases"), [(120, 4_000), (400, 1_500), (65_536, 60)])
+def test_the_claims_are_those_made_when_every_place_was_written(
+    limit: int, cases: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The envelope, the claims, their order, and the places their ids are derived from, byte for byte."""
+    monkeypatch.setattr(split_module, "SIZE_CLAIM", limit)
+    rng = random.Random(limit)  # noqa: S311 - generates test cases
+    made = nested = 0
+    for _ in range(cases):
+        value = _some_value(rng, 5 if limit < 1_000 else 3, limit)
+        envelope = rng.choice([limit, 4 * limit])
+        asked: list[list[str]] = [[], []]
+
+        def new_id(into: list[str]) -> Any:
+            return lambda pointer: into.append(pointer) or str(uuid.uuid5(uuid.NAMESPACE_OID, pointer))
+
+        before = _split_as_it_was(value, new_id(asked[0]), envelope=envelope)
+        now = split(value, new_id(asked[1]), handles=True, envelope=envelope)
+        assert json.dumps([now.envelope, [[c.id, c.pointer, c.value] for c in now.claims]]) == json.dumps(
+            [before.envelope, [[c.id, c.pointer, c.value] for c in before.claims]]
+        )
+        assert asked[0] == asked[1]
+        made += len(now.claims)
+        nested += any(c.pointer.count("/") > 1 for c in now.claims)
+    assert made > cases and nested > cases // 10

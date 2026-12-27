@@ -227,15 +227,24 @@ def held(draft: Mapping[str, Any], config_schemas: Mapping[str, Mapping[str, Any
     return out
 
 
+UNCHECKED = "sensitive_unchecked"
+_SENSITIVE = {
+    "sensitive.literal": "sensitive_literal",
+    "sensitive.default": "sensitive_literal",
+    "sensitive.too_costly": UNCHECKED,
+}
+
+
 def sensitive_problems(diagnostics: Iterable[Any]) -> list[Problem]:
     """A value written into a field marked sensitive (the validator's `sensitive.literal`, and `sensitive.default` for
     the default of an input field, a variable or a CSV column; engine 2b spec §3.8) would travel in the file to whoever
     imports it (ledger M25, the owner's ruling): each a reason to refuse the export, named by its step, None for the
-    settings, and its field, never by its value."""
+    settings, and its field, never by its value. Where looking for one took too much work (`sensitive.too_costly`), the
+    draft may hold more than was found: a reason too, UNCHECKED."""
     return [
-        Problem("sensitive_literal", node=None if d.node is None else str(d.node), field=d.field)
+        Problem(_SENSITIVE[d.code], node=None if d.node is None else str(d.node), field=d.field)
         for d in diagnostics
-        if d.code in ("sensitive.literal", "sensitive.default")
+        if d.code in _SENSITIVE
     ]
 
 

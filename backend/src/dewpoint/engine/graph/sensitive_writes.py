@@ -5,7 +5,7 @@ read, the place is reported: "nothing found" is only said of what was read."""
 
 import dataclasses
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from dewpoint.engine.cel import ast as cel_ast
@@ -28,13 +28,17 @@ from dewpoint.engine.graph.values import (
 )
 from dewpoint.engine.registry import control as C
 from dewpoint.engine.registry.catalog import NodeTypeSpec
+from dewpoint.engine.schema_check import Budget, TooCostly
 from dewpoint.engine.schema_refs import PREFIX as REF_PREFIX
 from dewpoint.engine.schema_refs import SCHEMA_MAP, subschemas
 from dewpoint.engine.sensitive import (
     SENSITIVE,
+    Root,
+    Roots,
+    Spend,
+    applying,
     children,
     elements,
-    expand,
     is_marked,
     keys_sensitive,
     marked_positions,
@@ -47,12 +51,17 @@ from dewpoint.engine.sensitive import (
 if TYPE_CHECKING:
     from dewpoint.engine.graph.validate import ValidationContext
 
+SCAN_STEPS: Final = 1_000_000  # the schemas looking for typed sensitive values may come to in one validation
+TOO_COSTLY: Final = "sensitive.too_costly"  # told when it takes more
 UNREADABLE: Final = object()  # a schema that can't be read and holds a mark: all written into it counts
 
 _SENSITIVE_LITERAL = (
     "A sensitive value can't be written into the workflow: pass it in the run's input, in a field marked sensitive."
 )
 SENSITIVE_UNREADABLE = "This field is marked sensitive and its value can't be read, so it is treated as typed in."
+_SCAN_TOO_COSTLY = (
+    "Looking for values typed into sensitive fields takes too much work here. Simplify the schema, or the value."
+)
 _SCHEMA_LITERAL = (
     "A sensitive position can't list values (`enum`, `const`, `examples`): they'd be written into the workflow in "
     "plain text. Leave them out; check the value where it's used instead."
@@ -118,7 +127,9 @@ def _cel_writes(expr: str) -> bool | None:
     return not any(n.lstrip(".").split(".")[0] in _RUN_ROOTS for n in names)  # `.trigger`: the root, from the top
 
 
-def _refusal(value: Value | ValueSyntaxError, root: object, pointer: Pointer) -> str | None:
+def _refusal(
+    value: Value | ValueSyntaxError, root: object, pointer: Pointer, spend: Spend | None, roots: Roots
+) -> str | None:
     """Why a value envelope is refused as written at a sensitive position (§3.8), or None. Read from the config's root
     as a literal written in place is (a tuple position, a union's branches, a pattern, a local `$ref`; never one
     resolved subschema, which those defeat): the literal itself or a reference's default, at it or holding a part the
@@ -129,20 +140,23 @@ def _refusal(value: Value | ValueSyntaxError, root: object, pointer: Pointer) ->
         return SENSITIVE_UNREADABLE if value != LiteralValue({}) else None
     if not isinstance(root, Mapping):
         return None
+    named = roots.of(root)
     if isinstance(value, ValueSyntaxError):
-        return SENSITIVE_UNREADABLE if may_hold_marked(root, pointer) else None
+        return SENSITIVE_UNREADABLE if may_hold_marked(root, pointer, named, spend=spend) else None
     if isinstance(value, CelValue):
-        if not may_hold_marked(root, pointer):
+        if not may_hold_marked(root, pointer, named, spend=spend):
             return None
         fixed = _cel_writes(value.expr)
         if fixed is None:
             return SENSITIVE_UNREADABLE
         return _SENSITIVE_LITERAL if fixed else None
-    marked = is_marked(root, pointer)
+    marked = is_marked(root, pointer, named, spend=spend)
     if isinstance(value, LiteralValue):
-        writes = marked or bool(marked_positions_at(value.value, root, pointer))
+        writes = marked or bool(marked_positions_at(value.value, root, pointer, named, spend=spend))
     elif isinstance(value, RefValue):
-        writes = value.has_default and (marked or bool(marked_positions_at(value.default, root, pointer)))
+        writes = value.has_default and (
+            marked or bool(marked_positions_at(value.default, root, pointer, named, spend=spend))
+        )
     else:
         refs = [p for p in value.parts if isinstance(p, TemplateRef)]
         text = "".join(p for p in value.parts if isinstance(p, str))
@@ -162,14 +176,19 @@ def _within(value: Value | ValueSyntaxError, name: str) -> Value | ValueSyntaxEr
     return value
 
 
-def _outermost(root: Mapping[str, Any], pointer: Pointer) -> Pointer:
+def _outermost(
+    schema: Mapping[str, Any], pointer: Pointer, spend: Spend | None = None, root: Root | None = None
+) -> Pointer:
     """`pointer`, or the outermost sensitive part or map with sensitive keys above it: a key typed in one is part of
     what's sensitive, so a place in it is named by the part's own."""
-    schemas: list[Any] = [root]
+    root = root or Root(schema)
+    schemas: list[Any] = [schema]
     for depth, part in enumerate(pointer):
-        branches = [b for s in schemas for b in expand(s, root)]
-        if any(b.get(SENSITIVE) is True for b in branches) or keys_sensitive(branches, root):
+        branches = applying(schemas, root, spend)
+        if any(b.get(SENSITIVE) is True for b in branches) or keys_sensitive(branches, root, spend):
             return pointer[:depth]
+        if spend is not None:
+            spend(len(branches))
         schemas = elements(branches, part) if isinstance(part, int) else children(branches, part)
     return pointer
 
@@ -192,6 +211,9 @@ def node_writes(
     spec: NodeTypeSpec,
     vars_root: Mapping[str, Any] | object,
     child_input: Mapping[str, Any] | object | None,
+    *,
+    spend: Spend | None = None,
+    roots: Roots | None = None,
 ) -> list[Diagnostic]:
     """Every `sensitive.literal` of one step: literals in place and value envelopes, in config order. `vars_root` is
     the variables' schema, or `UNREADABLE`; `child_input` a run_workflow step's child's input schema, None when the
@@ -199,7 +221,11 @@ def node_writes(
 
     Under `UNREADABLE`, a reference without a default writes nothing: an assignment that is one isn't reported, nor
     the input of a workflow made of them alone. Their keys aren't either, though the schema may mark names: that
-    can't be told of one that can't be read."""
+    can't be told of one that can't be read.
+
+    `spend` is told every schema come to; what it raises passes through: no part of the answer is given as all of it.
+    `roots`: what the calls for many steps share of the schemas they read."""
+    roots = roots or Roots()
     found: dict[str, str] = {}  # where -> message
     stripped, envelopes = strip_values(n.config)
     holes = {pointer_str(p) for p in envelopes}
@@ -207,7 +233,12 @@ def node_writes(
     config = stripped if isinstance(stripped, dict) else {}  # an envelope stands for all of it
     field = _WRITTEN_INTO.get(spec.ref)
     own = {k: v for k, v in config.items() if k != field}
-    found.update(dict.fromkeys(marked_positions(own, spec.config_schema, holes=holes), _SENSITIVE_LITERAL))
+    found.update(
+        dict.fromkeys(
+            marked_positions(own, spec.config_schema, roots.of(spec.config_schema), holes, spend=spend),
+            _SENSITIVE_LITERAL,
+        )
+    )
     if field is not None and field in config:
         base, value = pointer_str((field,)), config[field]
         root, _ = value_root(spec, (field,), vars_root, child_input)
@@ -220,18 +251,24 @@ def node_writes(
             found.update(dict.fromkeys(names, SENSITIVE_UNREADABLE))
         elif isinstance(root, Mapping):
             inner = {h[len(base) :] for h in holes if h == base or h.startswith(base + "/")}
-            found.update({base + where: _SENSITIVE_LITERAL for where in marked_positions(value, root, holes=inner)})
+            found.update(
+                {
+                    base + where: _SENSITIVE_LITERAL
+                    for where in marked_positions(value, root, roots.of(root), inner, spend=spend)
+                }
+            )
     for pointer, envelope in iter_values(n.config):
         root, at = value_root(spec, pointer, vars_root, child_input)
         if root is UNREADABLE:
             continue  # its assignment, or the whole input, is reported already
-        message = _refusal(envelope, root, at)
+        message = _refusal(envelope, root, at, spend, roots)
         if message is None and not pointer and field is not None:
             part = _within(envelope, field)
-            message = _refusal(part, value_root(spec, (field,), vars_root, child_input)[0], ()) if part else None
+            whole = value_root(spec, (field,), vars_root, child_input)[0]
+            message = _refusal(part, whole, (), spend, roots) if part else None
         if message is not None:
             above = len(pointer) - len(at)
-            inside = _outermost(root, at) if isinstance(root, Mapping) else at
+            inside = _outermost(root, at, spend, roots.of(root)) if isinstance(root, Mapping) else at
             found.setdefault(pointer_str(pointer[:above] + inside), message)
     if not found:
         return []
@@ -242,11 +279,14 @@ def node_writes(
     ]
 
 
-def holds_mark(raw: Any) -> bool:
-    """Whether raw JSON holds `x-sensitive: true` anywhere. Never raises, whatever it is given."""
+def holds_mark(raw: Any, spend: Spend | None = None) -> bool:
+    """Whether raw JSON holds `x-sensitive: true` anywhere. Never raises, whatever it is given, but for `spend`, told
+    each value."""
     stack = [raw]
     while stack:
         value = stack.pop()
+        if spend is not None:
+            spend(1)
         if isinstance(value, Mapping):
             if value.get(SENSITIVE) is True:
                 return True
@@ -294,14 +334,71 @@ def child_schema(n: GraphNode, spec: NodeTypeSpec, ctx: "ValidationContext") -> 
     return UNREADABLE if unread or too_deep else info.input_schema
 
 
-def graph_writes(graph: Graph, ctx: "ValidationContext", vars_usable: bool) -> list[Diagnostic]:
+class Scan:
+    """What one validation looks for of typed sensitive values and of marks, within one budget, the scan's own: a draft
+    out of steps for its other checks still has its typed values told. The first look that takes too much work is told
+    once (`stopped`), at its place, and none is made after it: the draft is invalid by then, and what was found is
+    never given as all there is."""
+
+    def __init__(self, steps: int = SCAN_STEPS) -> None:
+        self.budget = Budget(steps)
+        self.stopped: Diagnostic | None = None
+        self.spend: Spend = self.budget.spend
+        self.roots = Roots()
+        self._children: dict[uuid.UUID, Mapping[str, Any] | object | None] = {}
+
+    def is_marked(self, schema: Mapping[str, Any], path: Pointer) -> bool:
+        return is_marked(schema, path, self.roots.of(schema), spend=self.spend)
+
+    def may_hold_marked(self, schema: Mapping[str, Any], path: Pointer) -> bool:
+        return may_hold_marked(schema, path, self.roots.of(schema), spend=self.spend)
+
+    def run[T](self, look: Callable[[], T], unknown: T, *, node: uuid.UUID | None = None, field: str) -> T:
+        """What `look` answers, or `unknown` when it can't be told. In a step, `field`'s first part alone is named:
+        what is under it may be a key typed at a sensitive place."""
+        if self.stopped is not None:
+            return unknown
+        try:
+            return look()
+        except TooCostly:
+            at = field if node is None else outer_field(field)
+            self.stopped = Diagnostic(code=TOO_COSTLY, message=_SCAN_TOO_COSTLY, node=node, field=at)
+        return unknown
+
+    def node_writes(
+        self, n: GraphNode, spec: NodeTypeSpec, vars_root: Mapping[str, Any] | object, ctx: "ValidationContext"
+    ) -> list[Diagnostic]:
+        """`node_writes` of one step; nothing of it when it takes too much work."""
+
+        def look() -> list[Diagnostic]:
+            return node_writes(n, spec, vars_root, self._child(n, spec, ctx), spend=self.spend, roots=self.roots)
+
+        written = _WRITTEN_INTO.get(spec.ref)
+        return self.run(look, [], node=n.id, field=f"/{written}" if written in n.config else "")
+
+    def _child(self, n: GraphNode, spec: NodeTypeSpec, ctx: "ValidationContext") -> Mapping[str, Any] | object | None:
+        """`child_schema`, a child's schema looked over once however many steps run it."""
+        child = child_workflow(n.config) if spec.ref == C.RUN_WORKFLOW else None
+        if child is None:
+            return child_schema(n, spec, ctx)
+        if child not in self._children:
+            self._children[child] = child_schema(n, spec, ctx)
+        return self._children[child]
+
+
+def outer_field(field: str) -> str:
+    """The top-level field of a step's config that `field`, a pointer into it, is at or under."""
+    return "/".join(field.split("/")[:2])
+
+
+def graph_writes(graph: Graph, ctx: "ValidationContext", vars_usable: bool, scan: Scan) -> list[Diagnostic]:
     """`node_writes` for every step of `graph.nodes` whose type the catalogue holds, in list order: no structure."""
     vars_root = written_root(graph.settings.vars_schema, vars_usable)
     out: list[Diagnostic] = []
     for n in graph.nodes:
         spec = ctx.catalog.get(n.type)
         if spec is not None:
-            out += node_writes(n, spec, vars_root, child_schema(n, spec, ctx))
+            out += scan.node_writes(n, spec, vars_root, ctx)
     return out
 
 
@@ -382,10 +479,11 @@ def _under(schema: Mapping[str, Any], where: str) -> Iterator[tuple[str, str, st
 class _LiteralScan:
     """Finds the literals of `covered_literals`. A position is a set of subschemas, visited once. `units` counts each
     subschema and each part of a literal before it is handled; past `limit` the scan raises `_OverLimit`, since a
-    schema that refers to itself can describe exponentially many positions."""
+    schema that refers to itself can describe exponentially many positions. `spend` is told the units too, and what
+    it raises passes through."""
 
-    def __init__(self, schema: Mapping[str, Any], limit: int = _MAX_UNITS) -> None:
-        self.schema, self.limit, self.units = schema, limit, 0
+    def __init__(self, schema: Mapping[str, Any], limit: int = _MAX_UNITS, spend: Spend | None = None) -> None:
+        self.schema, self.limit, self.units, self.told = schema, limit, 0, spend
         self.found: set[_Literal] = set()
         self.subschemas: dict[str, _Subschema] = {}
         self.positions: dict[frozenset[str], _Position] = {}
@@ -394,6 +492,8 @@ class _LiteralScan:
         self.units += units
         if self.units > self.limit:
             raise _OverLimit
+        if self.told is not None:
+            self.told(units)
 
     def run(self) -> None:
         self.read()
@@ -571,13 +671,16 @@ class _LiteralScan:
             stack += deeper.items()
 
 
-def covered_literals(schema: Mapping[str, Any], limit: int = _MAX_UNITS) -> list[_Literal]:
+def covered_literals(
+    schema: Mapping[str, Any], limit: int = _MAX_UNITS, *, spend: Spend | None = None
+) -> list[_Literal]:
     """Where a schema that can be read writes a literal of a value it marks sensitive, or of one holding a part it
     marks, the mark being written anywhere: the subschema's pointer and the keyword. A value is described by what
-    the reader of marks (`engine.sensitive`) reads for it. With too much to follow, every literal is given."""
-    if not holds_mark(schema):
+    the reader of marks (`engine.sensitive`) reads for it. With too much to follow, every literal is given; what
+    `spend` raises passes through."""
+    if not holds_mark(schema, spend):
         return []
-    scan = _LiteralScan(schema, limit)
+    scan = _LiteralScan(schema, limit, spend)
     try:
         scan.run()
     except _OverLimit:
@@ -596,20 +699,22 @@ def _all_literals(schema: Mapping[str, Any]) -> list[_Literal]:
     return sorted(found)
 
 
-def unread_schema_writes(label: str, schema: Any) -> list[Diagnostic]:
+def unread_schema_writes(label: str, schema: Any, *, spend: Spend | None = None) -> list[Diagnostic]:
     """For `input_schema` or `vars_schema` that has `settings.invalid_schema`, `settings.unresolvable_ref` or
     `settings.unsupported_keyword`: the literals it writes that a mark may cover, found without reading it as a
-    schema. Never raises and never runs a regular expression.
+    schema. Never raises, but for `spend`, told each part, and never runs a regular expression.
 
     Which ones a mark covers can't be told: with a mark anywhere, every literal is reported. The keys of `properties`
     and the like are names, not keywords, unless one's value can't be a schema or a mark stands beside it: then a
     field was written where the fields' names go."""
-    if not holds_mark(schema):
+    if not holds_mark(schema, spend):
         return []
     out: list[Diagnostic] = []
     stack: list[tuple[Any, str, bool]] = [(schema, "", False)]  # whether its keys are names
     while stack:
         node, where, names = stack.pop()
+        if spend is not None:
+            spend(1)
         inner: list[tuple[Any, str, bool]] = []
         if isinstance(node, list):
             inner = [(sub, f"{where}/{index}", False) for index, sub in enumerate(node)]

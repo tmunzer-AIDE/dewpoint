@@ -3,6 +3,7 @@
 types, presence, null and sensitivity, prefilled from its step's own sample only where D-s2 allows, else typed, saying
 why. Whether a sample fits is the contract's own check, as admission makes it: the UI ships no schema validator."""
 
+import asyncio
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -95,7 +96,7 @@ async def prefills(
     contract: seeds.SeedContract, at: Cutoff,
 ) -> dict[str, Prefill]:  # fmt: skip
     """Each entry's prefill, by pointer: `steps` names the draft's steps by key; each step's newest B7 sample (its
-    first iteration's, in a loop) is read once."""
+    first iteration's, in a loop) is read once. Whether one fits is checked in a thread."""
     found: dict[str, samples.Sample | None] = {}
     filled: dict[str, Prefill] = {}
     for entry in contract.entries:
@@ -107,5 +108,6 @@ async def prefills(
                 s, tenant_id, workflow_id, step_id, iteration_key=None, at=at
             )  # fmt: skip
             found[key] = None if search is None else search.sample
-        filled[entry.pointer] = prefill(entry, found.get(key) if key is not None else None)
+        sample = found.get(key) if key is not None else None
+        filled[entry.pointer] = await asyncio.to_thread(prefill, entry, sample)
     return filled

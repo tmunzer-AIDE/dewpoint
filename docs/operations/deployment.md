@@ -178,8 +178,8 @@ docker compose --project-directory deploy/compose exec worker dewpoint deploymen
 ```
 
 ```text
-current: dewpoint-0.1.0+abi11
-dewpoint-0.1.0+abi11  current
+current: dewpoint-0.1.0+abi12
+dewpoint-0.1.0+abi12  current
 ```
 
 `dewpoint deployment set-current --build-id <build id>` makes another build current; it waits up to `--wait`

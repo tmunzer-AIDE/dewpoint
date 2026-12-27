@@ -20,6 +20,7 @@ from dewpoint.plugins.flow import PLUGIN as FLOW
 from tests.apps.api.helpers import member_client, session_client
 from tests.apps.api.mcp.helpers import call, modern, post, told
 from tests.core.auth.test_oauth import only_grant
+from tests.engine.graph.test_scan_budget import assigning, filled
 from tests.support.graphs import cel, ref
 from tests.support.registry import sync_test_plugins
 from tests.support.workflows import seed_workflow
@@ -491,6 +492,7 @@ INTERNAL = "Dewpoint failed to answer; its log says why."
         (403, {"error": "forbidden"}, "forbidden", "The person who approved this connection isn't allowed to do this."),
         (409, {"error": "busy"}, "busy", "Dewpoint refused this."),
         (422, {"error": "invalid"}, "invalid", "Dewpoint refused this."),
+        (422, {"error": "too_costly"}, "too_costly", "Dewpoint refused this."),
         (200, {}, "internal_error", INTERNAL),
         (200, {"draft_revision": 2}, "internal_error", INTERNAL),
         (200, {"draft_revision": 2, "fields": None}, "internal_error", INTERNAL),
@@ -514,6 +516,22 @@ async def test_what_cant_be_checked_is_not_handed_over(
     failed, body = await call(served, await signed_in(), "get_workflow", **arguments)
     assert (failed, body) == (True, {"error": code, "message": message})
     assert others == []
+
+
+async def test_a_draft_too_costly_to_look_through_is_not_handed_over(
+    served, signed_in, person, admin_sessionmaker
+) -> None:
+    await sync_test_plugins(admin_sessionmaker)
+    typed = secrets.token_hex(12)
+    token = await signed_in()
+    workflow = await created(served, token)
+    draft = json.loads(json.dumps(assigning({**filled(200), "typed": typed}).data()))
+    await saved(served, token, workflow["id"], 1, draft)
+    failed, body = await call(served, token, "get_workflow", workflow_id=workflow["id"])
+    assert (failed, body) == (True, {"error": "too_costly", "message": "Dewpoint refused this."})
+    failed, body = await call(served, token, "validate_draft", workflow_id=workflow["id"])
+    assert not failed and [d["code"] for d in body["diagnostics"]] == ["sensitive.too_costly"]
+    assert typed not in json.dumps(body)
 
 
 async def test_a_check_of_the_draft_is_none_of_a_version(

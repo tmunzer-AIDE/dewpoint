@@ -146,7 +146,6 @@ CLOSED = {"properties": {"note": {"type": "string"}}, "additionalProperties": Fa
         ({"not": {"required": ["rows"]}}, "not"),
         ({"if": {"required": ["note"]}, "then": CLOSED}, "if then"),
         ({"$ref": "#/$defs/closed", "$defs": {"closed": CLOSED}}, "$ref"),
-        ({"unevaluatedProperties": False}, "unevaluatedProperties"),
         ({"propertyNames": {"maxLength": 3}}, "propertyNames"),
         ({"maxProperties": 1}, "maxProperties"),
         ({"dependentRequired": {"rows": ["note"]}}, "dependentRequired"),

@@ -3,14 +3,24 @@
 the instance (`'…' is too short`), and a literal written into a field marked sensitive would reach the problems panel
 and the API's answers. Each case's value holds a sentinel that must never appear in what's said."""
 
+import random
+import tracemalloc
 from typing import Any
 
 import pytest
 from jsonschema import Draft202012Validator
 
 from dewpoint.engine.graph.schema_messages import explain, problems
+from dewpoint.engine.schema_check import Budget, Problem, TooCostly, errors, unread
+from tests.engine.graph.library_messages import problems as said_by_the_library
+from tests.engine.test_schema_check_agrees import Generated
 
 SECRET, NUMBER = "tok-9f2c", 41713
+
+
+def found(schema: Any, instance: Any) -> list[Problem]:
+    return list(errors(schema, instance, Budget(10_000)))
+
 
 CASES: list[tuple[Any, Any, str]] = [
     ({"type": "integer"}, SECRET, "Must be an integer."),
@@ -52,30 +62,30 @@ CASES: list[tuple[Any, Any, str]] = [
 
 @pytest.mark.parametrize(("schema", "instance", "said"), CASES)
 def test_a_schema_problem_is_said_without_the_value(schema: Any, instance: Any, said: str) -> None:
-    errors = list(Draft202012Validator(schema).iter_errors(instance))
-    assert errors, "the case must fail its schema"
-    for e in errors:
-        assert SECRET not in explain(e) and str(NUMBER) not in explain(e)
-    assert explain(errors[0]) == said
+    told = found(schema, instance)
+    assert told, "the case must fail its schema"
+    for p in told:
+        assert SECRET not in explain(p) and str(NUMBER) not in explain(p)
+    assert explain(told[0]) == said
 
 
 def test_a_property_named_like_a_keyword_is_still_a_property() -> None:
     schema = {"properties": {"propertyNames": {"maxLength": 2}}}
-    e = next(Draft202012Validator(schema).iter_errors({"propertyNames": SECRET}))
-    assert explain(e) == "Must be at most 2 characters long."
+    [p] = found(schema, {"propertyNames": SECRET})
+    assert explain(p) == "Must be at most 2 characters long."
 
 
 def test_every_property_whose_dependencies_are_missing_is_named() -> None:
-    """jsonschema reports `dependentRequired` once per missing dependency, each worded at its place: the sentence names
-    each present property missing some of its dependencies, and only the missing ones (the owner's ruling)."""
+    """`dependentRequired` is told once at its place: the sentence names each present property missing some of its
+    dependencies, and only the missing ones (the owner's ruling)."""
     schema = {"dependentRequired": {"a": ["x"], "b": ["y", "v", "z"], "c": ["w"], "d": ["v"]}}
-    errors = list(Draft202012Validator(schema).iter_errors({"a": SECRET, "b": 2, "d": 3, "v": 4}))
-    assert [explain(e) for e in errors] == ["Needs `x` beside `a`; `y`, `z` beside `b`."] * 3
+    told = found(schema, {"a": SECRET, "b": 2, "d": 3, "v": 4})
+    assert [explain(p) for p in told] == ["Needs `x` beside `a`; `y`, `z` beside `b`."]
 
 
 def test_a_keyword_without_words_of_its_own_still_says_nothing_of_the_value() -> None:
-    e = next(Draft202012Validator({"maxContains": 1, "contains": {}}).iter_errors([SECRET, SECRET]))
-    assert SECRET not in explain(e) and explain(e) == "Doesn't satisfy its schema's `maxContains`."
+    [p] = found({"maxContains": 1, "contains": {}}, [SECRET, SECRET])
+    assert SECRET not in explain(p) and explain(p) == "Doesn't satisfy its schema's `maxContains`."
 
 
 @pytest.mark.parametrize(
@@ -102,9 +112,80 @@ def test_a_problem_jsonschema_reports_per_property_is_said_once_per_place(
     # jsonschema reports these keywords once per property they find wanting; the sentence covers the keyword, so
     # each would read the same as the last.
     assert len(list(Draft202012Validator(schema).iter_errors(instance))) > len(said)
-    assert problems(schema, instance) == said
+    assert problems(schema, instance, Budget(10_000)) == said
 
 
 def test_jsonschemas_own_words_quote_the_value() -> None:
     # The regression these guard: what `config.invalid` said before M25.
     assert SECRET in next(Draft202012Validator({"maxLength": 1}).iter_errors(SECRET)).message
+
+
+# ---- as before, and what it costs
+
+
+def test_the_sentences_and_their_order_are_those_said_of_the_librarys_errors() -> None:
+    made = Generated(20261226)
+    compared, sentences = 0, set()
+    for _ in range(6_000):
+        schema, value = made.pair()
+        if unread(schema):
+            continue
+        try:
+            before = said_by_the_library(schema, value)
+        except OverflowError:  # the library's `multipleOf` can't divide a number past a float's range
+            continue
+        said = problems(schema, value, Budget(1_000_000))
+        assert said == before, (schema, value)
+        compared += bool(said)
+        sentences |= {message.split("`")[0] for _, message in said}
+    assert compared > 1_000 and len(sentences) > 20
+
+
+def test_places_are_told_in_the_order_of_their_paths_text() -> None:
+    r = random.Random(7)  # noqa: S311  # test data
+    names = ["", "a", "ab", "a'", 'a"', "a'\"", "a, 'b", "'", "\\", "é", "1", "10", "]", "a']", "\n"]
+
+    def value(depth: int) -> Any:
+        kind = r.random() if depth else 1
+        if kind < 0.4:
+            return {name: value(depth - 1) for name in r.sample(names, r.randint(0, 4))}
+        return [value(depth - 1) for _ in range(r.choice([0, 2, 12]))] if kind < 0.6 else 1
+
+    every = {"type": "string", "additionalProperties": {"$ref": "#/$defs/t"}, "items": {"$ref": "#/$defs/t"}}
+    several = 0
+    for _ in range(500):
+        paths = [path for path, _ in problems({**every, "$defs": {"t": every}}, value(3), Budget(1_000_000))]
+        assert paths == sorted(paths, key=lambda path: str(list(path)))
+        several += len(paths) > 10
+    assert several > 50
+
+
+def test_ordering_the_places_writes_no_text_for_each() -> None:
+    name = "k" * 1_000_000
+    schema = {"additionalProperties": {"items": {"type": "string"}}}
+    value, budget = {name: [1] * 100}, Budget(100_000_000)
+    tracemalloc.start()
+    try:
+        assert len(problems(schema, value, budget)) == 100
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 10_000_000
+
+
+def test_leaving_out_computed_places_is_paid_for() -> None:
+    def spent(depths: int) -> int:
+        budget = Budget(1_000_000)
+        computed = [("x",) * n for n in range(1, depths + 1)]
+        assert len(problems({"items": {"type": "string"}}, [1] * 500, budget, computed=computed)) == 100
+        return 1_000_000 - budget.left
+
+    assert spent(60) - spent(1) == 500 * 59
+
+
+@pytest.mark.parametrize("keyword", ["required", "dependentRequired"])
+def test_every_name_read_to_say_a_problem_is_paid_for(keyword: str) -> None:
+    needed = ["gone", *["a"] * 200_000]
+    schema = {"items": {keyword: needed if keyword == "required" else {"a": needed}}}
+    with pytest.raises(TooCostly):
+        problems(schema, [{"a": 1}] * 100, Budget(1_000_000))

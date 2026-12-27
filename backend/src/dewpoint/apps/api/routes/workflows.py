@@ -492,7 +492,8 @@ async def export(
 ) -> dict[str, object]:
     """The saved draft as a file, every id of this tenant's replaced by a typed placeholder (B12). Refused, never
     approximated, when that can't be done for certain (4b ruling 18), or when the draft holds a value written into a
-    field marked sensitive, which the file would carry (ledger M25): every reason at once, by the validator's rule."""
+    field marked sensitive, which the file would carry (ledger M25), or can't be looked through for one within the
+    validator's limit (`sensitive_unchecked`): every reason at once, by the validator's rule."""
     wf = await _get(db, ctx, workflow_id)
     checked = await workflow_ops.check_draft(db, ctx.tenant_id, wf.draft, settings)
     if checked.graph is None:  # it can't be read, so nothing says what was typed in it
@@ -521,7 +522,8 @@ async def sensitive_values(
 ) -> dict[str, object]:
     """Where the saved draft, or with `version_id` that published version, holds a value typed into a field marked
     sensitive: each place once, by its step and field, never the value. A version is checked against the step types
-    and sub-workflows of today. A graph that can't be read is refused: an empty list says it was checked."""
+    and sub-workflows of today. Refused with 422, since a list says that all of it was checked: `invalid`, a graph that
+    can't be read; `too_costly`, one that takes too much work to look through."""
     wf = await _get(db, ctx, workflow_id)
     graph = wf.draft
     revision: int | None = wf.draft_revision
@@ -533,7 +535,10 @@ async def sensitive_values(
     checked = await workflow_ops.check_draft(db, ctx.tenant_id, graph, settings)
     if checked.graph is None:
         raise HTTPException(422, detail={"error": "invalid"})
-    places = dict.fromkeys((p.node, p.field) for p in portable.sensitive_problems(checked.diagnostics))
+    problems = portable.sensitive_problems(checked.diagnostics)
+    if any(p.reason == portable.UNCHECKED for p in problems):
+        raise HTTPException(422, detail={"error": "too_costly"})
+    places = dict.fromkeys((p.node, p.field) for p in problems)
     return {"draft_revision": revision, "fields": [{"node": node, "field": field} for node, field in places]}
 
 

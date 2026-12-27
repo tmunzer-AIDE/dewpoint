@@ -239,3 +239,6 @@ def test_an_agent_reads_and_validates_such_a_draft(): ...               # MCP ge
     no workflow schema involved.
 - A fix for those three needs a design of its own: a step budget on every check of a value against a tenant's schema
   (`apps/schedule_checks.py` already has one), and a cap on the types that steps build.
+
+Those three are closed by `2026-12-26-own-schema-check.md`: the type applied twice by a budget on Dewpoint's own check,
+the `unevaluated` keywords by refusing them, and the transform steps by the limit on built types.

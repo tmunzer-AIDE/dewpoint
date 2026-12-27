@@ -574,8 +574,7 @@ def test_a_schema_whose_marks_are_all_read_is_not_refused(problem: str | None) -
     conditional = {**PLAIN_VAR, "if": {"properties": {"k": {"const": "a"}}}, "then": {"required": ["k"]}}
     data = {**PLAIN_VAR, "if": {"const": {"x-sensitive": True}}, "$defs": {"unused": SECRET}}  # not a schema's mark
     tree = {"type": "object", "properties": {"c": {"$ref": "#/$defs/t"}, "s": SECRET}}  # refers to itself
-    older = {**PLAIN_VAR, "definitions": {"a": {"type": "string"}}, "dependencies": {"k": ["a"]}, "additionalItems": {}}
-    for schema in (conditional, data, older, {**PLAIN_VAR, "$defs": {"t": tree}}):
+    for schema in (conditional, data, {**PLAIN_VAR, "$defs": {"t": tree}}):
         assert refusals(problem, {"vars_schema": schema}) == assigning(problem, schema) == []
     assert refusals(problem, {"vars_schema": chained(64)}) == []  # the deepest that is read
     assert assigning(problem, chained(64)) == ASSIGNED
@@ -755,11 +754,10 @@ def test_a_schema_error_doesnt_quote_what_a_sensitive_field_holds(label: str) ->
     text = typed()
     plain = {"type": "object", "properties": {"k": {"enum": text}}}
     marked = {"type": "object", "properties": {"k": {"enum": text, "x-sensitive": True}}}
-    [error] = [d for d in settings_found(**{label: marked}) if d.code == "settings.invalid_schema"]
-    assert error.message == ("Not a valid JSON Schema. Details aren't shown for a schema that marks a field sensitive.")
-    assert text not in repr(settings_found(**{label: marked}))
-    [error] = [d for d in settings_found(**{label: plain}) if d.code == "settings.invalid_schema"]
-    assert error.message == f"Not a valid JSON Schema: '{text}' is not of type 'array'"
+    for schema in (marked, plain):
+        [error] = [d for d in settings_found(**{label: schema}) if d.code == "settings.invalid_schema"]
+        assert error.message == "`enum` isn't written as JSON Schema expects."
+        assert text not in repr(settings_found(**{label: schema}))
 
 
 # ---- a literal and the mark that covers it, written in two places ----------------------------------------------------
@@ -866,7 +864,7 @@ def test_a_schema_with_too_many_positions_to_follow_has_every_literal_reported()
         {"type": "array", "contains": {"const": "x"}},
         {"additionalProperties": {"properties": {"n": {"default": 1}}}},
         {"properties": {"n": {"default": 1}}, "default": {}},
-        {"type": "array", "prefixItems": [{"const": 1}], "items": {"default": 1}, "unevaluatedItems": {"enum": [1]}},
+        {"type": "array", "prefixItems": [{"const": 1}], "items": {"default": 1}},
         # what describes any other key says nothing of a declared one
         {"properties": {"region": PLAIN_DEFAULT}, "additionalProperties": SECRET},
         {"properties": {"region": PLAIN_DEFAULT}, "additionalProperties": SECRET, "default": {"region": "eu"}},
@@ -883,6 +881,11 @@ def test_a_schema_with_too_many_positions_to_follow_has_every_literal_reported()
 )
 def test_a_literal_beside_an_unrelated_sensitive_field_is_not_reported(field: dict[str, Any]) -> None:
     assert settings_found(input_schema={"type": "object", "properties": {"token": SECRET, "f": field}}) == []
+
+
+def test_a_literal_under_a_refused_keyword_beside_an_unrelated_sensitive_field_is_not_covered() -> None:
+    field = {"type": "array", "prefixItems": [{"const": 1}], "unevaluatedItems": {"enum": [1]}}
+    assert covered_literals({"type": "object", "properties": {"token": SECRET, "f": field}}) == []
 
 
 def test_a_definition_shared_with_a_sensitive_field_marks_only_that_field() -> None:

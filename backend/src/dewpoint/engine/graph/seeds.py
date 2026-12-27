@@ -18,18 +18,25 @@ Normalized: a read through a list index is the whole list; the innermost loop's 
 outer one, which carries the inner reads as paths its value must hold."""
 
 import dataclasses
+import sys
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Literal, NamedTuple
-
-from jsonschema import Draft202012Validator
 
 from dewpoint.engine.cel import ast, guards, runtime
 from dewpoint.engine.cel.record import ExpressionRecord
-from dewpoint.engine.graph.schema_messages import explain
+from dewpoint.engine.graph.schema_messages import _order, explain
 from dewpoint.engine.graph.schemas import Resolved, json_types
-from dewpoint.engine.graph.validate import Analysis, ValidationContext, analyze, site_of
+from dewpoint.engine.graph.validate import (
+    _TOO_COSTLY,
+    _UNREADABLE,
+    Analysis,
+    ValidationContext,
+    analyze,
+    site_of,
+)
 from dewpoint.engine.graph.values import (
     CelValue,
     RefPath,
@@ -42,13 +49,14 @@ from dewpoint.engine.graph.values import (
     pointer_str,
 )
 from dewpoint.engine.registry import control as C
-from dewpoint.engine.sensitive import may_hold_marked
+from dewpoint.engine.schema_check import Budget, NotRead, Problem, TooCostly, errors, input_budget
 
 # The control steps a single-step simulation runs (D-s1); every action (plugin) step runs too.
 CONTROL_TARGETS = frozenset({C.IF, C.SWITCH, C.FILTER, C.TRANSFORM, C.SET_VARIABLES})
 SEED_MISSING, SEED_ALIAS, SEED_UNKNOWN, SEED_INVALID = "seed_missing", "seed_alias", "seed_unknown", "seed_invalid"
 NO_ANALYSIS = "The saved draft has problems that stop its steps being read. Fix them first."
 NO_STEP = "This step isn't in the saved draft."
+TOO_MUCH = "What this step reads takes too much work to describe. Simplify the schemas it comes from."
 NOT_ALONE = "This step can't be simulated alone: simulate the workflow to see it run."
 READS_EVERY = "This step reads every step's results at once, so it can't be simulated alone."
 JSON_TYPES = frozenset({"string", "integer", "number", "boolean", "array", "object", "null"})
@@ -238,7 +246,8 @@ class _Use:
 
 def _resolved(v: Any, site: Any, segs: Segs) -> Resolved | None:
     if segs == ("vars",):  # the variables as a whole (`size(vars)`): every declared one, typed by its schema
-        return Resolved({"type": "object"}, False, sensitive=may_hold_marked(v.vars_root, ()))
+        look = partial(v.scan.may_hold_marked, v.vars_root, ())
+        return Resolved({"type": "object"}, False, sensitive=v.scan.run(look, True, field="/settings/vars_schema"))
     p = _ref_of(segs)
     return v._resolve(site, p, report=False) if p is not None else None
 
@@ -292,6 +301,9 @@ def contract_of(a: Analysis, node: uuid.UUID) -> SeedContract:
     spec = s.specs[node]
     if not is_target(spec.ref, spec.kind == "control"):
         return SeedContract(refused=NOT_ALONE)
+    if a.ran_out:  # a read whose type isn't known would take any value
+        return SeedContract(refused=TOO_MUCH)
+    v.read_again()
     records = {r.field: r for r in v.expressions if r.node == str(node)}
     config = {pointer_str(pointer): value for pointer, value in iter_values(s.nodes[node].config)}
     element = _element_of(config.get("/items"), records.get("/items")) if spec.ref == C.FILTER else None
@@ -343,6 +355,8 @@ def contract_of(a: Analysis, node: uuid.UUID) -> SeedContract:
             return SeedContract(refused=NO_ANALYSIS)
         uses.append(_Use(segs, r, kind, frozenset(unaliased(q) for q in proven), unaliased(segments), at,
                          frozenset(unaliased(q) for q in set_)))  # fmt: skip
+    if v.ran_out:
+        return SeedContract(refused=TOO_MUCH)
     keeps = {u.segs for u in uses if u.at == "/items"} if computed else set()
     outer: list[Segs] = []
     for segs in sorted({u.segs for u in uses}, key=len):
@@ -422,56 +436,71 @@ def _lacking(value: Any, segs: list[str], given: int) -> bool:
     return False
 
 
-def _matches(place: str, patterns: Sequence[str]) -> bool:
-    """Whether `place` (a pointer) is one of `patterns`, a `*` in a pattern standing for any list index."""
+def _matches(place: str, patterns: Sequence[Sequence[str]]) -> bool:
+    """Whether `place` (a pointer) is one of `patterns` (pointers, split at each `/`), a `*` in a pattern standing for
+    any list index."""
     parts = place.split("/")
-    for pattern in patterns:
-        expected = pattern.split("/")
-        if len(expected) == len(parts) and all(
-            e == p or (e == "*" and p.isdigit()) for e, p in zip(expected, parts, strict=True)
-        ):
-            return True
-    return False
+    return any(
+        len(expected) == len(parts)
+        and all(e == p or (e == "*" and p.isdigit()) for e, p in zip(expected, parts, strict=True))
+        for expected in patterns
+    )
 
 
 PRESENCE = frozenset({"required", "dependentRequired"})  # where they oblige: §5.2 takes presence from the uses
 
 
-def _excused(e: Any, null_ok: Sequence[str], at: str, presence: bool = True) -> bool:
-    """Whether a schema error is none for a seed: a presence the schema obliges (its uses decide, unless `presence`
-    is off), or a null at a place the uses take one. A choice (`anyOf`, `oneOf`) passes when a branch has nothing left
-    once these are excused: what was excused stands for a value the run supplies, which picks its own branch. `not`
-    and `if` keep their own meaning, since their errors are never these."""
-    if (presence and e.validator in PRESENCE) or (
-        e.instance is None and _matches(at + pointer_str(tuple(e.absolute_path)), null_ok)
-    ):
-        return True
-    if e.validator in ("anyOf", "oneOf") and e.context:
-        branches: dict[Any, list[Any]] = {}
-        for sub in e.context:
-            branches.setdefault(sub.relative_schema_path[0], []).append(sub)
-        return any(all(_excused(sub, null_ok, at, presence) for sub in errors) for errors in branches.values())
-    return False
+@dataclass(frozen=True)
+class _Excuses:
+    """What the uses excuse of the problems of a value read at `at` (a pointer, relative to its entry)."""
+
+    null_ok: Sequence[Sequence[str]]
+    at: str
+    presence: bool
+    budget: Budget
+
+    def takes(self, p: Problem) -> bool:
+        """Whether a problem is none for a seed: a presence the schema obliges (its uses decide, unless `presence` is
+        off), or a null at a place the uses take one. A choice (`anyOf`, `oneOf`) passes when a branch has nothing
+        left once these are excused: what was excused stands for a value the run supplies, which picks its own branch.
+        `not` and `if` keep their own meaning, since their problems are never these."""
+        if self.presence and p.keyword in PRESENCE:
+            return True
+        if p.instance is None and self.null_ok:
+            # Written out for each null, so paid for by its length.
+            text = sum(len(step) for step in p.path if isinstance(step, str))
+            self.budget.spend(len(self.null_ok) + text // 64)
+            if _matches(self.at + pointer_str(p.path), self.null_ok):
+                return True
+        return any(all(self.takes(inner) for inner in branch) for branch in p.branches)
 
 
 def _schema_problem(
-    schema: Mapping[str, Any] | None, value: Any, null_ok: Sequence[str], at: str = "", presence: bool = True
+    schema: Mapping[str, Any] | None,
+    value: Any,
+    null_ok: Sequence[str],
+    budget: Budget,
+    at: str = "",
+    presence: bool = True,
 ) -> str | None:
     """The first way `value` breaks `schema`, as it stands, that the uses don't excuse; worded with where (the
-    validator's own words, `explain`)."""
+    validator's own words, `explain`). Raises as `schema_check.errors` does."""
     if schema is None:
         return None
-    errors = Draft202012Validator(schema).iter_errors(value)
-    for e in sorted(errors, key=lambda e: str(list(e.absolute_path))):
-        if _excused(e, null_ok, at, presence):
-            continue
-        where = at + pointer_str(tuple(e.absolute_path))
-        return f"At {where}: {explain(e)}" if where else explain(e)
-    return None
+    excuses = _Excuses([pattern.split("/") for pattern in null_ok], at, presence, budget)
+    # Every problem is read, since an excused one says nothing of the next: the budget bounds them.
+    told = errors(schema, value, budget, limit=sys.maxsize, branches=True)
+    order = _order()
+    first = min((p for p in told if not excuses.takes(p)), key=lambda p: order(p.path), default=None)
+    if first is None:
+        return None
+    where = at + pointer_str(first.path)
+    return f"At {where}: {explain(first)}" if where else explain(first)
 
 
-def _invalid(e: SeedEntry, value: Any) -> str | None:
-    """Why a non-null `value` doesn't fit `e`: its type, a path a read inside needs, its schema, or a read inside's."""
+def _invalid(e: SeedEntry, value: Any, budget: Budget) -> str | None:
+    """Why a non-null `value` doesn't fit `e`: its type, a path a read inside needs, its schema, or a read inside's.
+    Raises as `schema_check.errors` does."""
     kind = _json_type(value)
     if e.types and not (kind in e.types or (kind == "integer" and "number" in e.types)):  # a whole number is a number
         return f"This value must be {' or '.join(e.types)}."
@@ -479,13 +508,13 @@ def _invalid(e: SeedEntry, value: Any) -> str | None:
     if missing:
         return f"This value must hold {', '.join(missing)}."
     excuse = not e.keeps_required
-    found = _schema_problem(e.schema, value, e.null_ok, presence=excuse)
+    found = _schema_problem(e.schema, value, e.null_ok, budget, presence=excuse)
     for at, schema in e.inner:
         if found is not None:
             break
         inside = _get(value, at)
         if inside is not _ABSENT:
-            found = _schema_problem(schema, inside, e.null_ok, at, presence=excuse)
+            found = _schema_problem(schema, inside, e.null_ok, budget, at, presence=excuse)
     return found
 
 
@@ -500,7 +529,9 @@ def _alias_of(aliases: Mapping[str, str], pointer: str) -> str | None:
 def check(c: SeedContract, values: Mapping[str, Any], absent: Sequence[str]) -> list[SeedProblem]:
     """The seeds against the contract (the simulation design §5.2): every entry in exactly one of `values` and
     `absent`; absence only where optional, null only where nullable; each value fitting its schema, holding what a
-    read inside it needs; no pointer the contract doesn't list. Problems in pointer order."""
+    read inside it needs; no pointer the contract doesn't list. Problems in pointer order. The checks against a schema
+    share one budget, by what `values` holds: the entry one runs out at has a problem, and no later one is checked."""
+    budget = input_budget(dict(values))
     found: list[SeedProblem] = []
     by_pointer = {e.pointer: e for e in c.entries}
     for p in sorted({*values, *absent}):
@@ -521,7 +552,13 @@ def check(c: SeedContract, values: Mapping[str, Any], absent: Sequence[str]) -> 
             if not e.nullable:
                 found.append(SeedProblem(SEED_INVALID, e.pointer, "This value can't be null."))
         elif given:
-            why = _invalid(e, values[e.pointer])
+            try:
+                why = _invalid(e, values[e.pointer], budget)
+            except (TooCostly, RecursionError):  # RecursionError: choices nested past what is left of the stack
+                found.append(SeedProblem(SEED_INVALID, e.pointer, _TOO_COSTLY))
+                break
+            except NotRead:
+                why = _UNREADABLE
             if why is not None:
                 found.append(SeedProblem(SEED_INVALID, e.pointer, why))
     return sorted(found, key=lambda pr: (pr.pointer, pr.code))

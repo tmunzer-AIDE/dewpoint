@@ -515,7 +515,7 @@ async def _frozen(
     try:
         envelope, marks = await claim_input(
             s, keys, tenant_id=tenant_id, run_id=request_id, root_run_id=request_id, schema=trigger_schema(settings),
-            value=value, off_loop=csv is not None or retained,  # the work a CSV slot bounds: a CSV's rows, perhaps
+            value=value,
         )  # fmt: skip
     except InputRefusedError as e:
         raise _Refused(e.reason, e.reasons, version.id) from None
@@ -619,7 +619,7 @@ async def _draft_frozen(
             unusable = await workflow_ops.step_connection_problems(s, tenant_id, checked, simulation.target)
             if unusable:
                 raise _Refused(CONNECTION_UNUSABLE, unusable)
-        problems = seeds.check(contract, simulation.values, simulation.absent)
+        problems = await asyncio.to_thread(seeds.check, contract, simulation.values, simulation.absent)
         if problems:
             raise SeedsRefusedError(problems)
         schema, value = _seeded(contract), {"values": dict(simulation.values), "absent": sorted(simulation.absent)}
