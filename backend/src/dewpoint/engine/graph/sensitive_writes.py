@@ -5,7 +5,7 @@ read, the place is reported: "nothing found" is only said of what was read."""
 
 import dataclasses
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from dewpoint.engine.cel import ast as cel_ast
@@ -193,17 +193,44 @@ def _outermost(
     return pointer
 
 
-def _places(value: Any, where: str = "") -> Iterator[str]:
-    """The pointer of every part of a config, in the order it's written; an envelope is one part."""
-    yield where
-    if is_envelope(value):
-        return
-    if isinstance(value, Mapping):
-        for key, child in value.items():
-            yield from _places(child, where + pointer_str((key,)))
-    elif isinstance(value, list):
-        for index, child in enumerate(value):
-            yield from _places(child, f"{where}/{index}")
+def _in_order(config: Any, found: Collection[str]) -> list[str]:
+    """Those of the pointers `found` that are a part of `config`, in the order the config is written; an envelope is
+    one part. Only the ways to a found place are walked, by their parts: a pointer for every part of a config would
+    weigh the names above it times the values under them."""
+    ways: dict[str, Any] = {}  # a part, as it's written in a pointer, to the ways below it; "" for a place found
+    for pointer in found:
+        at = ways
+        for part in pointer.split("/")[1:]:
+            at = at.setdefault("/" + part, {})
+        at[""] = pointer
+    out: list[str] = []
+
+    def walk(value: Any, at: dict[str, Any]) -> None:
+        if "" in at:
+            out.append(at[""])
+        if len(at) == ("" in at) or is_envelope(value):
+            return
+        if isinstance(value, Mapping):
+            named = {_name(part): below for part, below in at.items() if part}
+            for key in [key for key in value if key in named]:  # in the object's order, no name written out
+                walk(value[key], named[key])
+        elif isinstance(value, list):
+            for index in sorted(i for i in map(_index, at) if i is not None and i < len(value)):
+                walk(value[index], at[f"/{index}"])
+
+    walk(config, ways)
+    return out
+
+
+def _name(part: str) -> str:
+    """A pointer's part as the name it stands for."""
+    return part[1:].replace("~1", "/").replace("~0", "~")
+
+
+def _index(part: str) -> int | None:
+    """A pointer's part as a list's index, when it is written as one."""
+    digits = part[1:]
+    return int(digits) if digits.isascii() and digits.isdigit() and str(int(digits)) == digits else None
 
 
 def node_writes(
@@ -274,8 +301,7 @@ def node_writes(
         return []
     return [
         Diagnostic(code="sensitive.literal", message=found[where], node=n.id, field=where, fix=_FIXES.get(found[where]))
-        for where in _places(n.config)
-        if where in found
+        for where in _in_order(n.config, found)
     ]
 
 

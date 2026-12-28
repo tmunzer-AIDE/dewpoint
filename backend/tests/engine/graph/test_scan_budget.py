@@ -290,7 +290,7 @@ def test_a_reference_is_looked_up_once_in_a_validation_however_many_steps_read_i
         return resolve(root, ref)
 
     monkeypatch.setattr(sensitive, "resolve", counted)
-    name = "B" * 500
+    name = "B" * 200
     typed = {
         "properties": {"v": {"$ref": f"#/$defs/{name}"}},
         "$defs": {name: {"properties": {"pw": {"x-sensitive": True}}}},

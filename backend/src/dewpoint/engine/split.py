@@ -116,11 +116,15 @@ class _Splitter:
         node = self._at(pointer)
         while json_bytes(node) > limit:
             pairs = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
-            kids = [(json_bytes(v), pointer + "/" + escape(k)) for k, v in pairs if ClaimRef.of(v) is None]
+            kids = [(json_bytes(v), k) for k, v in pairs if ClaimRef.of(v) is None]
             kids = [kw for kw in kids if kw[0] > HANDLE_BYTES]
             if not kids:
                 return
-            weight, at = min(kids, key=lambda kw: (-kw[0], kw[1]))
+            # The parts of one value differ by their last token alone, so it orders them as their places would; the
+            # place is written for the one chosen: written for each, a long name above many parts would cost far
+            # more than they hold.
+            weight, last = min(((w, escape(k)) for w, k in kids), key=lambda kw: (-kw[0], kw[1]))
+            at = pointer + "/" + last
             if weight > part and isinstance(self._at(at), (dict, list)):
                 self.fit(at, part, part)
                 if json_bytes(self._at(at)) < weight:  # it shrank: what's largest now, and does this still pass?

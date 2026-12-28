@@ -38,6 +38,9 @@ TOO_DEEP = f"The run's input nests deeper than {MAX_DEPTH} levels."
 TOO_DEEP_TO_CHECK = "The run's input is nested too deeply to check against the workflow's input schema."
 NOT_FINITE = "The run's input holds a number that isn't finite: NaN and infinity aren't valid JSON."
 NOT_INT64 = "The run's input holds a whole number outside the range a workflow can use."
+# Characters of the places a request keeps as sensitive (its marks record): each repeats the names above it, so many
+# sensitive values under a long name are far more text than the input, kept and loaded for every read-back.
+MAX_MARKS_TEXT = 1024 * 1024
 TOO_COSTLY_TO_CHECK = "The run's input takes too much work to check against the workflow's input schema."
 SCHEMA_NOT_READ = "The workflow's input schema can't be read; publish the workflow again."
 
@@ -161,9 +164,10 @@ def checked(
     schema: Mapping[str, Any], value: dict[str, Any], *, against_schema: bool = True
 ) -> tuple[Split, list[str], list[str]]:
     """`value` checked against `schema`, then split; its sensitive strings; and the pointers of its sensitive parts,
-    those of a CSV's rows apart (a read-back never shows them): CPU only. Raises InputRefusedError. Its depth first:
-    nothing recursive reads an input deeper than the limit; then its whole numbers. `against_schema`
-    False: the caller checked it by rules of its own (a step's seeds), and the schema only says what's sensitive."""
+    those of a CSV's rows apart (a read-back never shows them), MAX_MARKS_TEXT at most: CPU only. Raises
+    InputRefusedError. Its depth first: nothing recursive reads an input deeper than the limit; then its whole
+    numbers. `against_schema` False: the caller checked it by rules of its own (a step's seeds), and the schema only
+    says what's sensitive."""
     if nests_too_deep(value):
         raise InputRefusedError([TOO_DEEP])
     if holds_past_int64(value):
@@ -172,6 +176,8 @@ def checked(
     if contains_marker(value):
         raise InputRefusedError([FORGED])
     marks = [p for p in marked if p != "/rows" and not p.startswith("/rows/")]
+    if sum(map(len, marks)) > MAX_MARKS_TEXT:
+        raise InputRefusedError([TOO_COSTLY_TO_CHECK])
     return split(value, lambda pointer: str(uuid.uuid4())), secrets, marks
 
 

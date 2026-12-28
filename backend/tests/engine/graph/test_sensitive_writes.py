@@ -2,7 +2,9 @@
 """What a step writes at a sensitive position is reported whatever else is refused about it: a value or a formula that
 can't be read, one of a kind the field doesn't take, one standing for a whole object or the whole config."""
 
+import random
 import secrets
+import tracemalloc
 import uuid
 from typing import Any
 
@@ -12,6 +14,7 @@ from dewpoint.engine.graph.sensitive_writes import (
     _SENSITIVE_LITERAL,
     SENSITIVE_UNREADABLE,
     UNREADABLE,
+    _in_order,
     _LiteralScan,
     covered_literals,
     holds_mark,
@@ -19,6 +22,7 @@ from dewpoint.engine.graph.sensitive_writes import (
     unread_schema_writes,
 )
 from dewpoint.engine.graph.validate import SubflowInfo, ValidationContext, referenced_workflows, validate
+from dewpoint.engine.graph.values import is_envelope, pointer_str
 from dewpoint.plugins.flow import PLUGIN
 from tests.support.catalog import catalog
 from tests.support.graphs import G, cel, nid, ref, template
@@ -1054,3 +1058,51 @@ def test_past_the_limit_every_literal_is_reported() -> None:
     for limit in range(scan.units):
         assert covered_literals(schema, limit) == every
     assert covered_literals(schema, scan.units) == []
+
+
+def _places_before(value: Any, where: str = "") -> Any:
+    """Every part's pointer, as the scan listed them before it walked only the ways to what it found."""
+    yield where
+    if is_envelope(value):
+        return
+    if isinstance(value, dict):
+        for key, child in value.items():
+            yield from _places_before(child, where + pointer_str((key,)))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _places_before(child, f"{where}/{index}")
+
+
+def _config(rng: random.Random, depth: int = 0) -> Any:
+    roll = rng.random()
+    if depth > 4 or roll < 0.3:
+        return rng.choice([0, "s", None, True, ref("trigger.a"), {"$value": {"kind": "literal", "value": {"k": [1]}}}])
+    if roll < 0.7:
+        names = ["a", "b", "", "~", "/", "a/b", "~1", "~0", "0", "1", "01", "10", "é", "$value", "n" * 300]
+        return {name: _config(rng, depth + 1) for name in rng.sample(names, rng.randint(0, 5))}
+    return [_config(rng, depth + 1) for _ in range(rng.randint(0, 12))]
+
+
+def test_found_places_come_in_the_configs_order_as_before() -> None:
+    rng = random.Random(20261228)  # noqa: S311 - a fixed seed for generated configs
+    some = 0
+    for _ in range(3000):
+        config = _config(rng)
+        every = list(_places_before(config))
+        found = set(rng.sample(every, rng.randint(0, min(6, len(every)))))
+        found |= {"/not/there", "/0/x", "/a~", "/-1", "/01"}  # pointers of no part of it are found nowhere
+        expected = [where for where in every if where in found]
+        assert _in_order(config, found) == expected
+        some += bool(expected)
+    assert some > 2000
+
+
+def test_the_scan_writes_no_pointer_for_what_it_doesnt_report() -> None:
+    wide = {"token": "typed", "body": {"n" * 256: [0] * 200_000}}
+    tracemalloc.start()
+    try:
+        assert _in_order(wide, {"/token"}) == ["/token"]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 100_000  # bytes: a pointer for each of the 200,000 values would be 51 MB

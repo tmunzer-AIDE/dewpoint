@@ -132,7 +132,7 @@ def compile_program(
     failure_handler: str | None = None,
     step_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> Program:
-    graph = parse_graph(graph_json)
+    graph = parse_graph(graph_json, names=False)  # published: read as it was, whatever the rule for a name now
     structure, diagnostics = analyze_structure(graph, Catalog(spec_from_manifest(m) for m in manifests.values()))
     errors = [d for d in diagnostics if d.severity == "error"]
     if structure is None or errors:

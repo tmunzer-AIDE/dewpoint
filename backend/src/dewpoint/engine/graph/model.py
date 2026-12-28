@@ -3,7 +3,7 @@
 
 import math
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, ValidationError, model_serializer
@@ -22,6 +22,7 @@ MAX_EDGES = 2000
 MAX_DEPTH = 64  # nesting of the whole document: far below pydantic's (~254) and jsonschema's (~97 schemas) limits
 MAX_VALUES = 2_000  # value envelopes (refs, templates, expressions) per graph: bounds validation work
 MAX_DIAGNOSTICS = 20
+MAX_NAME = 256  # characters of an object's key: a value's path is as long as the names above it
 
 
 class _Strict(BaseModel):
@@ -131,39 +132,69 @@ def _escape(key: Any) -> str:
     return str(key).replace("~", "~0").replace("/", "~1")
 
 
-def _admission_problems(data: Any) -> list[Diagnostic]:
+_Link = tuple[Any, Any] | None  # a value's parent link and its own key or index; None for the document
+
+
+def _path(link: _Link) -> str:
+    """The JSON pointer a link stands for."""
+    parts: list[str] = []
+    while link is not None:
+        link, (key, by_key) = link[0], link[1]
+        parts.append(_escape(key) if by_key else str(key))
+    return "".join(f"/{part}" for part in reversed(parts))
+
+
+def _checked(value: Any) -> bool:
+    """Whether the check has anything to say of `value` or of what it holds: a text, a whole number, a boolean, null
+    and a finite number are never queued."""
+    return isinstance(value, Mapping | list | tuple) or (isinstance(value, float) and not math.isfinite(value))
+
+
+def _admission_problems(data: Any, names: bool = True) -> list[Diagnostic]:
     """Checks every value of the document before anything else touches it, iteratively so no input can exhaust the
     stack. Rejects non-finite numbers (Python's JSON parser accepts NaN, Infinity and 1e400; canonical JSON, the hashes
-    and Postgres JSONB don't), nesting deeper than MAX_DEPTH, and more than MAX_VALUES value envelopes."""
+    and Postgres JSONB don't), nesting deeper than MAX_DEPTH, a name longer than MAX_NAME, and more than MAX_VALUES
+    value envelopes. A value's place is kept as a link to its parent's and written out only for a problem: a path
+    for every value would weigh the names above it times the values under them. Nothing under a name past the limit
+    is looked at: its object is refused, and a problem there would be told at a place that spells the name.
+    `names` False: the name rule isn't applied (`parse_graph`)."""
     problems: list[Diagnostic] = []
     values = 0
-    stack: list[tuple[Any, str, int]] = [(data, "", 1)]
+    stack: list[tuple[Any, _Link, int]] = [(data, None, 1)]
     while stack and len(problems) < MAX_DIAGNOSTICS:
-        value, path, depth = stack.pop()
+        value, link, depth = stack.pop()
         if isinstance(value, float) and not math.isfinite(value):
             message = "Numbers must be finite: NaN and infinity aren't valid JSON."
-            problems.append(Diagnostic(code="graph.format", field=path or "/", message=message))
+            problems.append(Diagnostic(code="graph.format", field=_path(link) or "/", message=message))
             continue
         if not isinstance(value, Mapping | list | tuple):
             continue
         if depth > MAX_DEPTH:
             message = f"Values can be nested at most {MAX_DEPTH} levels deep."
-            problems.append(Diagnostic(code="graph.format", field=path or "/", message=message))
+            problems.append(Diagnostic(code="graph.format", field=_path(link) or "/", message=message))
             continue
         if isinstance(value, Mapping):
             if "$value" in value:
                 values += 1
-            stack.extend((item, f"{path}/{_escape(key)}", depth + 1) for key, item in value.items())
+            items: Iterable[tuple[Any, Any]] = value.items()
+            if names and any(isinstance(key, str) and len(key) > MAX_NAME for key in value):
+                message = f"A name can be at most {MAX_NAME} characters long."  # told at the object, unquoted
+                problems.append(Diagnostic(code="graph.format", field=_path(link) or "/", message=message))
+                items = [(k, v) for k, v in items if not (isinstance(k, str) and len(k) > MAX_NAME)]
+            stack.extend((item, (link, (key, True)), depth + 1) for key, item in items if _checked(item))
         else:
-            stack.extend((item, f"{path}/{index}", depth + 1) for index, item in enumerate(value))
+            stack.extend((v, (link, (i, False)), depth + 1) for i, v in enumerate(value) if _checked(v))
     if values > MAX_VALUES:
         message = f"A workflow can hold at most {MAX_VALUES} references, templates and expressions."
         problems.append(Diagnostic(code="graph.format", field="/", message=message))
     return problems
 
 
-def parse_graph(data: Any) -> Graph:
-    problems = _admission_problems(data)
+def parse_graph(data: Any, *, names: bool = True) -> Graph:
+    """The document as a graph, or GraphFormatError. `names` False, for a version already published: the limit on a
+    name's length isn't applied. A version published before the limit must keep running, and a run replayed must
+    build the program it built; every version published since was checked with it."""
+    problems = _admission_problems(data, names)
     if problems:
         raise GraphFormatError(sorted(problems, key=lambda d: d.field or ""))
     try:

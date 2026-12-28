@@ -388,6 +388,9 @@ All older than it, and all the same fault (a path written as text for every valu
   a 500 KB draft with one typed secret).
 - `engine/split.py` `fit` (workflow code), for a value that doesn't fit a command.
 - A large marks record: 60 MB of pointers for an 800 KB input of 100,000 marked strings under a long name.
+
+  The four above are closed by `docs/superpowers/plans/2026-12-28-path-text.md`, which also limits a name in a
+  workflow document to 256 characters. Still open:
 - `apps/schedule_checks.py` words places without a budget.
 - `preview`'s budget has no cap: a 64 KiB value can spend about 2.7 million steps, near Temporal's workflow-task
   deadline on a slow machine.

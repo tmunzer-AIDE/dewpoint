@@ -2,11 +2,14 @@
 """A published version compiled for execution (spec §6), and the versions that can't be."""
 
 import dataclasses
+import tracemalloc
 import uuid
+from typing import Any
 
 import pytest
 
 from dewpoint.engine.cel.profile import CURRENT_CEL_PROFILE
+from dewpoint.engine.graph.model import MAX_NAME
 from dewpoint.engine.runtime.activities import VersionData
 from dewpoint.engine.runtime.execution import program_of
 from dewpoint.engine.runtime.program import ProgramError, compile_program
@@ -97,3 +100,26 @@ def test_a_version_compiles_once_per_worker_process() -> None:
     assert program_of(data) is program_of(data)
     other = dataclasses.replace(data, graph=G().node("b", "testkit.echo@1", {"value": 2}).data())
     assert program_of(other) is not program_of(data)
+
+
+def test_a_program_keeps_a_place_for_each_reference_within_what_the_name_limit_allows() -> None:
+    """A step's values are found by their places while it runs, so each is kept written out: as long as the names
+    above it, which the format check limits. 1,900 references under 50 names at the limit are 24 MB of places."""
+    inner: Any = [ref("trigger.k", default=0) for _ in range(1_900)]
+    for _ in range(50):
+        inner = {"n" * MAX_NAME: inner}
+    g = G().node("a", "testkit.echo@1", {"value": inner})
+    data, records = g.data(), expressions(g)
+    tracemalloc.start()
+    try:
+        made = compile_program(data, MANIFESTS, records, CURRENT_CEL_PROFILE)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    places = [pointer for pointer, _ in made.steps[nid("a")].values]
+    assert len(places) == 1_900 and sum(map(len, places)) < 25_000_000
+    assert peak < 80_000_000
+    # a version published before names had a limit still runs, and a replayed run builds the program it built
+    long = "n" * (MAX_NAME + 1)
+    old = G().node("a", "testkit.echo@1", {"value": {long: 1}}).data()
+    assert compile_program(old, MANIFESTS, [], CURRENT_CEL_PROFILE).steps[nid("a")].config == {"value": {long: 1}}
