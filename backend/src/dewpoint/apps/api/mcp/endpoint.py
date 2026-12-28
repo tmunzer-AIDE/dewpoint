@@ -73,7 +73,7 @@ INSTRUCTIONS = (
     "flow.set_variables sets are declared in settings.vars_schema, a JSON Schema too, each with a `default`, and read "
     "as `vars.<name>`.\n"
     "- In those two schemas, a `$ref` names an entry of the schema's own `$defs`, and references may not multiply: "
-    "written out in full, a schema may have at most 10,000 parts and 64 levels.\n"
+    "written out in full, a schema may have at most 10,000 parts and 64 levels. Keys: max 256 chars.\n"
     "- Neither may use regular expressions (`pattern`), `uniqueItems`, the `unevaluated` keywords, `$id`, `$anchor`, "
     "another dialect or an unknown keyword (settings.unsupported_keyword).\n"
     "- Keep schemas plain; pick the fields you need instead of whole outputs. A schema or output that is too large is "

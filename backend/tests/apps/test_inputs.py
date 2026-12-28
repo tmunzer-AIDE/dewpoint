@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from dewpoint.apps.inputs import (
+    MAX_MARKS_TEXT,
     NOT_FINITE,
     NOT_INT64,
     SCHEMA_NOT_READ,
@@ -522,3 +523,34 @@ def test_looking_through_the_largest_csv_costs_no_more_than_a_few_rows(monkeypat
         assert checked(schema, value)[1:] == (["value5"], [])
         spent.append(read[0])
     assert spent[0] == spent[1] < 500
+
+
+def _listed(name: str) -> dict[str, Any]:
+    return {"type": "object", "properties": {name: {"type": "array", "items": {"type": "string", "x-sensitive": True}}}}
+
+
+def test_an_input_whose_sensitive_places_would_fill_a_record_past_its_limit_is_refused() -> None:
+    """Each place repeats the names above it: 100,000 sensitive texts under a name of 300 characters are 30 MB of
+    places, which the request would keep and every read-back of the input load."""
+    name = "n" * 300
+    with pytest.raises(InputRefusedError) as refused:
+        checked(_listed(name), {name: ["x"] * 100_000})
+    assert refused.value.reasons == [TOO_COSTLY_TO_CHECK]
+
+
+def test_many_sensitive_places_under_ordinary_names_are_taken_and_kept() -> None:
+    _, _, marks = checked(_listed("tokens"), {"tokens": ["x"] * 10_000})
+    assert marks == [f"/tokens/{i}" for i in range(10_000)]
+    assert sum(map(len, marks)) < MAX_MARKS_TEXT // 5
+
+
+def test_the_sensitive_cells_of_a_csv_dont_count_toward_the_record() -> None:
+    """A CSV's rows are never shown on a read-back, so their places aren't kept: 10,000 rows of five sensitive cells
+    are taken, though their places are more than the record may hold."""
+    columns = [f"{'credential_' * 3}{i}" for i in range(5)]
+    row = {"type": "object", "properties": {c: {"type": "string", "x-sensitive": True} for c in columns}}
+    schema = {"type": "object", "properties": {"rows": {"type": "array", "items": row}}}
+    rows = [dict.fromkeys(columns, "x") for _ in range(10_000)]
+    assert sum(len(f"/rows/{i}/{c}") for i in range(10_000) for c in columns) > MAX_MARKS_TEXT
+    _, _, marks = checked(schema, {"rows": rows})
+    assert marks == []

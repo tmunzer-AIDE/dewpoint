@@ -272,3 +272,91 @@ def test_the_claims_are_those_made_when_every_place_was_written(
         made += len(now.claims)
         nested += any(c.pointer.count("/") > 1 for c in now.claims)
     assert made > cases and nested > cases // 10
+
+
+class _FitAsItWas(split_module._Splitter):
+    """`fit` before it chose a part by its own key, word for word: a place written for every child."""
+
+    def fit(self, pointer: str, limit: int, part: int) -> None:
+        node = self._at(pointer)
+        while json_bytes(node) > limit:
+            pairs = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
+            kids = [(json_bytes(v), pointer + "/" + escape(k)) for k, v in pairs if ClaimRef.of(v) is None]
+            kids = [kw for kw in kids if kw[0] > split_module.HANDLE_BYTES]
+            if not kids:
+                return
+            weight, at = min(kids, key=lambda kw: (-kw[0], kw[1]))
+            if weight > part and isinstance(self._at(at), (dict, list)):
+                self.fit(at, part, part)
+                if json_bytes(self._at(at)) < weight:
+                    node = self._at(pointer)
+                    continue
+            self.claim(at)
+            node = self._at(pointer)
+
+
+def _sized_as_it_was(value: Any, new_id: Any, *, envelope: int, part: int) -> Any:
+    s = _FitAsItWas(value, new_id)
+    if ClaimRef.of(s.doc) is None and json_bytes(s.doc) > envelope:
+        s.fit("", envelope, part)
+        if json_bytes(s.doc) > envelope:
+            s.claim("")
+    return split_module.Split(s.doc, tuple(s.claims))
+
+
+def _written(done: Any) -> str:
+    return json.dumps([done.envelope, [[c.id, c.pointer, c.value] for c in done.claims]])
+
+
+@pytest.mark.parametrize(("limit", "cases"), [(300, 4_000), (1_200, 1_500)])
+def test_a_spill_claims_what_it_claimed_when_every_childs_place_was_written(limit: int, cases: int) -> None:
+    """What workflow code keeps of a value that doesn't fit a command: byte for byte, ids and order too."""
+    rng = random.Random(limit + 1)  # noqa: S311 - generates test cases
+    made = fitted = 0
+    for _ in range(cases):
+        value = _some_value(rng, 5, limit // 3)
+        envelope, part = rng.choice([(limit, limit // 2), (limit, limit), (limit // 2, limit // 4)])
+        asked: list[list[str]] = [[], []]
+
+        def new_id(into: list[str]) -> Any:
+            return lambda pointer: into.append(pointer) or str(uuid.uuid5(uuid.NAMESPACE_OID, pointer))
+
+        before = _sized_as_it_was(value, new_id(asked[0]), envelope=envelope, part=part)
+        now = sized(value, new_id(asked[1]), envelope=envelope, part=part)
+        assert _written(now) == _written(before)
+        assert asked[0] == asked[1]
+        made += len(now.claims)
+        fitted += len(now.claims) > 1
+    assert made > cases // 2 and fitted > cases // 10
+
+
+def test_parts_that_weigh_the_same_go_in_the_order_of_their_places() -> None:
+    """Ties were broken by the whole place; children of one part differ only by their own key, as written in it."""
+    same = "v" * 200
+    for keys in (["a/b", "a~", "a", "", "~", "b"], ["10", "2", "1", "02"]):
+        value = {"deep": {key: same for key in keys}}
+        before = _sized_as_it_was(value, ids(), envelope=300, part=300)
+        now = sized(value, ids(), envelope=300, part=300)
+        assert [c.pointer for c in now.claims] == [c.pointer for c in before.claims] and len(now.claims) > 2
+    listed = {"deep": [same] * 12}  # indexes compare as text: 10 and 11 before 2
+    assert [c.pointer for c in sized(listed, ids(), envelope=300, part=300).claims] == [
+        c.pointer for c in _sized_as_it_was(listed, ids(), envelope=300, part=300).claims
+    ]
+
+
+def test_a_spill_writes_a_place_only_for_the_part_it_claims(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name of 5,000 characters above 40,000 numbers: a place for each number each round was 200 MB a round."""
+    escape_ = split_module.escape
+    monkeypatch.setattr(split_module, "escape", lambda token: Written(escape_(token)))
+    name = "k" * 5_000
+    value = {name: list(range(100_000, 140_000))}
+    Written.characters = 0
+    tracemalloc.start()
+    try:
+        done = sized(value, ids(), envelope=200_000, part=100_000)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert done.claims and json_bytes(done.envelope) <= 200_000
+    assert Written.characters < 2_000_000  # a few places of 5,000 characters each, not 40,000 of them a round
+    assert peak < 20_000_000
