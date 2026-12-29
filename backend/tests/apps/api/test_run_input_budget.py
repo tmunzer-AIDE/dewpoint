@@ -116,3 +116,24 @@ async def test_a_stored_schema_naming_its_dialect_inside_takes_and_refuses_an_in
     assert answer.status_code == 202, answer.text
     answer = await editor.post(schedules_url(ctx, wf), json=SCHEDULE | {"input": fits})
     assert answer.status_code == 201, answer.text
+
+
+async def test_a_schedules_input_with_too_many_sensitive_places_is_refused_when_it_is_stored(
+    keyed_app, owner_sessionmaker, api_sessionmaker, admin_sessionmaker, dispatch_sessionmaker, api_settings
+) -> None:
+    """A run's start refuses it, so a schedule holding it would be refused at every firing."""
+    listed = {"type": "array", "items": {"type": "string", "x-sensitive": True}}
+    schema = {"type": "object", "properties": {"tokens": listed}}
+    graph = G().node("a", "testkit.echo@1", {"value": 1}).data() | {"settings": {"input_schema": schema}}
+    ctx, wf = await published(owner_sessionmaker, api_sessionmaker, admin_sessionmaker, api_settings, graph)
+    await current(dispatch_sessionmaker)
+    editor = await as_role(keyed_app, owner_sessionmaker, api_settings, ctx, "editor")
+    many = {"tokens": ["t"] * 100_000}  # 1.29 MB of places
+    answer = await editor.post(schedules_url(ctx, wf), json=SCHEDULE | {"input": many})
+    assert (answer.status_code, answer.json()) == refused(TOO_COSTLY_TO_CHECK)
+    assert await count(owner_sessionmaker, "schedules") == 0
+    made = await editor.post(schedules_url(ctx, wf), json=SCHEDULE | {"input": {"tokens": ["t"] * 10_000}})
+    assert made.status_code == 201, made.text
+    answer = await editor.patch(schedule_url(ctx, made.json()["id"]), json={"input": many})
+    assert (answer.status_code, answer.json()) == refused(TOO_COSTLY_TO_CHECK)
+    assert await count(owner_sessionmaker, "schedules") == 1

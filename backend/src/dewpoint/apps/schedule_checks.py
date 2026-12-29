@@ -26,6 +26,8 @@ Its work is bounded in units, never time:
 - the steps bound its work, not its depth: a stored input nested past the input limit (64 levels) is a break, said
   without descending it, as admission refuses it at every firing (issue #88); one the check's descent can't follow
   within it (measured: 64 levels under a draft wrapping each level's reference in 6 nested `allOf`) isn't checked.
+- wording the places of its reasons, it walks the draft once for all its inputs, and goes through 50,000 schemas at
+  most; out of them, the input it was reading and the rest aren't checked.
 What a bound leaves out is said: a schedule as unchecked, a reason list as having more. Decoding and checking run in a
 worker thread."""
 
@@ -50,13 +52,14 @@ from dewpoint.core.crypto.keys import KeySource, key_unreadable
 from dewpoint.core.models.schedules import Schedule
 from dewpoint.engine.graph.diagnostics import Diagnostic
 from dewpoint.engine.graph.model import MAX_DEPTH
-from dewpoint.engine.runtime.projection import location
+from dewpoint.engine.runtime.projection import Locations, location
 from dewpoint.engine.schema_refs import SCHEMA_LIST, SCHEMA_MAP, SCHEMA_ONE
 
 log = structlog.get_logger("dewpoint.schedule_checks")
 MAX_CHECKED = 100  # live schedules one check reads, the oldest first; the rest are counted unchecked
 MAX_INPUT_BYTES = 2 * 1024 * 1024  # their sealed input one check reads, the oldest first; past it, counted unchecked
 MAX_STEPS = 50_000  # keywords one check evaluates, at any depth, for all its inputs together
+PLACE_STEPS = 50_000  # schemas of the draft one check goes through to word its reasons' places, for all its inputs
 MAX_ERRORS = 100  # errors read from one stored input, lazily
 MAX_REASONS = 5  # distinct reasons kept for one, in the order found
 MAX_REASON_CHARS = 300  # a reason's length at most: a name the draft gives may be long
@@ -127,10 +130,11 @@ def _read(schema: Any) -> tuple[Any, frozenset[str]]:
     return walk(schema), frozenset(found)
 
 
-def _reasons(e: ValidationError, schema: Mapping[str, Any]) -> Iterator[str]:
+def _reasons(e: ValidationError, schema: Mapping[str, Any], places: Locations, steps: "Budget") -> Iterator[str]:
     """Why a value doesn't have the shape, in the draft's own words: a place as far as the draft declares it (a key
-    the data supplied shows as `*`), a name the draft gives; never a value, never a stored name."""
-    where = location(list(e.absolute_path), schema)
+    the data supplied shows as `*`), a name the draft gives; never a value, never a stored name. `places` shares the
+    walk of the draft between the reasons of a check; `steps` is what it may go through, and raises Exhausted."""
+    where = location(list(e.absolute_path), schema, places=places, spend=steps.spend)
     named = "" if where == "(root)" else f"{where}."
     present = e.instance if isinstance(e.instance, dict) else {}
     rule: Any = e.validator_value  # the draft's own: a list of names, a map of them, a type
@@ -158,13 +162,14 @@ class Exhausted(Exception):
 
 
 class Budget:
-    """The steps a check has left, for all its inputs: each keyword it evaluates spends one."""
+    """The steps a check has left, for all its inputs: each keyword it evaluates spends one, and so does each schema
+    gone through to word a place, of an allowance of its own."""
 
     def __init__(self, steps: int) -> None:
         self.left = steps
 
-    def spend(self) -> None:
-        self.left -= 1
+    def spend(self, count: int = 1) -> None:
+        self.left -= count
         if self.left < 0:
             raise Exhausted
 
@@ -222,11 +227,13 @@ class Shape:
     partial: frozenset[str]  # the structure it couldn't keep: what the check didn't read
     validator: Any  # built once, for every stored input it checks, spending from `budget`; None: not checked
     budget: Budget
+    places: Locations  # the draft's places as far as reasons have walked them, shared by every stored input
+    place_steps: Budget
 
     def check(self, value: Any) -> Checked:
         """Why `value` wouldn't fit, each told once, in order; no reason when its shape fits. Its errors are read
         lazily, `MAX_ERRORS` at most, and `MAX_REASONS` distinct reasons kept: past either, `more`. Raises Exhausted
-        when the check's steps run out."""
+        when the check's steps run out, those that word a reason's place too: a place is never cut short."""
         if self.takes_csv:
             return Checked([CSV])
         if nests_too_deep(value):  # admission refuses it at every firing, whatever the draft (issue #88)
@@ -237,7 +244,7 @@ class Shape:
         for read, e in enumerate(self.validator.iter_errors(value)):
             if read == MAX_ERRORS:
                 return Checked(sorted(kept), more=True)
-            for reason in map(_short, _reasons(e, self.schema)):
+            for reason in map(_short, _reasons(e, self.schema, self.places, self.place_steps)):
                 if reason in kept:
                     continue
                 if len(kept) == MAX_REASONS:
@@ -251,7 +258,8 @@ def shape(input_schema: Mapping[str, Any], *, takes_csv: bool) -> Shape:
     read, partial = _read(input_schema)
     schema = read if isinstance(read, Mapping) else {}
     budget = Budget(MAX_STEPS)
-    return Shape(takes_csv, schema, partial, None if "$schema" in partial else _counting(schema, budget), budget)
+    validator = None if "$schema" in partial else _counting(schema, budget)
+    return Shape(takes_csv, schema, partial, validator, budget, Locations(schema), Budget(PLACE_STEPS))
 
 
 def checked_all(

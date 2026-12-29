@@ -34,6 +34,7 @@ from dewpoint.apps.inputs import (
     examined,
     holds_non_finite,
     holds_past_int64,
+    kept_marks,
     nests_too_deep,
 )
 from dewpoint.core.audit import service as audit
@@ -181,11 +182,12 @@ def _checked_input(settings: Mapping[str, Any], value: Mapping[str, Any]) -> Non
     if any(name in value for name in RESERVED):
         raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": [RESERVED_INPUT]})
     try:
-        examined(trigger_schema(settings), value)
+        _, marked = examined(trigger_schema(settings), value)
+        if contains_marker(value):
+            raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": [FORGED]})
+        kept_marks(marked)  # as a firing would keep them: refused there too, and in this order
     except InputRefusedError as e:
         raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": e.reasons}) from None
-    if contains_marker(value):
-        raise ScheduleRefusedError(422, {"error": "input_invalid", "messages": [FORGED]})
 
 
 def _checked_timing(timing: Mapping[str, Any]) -> None:
