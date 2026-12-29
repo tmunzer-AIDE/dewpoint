@@ -212,6 +212,8 @@ async def put_draft(
         raise HTTPException(409, detail={"error": "draft_conflict", "draft_revision": e.current_revision}) from None
     active = await service.locked_active_version(db, wf.id)  # never `wf.active_version_id`: it may predate the swap
     saved = await workflow_summary.hash_now(draft)
+    if ctx.principal.kind == "oauth":
+        await service.record_draft_save(db, ctx, wf, revision=revision, graph_hash=saved)
     return {
         "draft_revision": revision,
         "unpublished_changes": active is None or saved != active.graph_hash,
