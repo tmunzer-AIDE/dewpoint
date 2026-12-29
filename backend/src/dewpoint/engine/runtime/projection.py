@@ -34,6 +34,7 @@ from dewpoint.engine.sensitive import (
 
 PREVIEW_BYTES = 8 * 1024
 PREVIEW_STEPS, PREVIEW_STEPS_PER_VALUE = 100_000, 80  # the schemas a preview may come to, and more for each value
+PREVIEW_STEPS_MAX = 250_000  # and no more than this: a preview is made in workflow code, which may not hold its thread
 MESSAGE_LIMIT = 500  # characters of a stored code or message
 REDACTED, TRUNCATED = "[redacted]", "[truncated]"
 
@@ -207,10 +208,12 @@ def _values(value: Any) -> int:
 
 def preview(value: Any, schema: Mapping[str, Any] | None = None) -> Any:
     """What a row shows of a value. Where finding its sensitive parts takes more steps than a value of its size is
-    given, all of it is redacted: what is left unread may be sensitive. The same in every process for the same value
-    and schema, the schema being one read from JSON: a replay makes it again."""
+    given, PREVIEW_STEPS_MAX at most, all of it is redacted: what is left unread may be sensitive. The same in every
+    process for the same value and schema, the schema being one read from JSON: a replay makes it again."""
     places = Places(schema or {})
-    spend = _within(PREVIEW_STEPS + PREVIEW_STEPS_PER_VALUE * _values(value)) if schema else None
+    spend = None
+    if schema:
+        spend = _within(min(PREVIEW_STEPS_MAX, PREVIEW_STEPS + PREVIEW_STEPS_PER_VALUE * _values(value)))
     try:
         shown = _walk(value, places.at([schema] if schema else [], value), places, spend)
     except _TooMuch:
@@ -225,6 +228,7 @@ def preview(value: Any, schema: Mapping[str, Any] | None = None) -> Any:
 __all__ = [
     "MESSAGE_LIMIT",
     "PREVIEW_BYTES",
+    "PREVIEW_STEPS_MAX",
     "REDACTED",
     "TRUNCATED",
     "Locations",

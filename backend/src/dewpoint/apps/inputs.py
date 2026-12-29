@@ -160,6 +160,15 @@ def examined(schema: Mapping[str, Any], value: Any, *, against_schema: bool = Tr
     return strings_at(value, marks), marks
 
 
+def kept_marks(marked: list[str]) -> list[str]:
+    """Of an input's sensitive places (`examined`), those a request keeps: a CSV's rows apart (a read-back never shows
+    them). Raises InputRefusedError when they are more text than MAX_MARKS_TEXT."""
+    marks = [p for p in marked if p != "/rows" and not p.startswith("/rows/")]
+    if sum(map(len, marks)) > MAX_MARKS_TEXT:
+        raise InputRefusedError([TOO_COSTLY_TO_CHECK])
+    return marks
+
+
 def checked(
     schema: Mapping[str, Any], value: dict[str, Any], *, against_schema: bool = True
 ) -> tuple[Split, list[str], list[str]]:
@@ -175,10 +184,7 @@ def checked(
     secrets, marked = examined(schema, value, against_schema=against_schema)
     if contains_marker(value):
         raise InputRefusedError([FORGED])
-    marks = [p for p in marked if p != "/rows" and not p.startswith("/rows/")]
-    if sum(map(len, marks)) > MAX_MARKS_TEXT:
-        raise InputRefusedError([TOO_COSTLY_TO_CHECK])
-    return split(value, lambda pointer: str(uuid.uuid4())), secrets, marks
+    return split(value, lambda pointer: str(uuid.uuid4())), secrets, kept_marks(marked)
 
 
 async def claim_input(

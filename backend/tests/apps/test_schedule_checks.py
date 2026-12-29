@@ -230,7 +230,9 @@ class Endless:
 def test_the_errors_read_are_bounded_whatever_the_validator_yields() -> None:
     endless = Endless()
     budget = schedule_checks.Budget(schedule_checks.MAX_STEPS)
-    checked = Shape(False, {"type": "object"}, frozenset(), endless, budget).check({})  # type: ignore[arg-type]
+    drafted = {"type": "object"}
+    places, steps = schedule_checks.Locations(drafted), schedule_checks.Budget(schedule_checks.PLACE_STEPS)
+    checked = Shape(False, drafted, frozenset(), endless, budget, places, steps).check({})  # type: ignore[arg-type]
     assert checked == Checked(["`*` must be a whole number now."], more=True)
     assert endless.read == schedule_checks.MAX_ERRORS + 1
 
@@ -310,3 +312,49 @@ def test_a_depth_break_is_warned_of_as_its_own_never_as_the_drafts() -> None:
         "2 live schedules fail at every firing already: their stored inputs nest deeper than 64 levels. Replace their "
         "inputs; publishing changes nothing for them."
     )
+
+
+def _levels(count: int, wide: int) -> dict[str, Any]:
+    """A draft whose input nests `count` objects, each level `wide` parts the check goes through to find the next."""
+    schema: dict[str, Any] = {"type": "string"}
+    for _ in range(count):
+        schema = {"allOf": [{"title": "t"}] * wide + [{"type": "object", "properties": {"a": schema}}]}
+    return schema
+
+
+def _nested(count: int, leaf: Any) -> Any:
+    for _ in range(count):
+        leaf = {"a": leaf}
+    return leaf
+
+
+def test_the_places_of_many_reasons_are_worded_in_one_walk_of_the_draft(monkeypatch) -> None:
+    """A reason's place is found by walking the draft along it: 100 stored inputs that break it at the same deep
+    place walk it once, not once each."""
+    visited = 0
+    location = schedule_checks.location
+
+    def counted(loc: Any, schema: Any, *, places: Any = None, spend: Any = None) -> str:
+        def told(count: int) -> None:
+            nonlocal visited
+            visited += count
+            if spend is not None:
+                spend(count)
+
+        return location(loc, schema, places=places, spend=told)
+
+    monkeypatch.setattr(schedule_checks, "location", counted)
+    draft = _levels(20, 20)
+    stored = [(uuid.uuid4(), json.dumps(_nested(20, 1)).encode()) for _ in range(100)]
+    _, refused, unchecked = checked_all(draft, False, stored)
+    assert unchecked == 0 and len(refused) == 100
+    assert {tuple(c.reasons) for _, c in refused} == {(f"`{'.'.join('a' * 20)}` must be text now.",)}
+    assert visited < 2 * 20 * 22  # one walk of the 20 levels; each of the 100 walked alone would be 100 times that
+
+
+def test_a_draft_whose_places_take_too_much_to_word_leaves_the_rest_unchecked(monkeypatch) -> None:
+    monkeypatch.setattr(schedule_checks, "PLACE_STEPS", 100)
+    draft = _levels(20, 20)
+    stored = [(uuid.uuid4(), json.dumps(_nested(20, 1)).encode()) for _ in range(3)]
+    _, refused, unchecked = checked_all(draft, False, stored)
+    assert (refused, unchecked) == ([], 3)  # no reason with a place cut short: the input is said unchecked
