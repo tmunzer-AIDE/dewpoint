@@ -151,7 +151,10 @@ again with the same token is disconnected as `refresh_reuse`: connect it again.
 - **Every entry an agent's request writes** names the person, and in its details the agent:
   `"via": {"kind": "oauth", "grant_id": "…", "client": "…"}`.
 - **Creating a workflow, simulating, running a step live, starting a run and cancelling one** each write an entry.
-  Saving a draft writes none, whoever saves it, an agent or a person in the editor.
+- **An agent's draft save** writes `workflow.draft.save` with the new revision and the draft's hash, never the
+  draft. The hash is the one a publish records, so an entry tells whether a published version is the draft an agent
+  saved. A save that is refused writes none, and neither does a person's save in the editor, which saves after each
+  edit.
 - **A run an agent started** shows "with" and the app's name beside the person who started it.
 - **Reads aren't audited.** "Last used" under **Connected apps** is their only trace.
 

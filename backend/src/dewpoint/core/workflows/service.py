@@ -151,6 +151,22 @@ async def save_draft(s: AsyncSession, wf: Workflow, *, expected_revision: int, d
     return int(revision)
 
 
+async def record_draft_save(
+    s: AsyncSession, ctx: TenantContext, wf: Workflow, *, revision: int, graph_hash: str | None
+) -> None:
+    """The audit entry of a saved draft: the revision it made and its hash as a publish would record it, never the
+    draft. Written for an agent's save only: the editor saves after each edit."""
+    await record(
+        s,
+        tenant_id=wf.tenant_id,
+        actor_id=ctx.user.id,
+        action="workflow.draft.save",
+        target_type="workflow",
+        target_id=str(wf.id),
+        details={"draft_revision": revision, "graph_hash": graph_hash},
+    )
+
+
 async def locked_active_version(s: AsyncSession, workflow_id: uuid.UUID) -> WorkflowVersion | None:
     """The workflow's active version, read after this transaction updated its row (`save_draft`): the row lock it holds
     until commit keeps an activation from changing it before the answer is sent. A `Workflow` read before the update

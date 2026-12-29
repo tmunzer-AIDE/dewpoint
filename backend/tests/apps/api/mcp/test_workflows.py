@@ -16,6 +16,7 @@ import pytest
 from dewpoint.apps.api.mcp import workflows
 from dewpoint.apps.api.mcp.inprocess import Api
 from dewpoint.apps.plugin_loader import sync_installed
+from dewpoint.core.workflows import service
 from dewpoint.plugins.flow import PLUGIN as FLOW
 from tests.apps.api.helpers import member_client, session_client
 from tests.apps.api.mcp.helpers import call, modern, post, told
@@ -201,12 +202,92 @@ async def test_an_agents_change_is_audited_with_via(
     admin, _ = await member_client(served, owner_sessionmaker, api_settings, person.tenant, "admin")
     async with admin:
         entries = (await admin.get(f"/api/v1/t/{person.tenant}/audit")).json()
-    # a saved draft writes no entry, whoever saves it
-    [entry] = [entry for entry in entries if entry["target_id"] == workflow["id"]]
+    *_, entry = [entry for entry in entries if entry["target_id"] == workflow["id"]]  # newest first: the oldest
     via = entry["details"]["via"]
     assert entry["action"] == "workflow.create"
     assert (set(via), via["kind"], via["client"]) == ({"kind", "grant_id", "client"}, "oauth", "Test agent")
     assert via["grant_id"] == str((await only_grant(owner_sessionmaker)).id)
+
+
+async def _entries(app: Any, owner: Any, settings: Any, tenant: uuid.UUID, workflow_id: str) -> list[dict[str, Any]]:
+    """The audit entries about the workflow, oldest first, as an admin of the tenant reads them."""
+    admin, _ = await member_client(app, owner, settings, tenant, "admin")
+    async with admin:
+        entries = (await admin.get(f"/api/v1/t/{tenant}/audit")).json()
+    return [entry for entry in reversed(entries) if entry["target_id"] == workflow_id]
+
+
+async def test_an_agents_draft_save_is_audited_with_its_revision_and_hash(
+    served, signed_in, person, owner_sessionmaker, api_settings
+) -> None:
+    token = await signed_in()
+    workflow = await created(served, token)
+    answer = await saved(served, token, workflow["id"], 1, GRAPH)
+    create, save = await _entries(served, owner_sessionmaker, api_settings, person.tenant, workflow["id"])
+    assert (create["action"], save["action"]) == ("workflow.create", "workflow.draft.save")
+    assert (save["actor_id"], save["target_type"]) == (str(person.user.id), "workflow")
+    assert answer["graph_hash"]
+    assert {key: value for key, value in save["details"].items() if key != "via"} == {
+        "draft_revision": 2,
+        "graph_hash": answer["graph_hash"],
+    }
+    via = save["details"]["via"]
+    assert (via["kind"], via["grant_id"]) == ("oauth", str((await only_grant(owner_sessionmaker)).id))
+
+
+async def test_a_refused_draft_save_is_not_audited(served, signed_in, person, owner_sessionmaker, api_settings) -> None:
+    token = await signed_in()
+    workflow = await created(served, token)
+    for revision, draft in ((7, EMPTY), (1, {"nodes": "x"})):  # a stale revision, then a draft that isn't a graph
+        failed, _ = await call(served, token, "save_draft", workflow_id=workflow["id"], revision=revision, draft=draft)
+        assert failed
+    about = (served, owner_sessionmaker, api_settings, person.tenant, workflow["id"])
+    assert [entry["action"] for entry in await _entries(*about)] == ["workflow.create"]
+    await saved(served, token, workflow["id"], 1, GRAPH)  # the retry that succeeds: one entry, not three
+    assert [entry["action"] for entry in await _entries(*about)] == ["workflow.create", "workflow.draft.save"]
+
+
+async def test_a_persons_draft_save_is_not_audited(served, signed_in, person, owner_sessionmaker, api_settings) -> None:
+    await signed_in()  # an agent is connected in the tenant: it changes nothing for another member's save
+    editor, _ = await member_client(served, owner_sessionmaker, api_settings, person.tenant, "editor")
+    base = f"/api/v1/t/{person.tenant}/workflows"
+    async with editor:
+        workflow = (await editor.post(base, json={"name": "By hand"})).json()
+        put = await editor.put(f"{base}/{workflow['id']}/draft", json=GRAPH, headers={"If-Match": '"1"'})
+    assert (put.status_code, put.json()["draft_revision"]) == (200, 2)
+    about = (served, owner_sessionmaker, api_settings, person.tenant, workflow["id"])
+    assert [entry["action"] for entry in await _entries(*about)] == ["workflow.create"]
+
+
+async def test_the_entry_of_a_draft_with_a_sensitive_value_holds_no_part_of_it(
+    served, signed_in, person, owner_sessionmaker, api_settings, admin_sessionmaker
+) -> None:
+    await sync_test_plugins(admin_sessionmaker)
+    token = await signed_in()
+    workflow = await created(served, token)
+    typed = secrets.token_hex(12)
+    await saved(served, token, workflow["id"], 1, leaking(typed))
+    *_, save = await _entries(served, owner_sessionmaker, api_settings, person.tenant, workflow["id"])
+    assert save["action"] == "workflow.draft.save"
+    assert typed not in json.dumps(save)
+    assert set(save["details"]) == {"draft_revision", "graph_hash", "via"}
+
+
+async def test_a_save_whose_entry_cannot_be_written_changes_nothing(served, signed_in, monkeypatch) -> None:
+    token = await signed_in()
+    workflow = await created(served, token)
+
+    async def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("no entry")
+
+    monkeypatch.setattr(service, "record_draft_save", broken)
+    try:
+        failed, _ = await call(served, token, "save_draft", workflow_id=workflow["id"], revision=1, draft=GRAPH)
+    except RuntimeError:
+        failed = True
+    assert failed
+    found = await read(served, token, workflow["id"])
+    assert (found["draft"], found["draft_revision"]) == (EMPTY, 1)
 
 
 @pytest.mark.parametrize("revision", [1e300, 2147483648])
